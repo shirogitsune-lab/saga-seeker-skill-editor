@@ -78,7 +78,7 @@ The original input file is not an in-place editing target. Safety and preservati
 - Prompts Save As, Discard, or Cancel before leaving with unsaved changes.
 - Preserves current edits after recoverable save errors.
 - Provides light, dark, and high-contrast themes through `QSettings`.
-- Offers a persisted background none/image choice across all five tabs. The blurred garden canvas and translucent chrome/cards are active only in light/dark; high contrast always uses opaque surfaces.
+- Offers a persisted background none/image choice across the editor tabs. The blurred garden canvas and translucent chrome/cards are active only in light/dark; high contrast always uses opaque surfaces.
 - Defaults to light when no valid theme has been saved.
 - Supports windowed or maximized startup display.
 - Keeps technical fields and destructive actions behind progressive disclosure.
@@ -253,8 +253,8 @@ The byte-preserving model, GUI, and save workflow are implemented:
   estimated peak buffers before decode. The crop dialog writes 512×512 WebP at
   quality 90 and keeps the prior draft on every failure.
 - The start screen offers existing-sheet load and new-sheet creation. The
-  editor has five tabs: basic information, status, skills, personality
-  keywords, and memories.
+  five editing tabs are basic information, status, skills, personality keywords,
+  and memories. The v2.3.0 S1 preview adds a sixth tab for voice and additional icons.
 - The basic-information tab exposes profile comparison on demand rather than
   showing it permanently. Normal editing shows all seven profile field names
   as independent accordion headers; `basicSettings` starts open, and users may
@@ -417,6 +417,9 @@ The game-derived names and definition data in `data/personality_keywords.csv` an
 
 ## Current Maintenance State
 
+- v2.3.0 S1 adds a sixth tab for viewing saved voice IDs and additional icons.
+  The fields remain byte-identical when existing sections are edited. S2–S5
+  cover selection, editing, and game interoperability.
 - The approved v2.3.0 [implementation and quality plan addendum](v2.3.0-quality-plan.md)
   adds Q1–Q4 after S5 and extends S6 release acceptance.
 - `v2.2.0` updates the visual layout of all five editing tabs and adds the persisted background none/image choice. Light and dark use the blurred garden canvas; high contrast keeps opaque surfaces without the image.

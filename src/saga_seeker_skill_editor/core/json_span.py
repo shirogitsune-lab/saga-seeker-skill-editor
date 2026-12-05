@@ -88,6 +88,32 @@ def find_object_key_value(object_bytes: bytes, key: str, *, expected_start: byte
     raise JsonSpanError(f"field {key!r} was not found")
 
 
+def direct_member_spans(
+    object_bytes: bytes, keys: set[str]
+) -> dict[str, list[JsonValueSpan]]:
+    """Locate every requested direct member, including repeated decoded keys."""
+    result: dict[str, list[JsonValueSpan]] = {key: [] for key in keys}
+    start = skip_ws(object_bytes, 0)
+    if object_bytes[start : start + 1] != b"{":
+        raise JsonSpanError("target JSON value is not an object")
+    cursor = skip_ws(object_bytes, start + 1)
+    while object_bytes[cursor : cursor + 1] != b"}":
+        key_end = skip_string(object_bytes, cursor)
+        key = json.loads(object_bytes[cursor:key_end])
+        colon = skip_ws(object_bytes, key_end)
+        if object_bytes[colon : colon + 1] != b":":
+            raise JsonSpanError("expected a JSON member")
+        value_end = skip_value(object_bytes, skip_ws(object_bytes, colon + 1))
+        if key in result:
+            result[key].append(JsonValueSpan(cursor, value_end))
+        cursor = skip_ws(object_bytes, value_end)
+        if object_bytes[cursor : cursor + 1] == b",":
+            cursor = skip_ws(object_bytes, cursor + 1)
+        elif object_bytes[cursor : cursor + 1] != b"}":
+            raise JsonSpanError("expected a member delimiter")
+    return result
+
+
 def direct_array_object_spans(array_bytes: bytes) -> list[JsonValueSpan]:
     if not array_bytes.lstrip().startswith(b"["):
         raise JsonSpanError("target JSON value is not an array")

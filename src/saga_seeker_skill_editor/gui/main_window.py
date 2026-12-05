@@ -115,6 +115,7 @@ from saga_seeker_skill_editor.gui.theme_manager import (
     save_basic_background,
 )
 from saga_seeker_skill_editor.gui.vacant_slot_editor_widget import VacantSlotEditorWidget
+from saga_seeker_skill_editor.gui.voice_and_icons_view import VoiceAndIconsView, load_sheet_for_view
 from saga_seeker_skill_editor.gui.window_preferences import (
     StartupDisplayMode,
     restore_startup_display,
@@ -646,6 +647,8 @@ class MainWindow(QMainWindow):
         self.memory_editor = MemoryEditorWidget(self._generation_inputs)
         self.memory_editor.setAutoFillBackground(False)
         self.memory_editor.changed.connect(self._recalculate_changes)
+        self.voice_and_icons_view = VoiceAndIconsView()
+        self.glass_scrolls += (self.voice_and_icons_view,)
 
         self.edit_tabs = QTabWidget()
         self.edit_tabs.setProperty("basicActive", True)
@@ -660,6 +663,7 @@ class MainWindow(QMainWindow):
             self.memory_editor,
             "思い出",
         )
+        self.edit_tabs.addTab(self.voice_and_icons_view, "ボイス・追加アイコン")
         self.edit_tabs.currentChanged.connect(self._sync_basic_pane_style)
         self._sync_basic_pane_style(self.basic_tab_index)
 
@@ -1181,7 +1185,7 @@ class MainWindow(QMainWindow):
             resolved = path.resolve(strict=True)
             with resolved.open("rb") as source:
                 original = OriginalSheetFile(resolved, os.fstat(source.fileno()))
-                sheet = load_character_sheet(source.read())
+                sheet, thumbnails = load_sheet_for_view(source.read())
         except (OSError, RuntimeError, CharacterSheetError) as exc:
             impact = (
                 "現在開いているシートと編集中の内容は保持されています。"
@@ -1201,10 +1205,16 @@ class MainWindow(QMainWindow):
             return False
         if pending_original is not None:
             self._original_sheet_file = pending_original
-        self._apply_sheet(path, sheet)
+        self._apply_sheet(path, sheet, thumbnails=thumbnails)
         return True
 
-    def _apply_sheet(self, path: Path | None, sheet: CharacterSheet) -> None:
+    def _apply_sheet(
+        self,
+        path: Path | None,
+        sheet: CharacterSheet,
+        *,
+        thumbnails: tuple[QPixmap, ...] | None = None,
+    ) -> None:
         if path is None:
             self._original_sheet_file = None
         self.current_path = path
@@ -1224,6 +1234,8 @@ class MainWindow(QMainWindow):
         self.character_details_editor.set_sheet(sheet, self.character_draft)
         self.status_editor.set_sheet(sheet, self.character_draft)
         self.memory_editor.set_sheet(sheet, self.character_draft)
+        if path is None or thumbnails is not None:
+            self.voice_and_icons_view.set_sheet(sheet, thumbnails or ())
         self._rebuild_skill_widgets()
         self.personality_editor.set_sheet(sheet)
         if self.personality_catalog_error:

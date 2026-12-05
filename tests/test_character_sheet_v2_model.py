@@ -379,6 +379,8 @@ def test_unknown_format_version_makes_every_section_read_only() -> None:
         "skills",
         "personalities",
         "memories",
+        "voiceId",
+        "subIcons",
     )
     assert all(
         not sheet.diagnostic_baseline.for_section(name).editable

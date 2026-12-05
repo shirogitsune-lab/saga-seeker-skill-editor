@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import base64
-from dataclasses import dataclass, field
+from collections.abc import Callable, Collection
+from dataclasses import dataclass, field, replace
 import html
 import json
 import re
 from typing import Any
 
+from saga_seeker_skill_editor.core.additional_icons import (
+    AdditionalIcon,
+    MAX_ADDITIONAL_ICONS,
+    decode_additional_icon,
+)
 from saga_seeker_skill_editor.core.html_locator import (
     ElementSpan,
     HtmlStructureError,
@@ -48,6 +54,7 @@ from saga_seeker_skill_editor.core.phase0_candidate_sheet import (
 from saga_seeker_skill_editor.core.json_span import (
     JsonSpanError,
     JsonValueSpan,
+    direct_member_spans,
     find_object_key_value,
     locate_data_object_array,
 )
@@ -93,6 +100,7 @@ STATUS_HTML_FIELDS = (
     ("luck", "Luck"),
 )
 STATUS_RANKS = {"E": 1, "D": 2, "C": 3, "B": 4, "A": 5, "S": 6}
+VOICE_AND_ICON_SECTIONS = ("voiceId", "subIcons")
 
 
 @dataclass(frozen=True)
@@ -188,6 +196,8 @@ class CharacterSheet:
     status_entries: tuple[tuple[str, StatusEntry], ...] = ()
     memory_entries: tuple[MemoryEntry, ...] = ()
     icon_span: StartTagSpan | None = None
+    voice_id: str | None = None
+    sub_icons: tuple[AdditionalIcon, ...] = ()
 
     @property
     def character_name(self) -> str:
@@ -903,6 +913,13 @@ def validate_rendered_character_sheet(
             raise CharacterSheetRenderError(
                 f"rendered sheet lost the {baseline_section.name} section diagnostic"
             ) from exc
+        if baseline_section.name in VOICE_AND_ICON_SECTIONS:
+            if candidate_section.json_bytes != baseline_section.json_bytes:
+                raise CharacterSheetRenderError(
+                    f"unchanged {baseline_section.name} bytes changed during rendering"
+                )
+            # The original image decode result still applies to these exact bytes.
+            continue
         if baseline_section.editable:
             if not candidate_section.editable:
                 raise CharacterSheetRenderError(
@@ -936,7 +953,15 @@ def validate_rendered_character_sheet(
             raise CharacterSheetRenderError(
                 f"read-only {baseline_section.name} diagnostics changed"
             )
-    return candidate
+    return replace(
+        candidate,
+        sub_icons=baseline.sub_icons,
+        diagnostic_baseline=DiagnosticBaseline(tuple(
+            baseline.diagnostic_baseline.for_section(section.name)
+            if section.name in VOICE_AND_ICON_SECTIONS else section
+            for section in candidate.diagnostic_baseline.sections
+        )),
+    )
 
 
 def create_character_sheet(*, icon_webp: bytes, generation: GenerationInputs) -> bytes:
@@ -949,16 +974,35 @@ def create_character_sheet(*, icon_webp: bytes, generation: GenerationInputs) ->
     return render_candidate_html(document)
 
 
-def load_character_sheet(raw_html: bytes) -> CharacterSheet:
+def load_character_sheet(
+    raw_html: bytes,
+    *,
+    verify_additional_icon: Callable[[bytes], None] | None = None,
+) -> CharacterSheet:
     try:
         script_span = find_unique_script_json(raw_html)
         ul_span = find_unique_skills_ul(raw_html)
     except HtmlStructureError as exc:
         raise CharacterSheetError(str(exc)) from exc
 
+    json_bytes = raw_html[script_span.content_start : script_span.content_end]
+    duplicate_objects: dict[int, tuple[dict[str, Any], set[str]]] = {}
+
+    def read_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj: dict[str, Any] = {}
+        repeated: set[str] = set()
+        for key, value in pairs:
+            if key in obj:
+                repeated.add(key)
+            obj[key] = value
+        if repeated:
+            # Retain the object so an overwritten member's identity cannot be reused.
+            duplicate_objects[id(obj)] = obj, repeated
+        return obj
+
     try:
-        parsed = json.loads(raw_html[script_span.content_start : script_span.content_end].decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        parsed = json.loads(json_bytes.decode("utf-8"), object_pairs_hook=read_pairs)
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise CharacterSheetError(f"failed to parse character-sheet-data JSON: {exc}") from exc
 
     if not isinstance(parsed, dict):
@@ -1064,16 +1108,30 @@ def load_character_sheet(raw_html: bytes) -> CharacterSheet:
     ) = _load_icon_html(raw_html, data.get("icon"))
 
     format_version = parsed.get("formatVersion")
-    whole_sheet_read_only = (
+    root_repeated = duplicate_objects[id(parsed)][1] if id(parsed) in duplicate_objects else set()
+    ambiguous_root = bool(root_repeated & {"data", "formatVersion"})
+    whole_sheet_read_only = ambiguous_root or (
         "formatVersion" in parsed and format_version != "1.0.0"
     )
+    whole_sheet_code = ""
     if whole_sheet_read_only:
         read_only = True
-        reason = "unknown or unsupported formatVersion"
+        whole_sheet_code = "ambiguous-json-root" if ambiguous_root else "unknown-format-version"
+        reason = (
+            "キャラクターシートの設定範囲を一意に確認できません"
+            if ambiguous_root
+            else "unknown or unsupported formatVersion"
+        )
         personality_read_only = True
         personality_reason = reason
 
-    json_bytes = raw_html[script_span.content_start : script_span.content_end]
+    try:
+        voice_id, sub_icons, new_diagnostics = _load_voice_and_icons(
+            json_bytes, data, duplicate_objects.keys(), whole_sheet_code, reason,
+            verify_additional_icon,
+        )
+    except (JsonSpanError, RecursionError) as exc:
+        raise CharacterSheetError("追加設定の範囲を確認できません") from exc
     diagnostic_baseline = _build_diagnostic_baseline(
         json_bytes=json_bytes,
         data=data,
@@ -1092,6 +1150,9 @@ def load_character_sheet(raw_html: bytes) -> CharacterSheet:
         personality_read_only=personality_read_only,
         personality_reason=personality_reason,
         whole_sheet_read_only=whole_sheet_read_only,
+        whole_sheet_code=whole_sheet_code,
+        whole_sheet_reason=reason,
+        new_diagnostics=new_diagnostics,
         name_html_raw=(
             raw_html[name_span.start : name_span.end] if name_span is not None else b""
         ),
@@ -1136,6 +1197,8 @@ def load_character_sheet(raw_html: bytes) -> CharacterSheet:
         status_entries=status_entries,
         memory_entries=memory_entries,
         icon_span=icon_span,
+        voice_id=voice_id,
+        sub_icons=sub_icons,
     )
 
 
@@ -1154,6 +1217,9 @@ def _build_diagnostic_baseline(
     personality_read_only: bool,
     personality_reason: str,
     whole_sheet_read_only: bool,
+    whole_sheet_code: str,
+    whole_sheet_reason: str,
+    new_diagnostics: tuple[SectionDiagnosticBaseline, ...],
     name_html_raw: bytes,
     name_position_consistent: bool,
     profile_html_raw: bytes,
@@ -1170,7 +1236,7 @@ def _build_diagnostic_baseline(
     icon_position_consistent: bool,
     icon_reason: str,
 ) -> DiagnosticBaseline:
-    unknown_codes = ("unknown-format-version",) if whole_sheet_read_only else ()
+    unknown_codes = (whole_sheet_code,) if whole_sheet_read_only else ()
     sections: list[SectionDiagnosticBaseline] = []
     for name in ("name", "profile", "status", "icon"):
         value = data.get(name)
@@ -1241,7 +1307,7 @@ def _build_diagnostic_baseline(
                     )
                 ),
                 read_only_reason=(
-                    "unknown or unsupported formatVersion"
+                    whole_sheet_reason
                     if whole_sheet_read_only
                     else (
                         ""
@@ -1281,7 +1347,7 @@ def _build_diagnostic_baseline(
             json_bytes=_data_field_bytes(json_bytes, "skills"),
             html_bytes=skills_ul_raw,
             read_only_reason=(
-                "unknown or unsupported formatVersion"
+                whole_sheet_reason
                 if whole_sheet_read_only
                 else skill_reason
             ),
@@ -1300,7 +1366,7 @@ def _build_diagnostic_baseline(
             json_bytes=_data_field_bytes(json_bytes, "personalities"),
             html_bytes=personality_ul_raw,
             read_only_reason=(
-                "unknown or unsupported formatVersion"
+                whole_sheet_reason
                 if whole_sheet_read_only
                 else personality_reason
             ),
@@ -1330,7 +1396,7 @@ def _build_diagnostic_baseline(
             json_bytes=_data_field_bytes(json_bytes, "memories"),
             html_bytes=memory_html_raw,
             read_only_reason=(
-                "unknown or unsupported formatVersion"
+                    whole_sheet_reason
                 if whole_sheet_read_only
                 else (
                     ""
@@ -1344,7 +1410,103 @@ def _build_diagnostic_baseline(
             ),
         )
     )
-    return DiagnosticBaseline(tuple(sections))
+    return DiagnosticBaseline((*sections, *new_diagnostics))
+
+
+def _load_voice_and_icons(
+    json_bytes: bytes,
+    data: dict[str, Any],
+    duplicate_objects: Collection[int],
+    whole_sheet_code: str,
+    whole_sheet_reason: str,
+    verify_additional_icon: Callable[[bytes], None] | None,
+) -> tuple[str | None, tuple[AdditionalIcon, ...], tuple[SectionDiagnosticBaseline, ...]]:
+    if whole_sheet_code == "ambiguous-json-root":
+        return None, (), tuple(
+            SectionDiagnosticBaseline(
+                key, False, (whole_sheet_code,), "error", read_only_reason=whole_sheet_reason
+            )
+            for key in VOICE_AND_ICON_SECTIONS
+        )
+
+    data_span = find_object_key_value(json_bytes, "data", expected_start=b"{")
+    data_bytes = json_bytes[data_span.start : data_span.end]
+    members = direct_member_spans(data_bytes, set(VOICE_AND_ICON_SECTIONS))
+    voice = data.get("voiceId")
+    voice_error = ""
+    if len(members["voiceId"]) > 1:
+        voice_error = "duplicate-key"
+    elif voice is not None and (not isinstance(voice, str) or _has_surrogate(voice)):
+        voice_error = "invalid-voice"
+
+    icons_value = data.get("subIcons", [])
+    icons_count = len(icons_value) if isinstance(icons_value, list) else None
+    icons: tuple[AdditionalIcon, ...] = ()
+    icon_error = ""
+    if len(members["subIcons"]) > 1:
+        icon_error = "duplicate-key"
+    elif icons_count is None or icons_count > MAX_ADDITIONAL_ICONS:
+        icon_error = "invalid-additional-icons"
+    elif duplicate_objects and _contains_duplicate_object(icons_value, duplicate_objects):
+        icon_error = "duplicate-key"
+    else:
+        try:
+            icons = tuple(_load_additional_icon(item, verify_additional_icon) for item in icons_value)
+        except ValueError:
+            icon_error = "invalid-additional-icons"
+
+    diagnostics = []
+    for key, error, count in (
+        ("voiceId", voice_error, None),
+        ("subIcons", icon_error, icons_count),
+    ):
+        code = whole_sheet_code or error
+        diagnostics.append(SectionDiagnosticBaseline(
+            name=key,
+            editable=not code,
+            diagnostic_codes=(code,) if code else (),
+            severity="error" if code else "none",
+            json_count=count,
+            json_bytes=b",".join(data_bytes[span.start : span.end] for span in members[key]),
+            read_only_reason=whole_sheet_reason if whole_sheet_code else error,
+        ))
+    return voice if isinstance(voice, str) and voice and not voice_error else None, icons, tuple(diagnostics)
+
+
+def _has_surrogate(value: str) -> bool:
+    return any(0xD800 <= ord(char) <= 0xDFFF for char in value)
+
+
+def _contains_duplicate_object(value: object, duplicate_objects: Collection[int]) -> bool:
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            if id(item) in duplicate_objects:
+                return True
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    return False
+
+
+def _load_additional_icon(
+    item: object, verify: Callable[[bytes], None] | None
+) -> AdditionalIcon:
+    if not isinstance(item, dict):
+        raise ValueError("additional icon is not an object")
+    label, icon = item.get("label"), item.get("icon")
+    if not isinstance(label, str) or len(label) > 20 or _has_surrogate(label):
+        raise ValueError("invalid additional icon label")
+    if not isinstance(icon, dict) or icon.get("mime") != "image/webp":
+        raise ValueError("unsupported additional icon format")
+    uri = icon.get("dataUri")
+    if not isinstance(uri, str):
+        raise ValueError("invalid additional icon URI")
+    encoded = decode_additional_icon(uri)
+    if verify is not None:
+        verify(encoded)
+    return AdditionalIcon(label, uri)
 
 
 def _data_field_bytes(json_bytes: bytes, key: str) -> bytes:

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import base64
 from datetime import datetime, timedelta, timezone
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -10,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QSettings
 from PySide6.QtGui import QCloseEvent
-from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QMessageBox
 import pytest
 
 from saga_seeker_skill_editor.core.character_sheet import (
@@ -23,6 +25,7 @@ from saga_seeker_skill_editor.core.markdown_interchange import render_ai_markdow
 from saga_seeker_skill_editor.core.phase0_candidate_sheet import GenerationInputs
 from saga_seeker_skill_editor.gui.main_window import LeaveChoice, MainWindow
 from saga_seeker_skill_editor.gui.theme_manager import ThemeManager
+from saga_seeker_skill_editor.resources import resource_path
 
 
 def _app() -> QApplication:
@@ -58,19 +61,19 @@ def _named_sheet_bytes() -> bytes:
     return render_character_sheet(sheet, draft)
 
 
-def test_start_screen_can_create_new_sheet_and_editor_has_five_tabs() -> None:
-    _app()
-    window = MainWindow()
+def test_start_screen_can_create_new_sheet_and_editor_has_six_tabs(tmp_path: Path) -> None:
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    window = MainWindow(theme_manager=ThemeManager(_app(), settings=settings))
 
     assert window.create_new_sheet()
 
     assert window.sheet is not None
     assert window.current_path is None
-    assert window.edit_tabs.count() == 5
+    assert window.edit_tabs.count() == 6
     assert [
         window.edit_tabs.tabText(index)
         for index in range(window.edit_tabs.count())
-    ] == ["基本情報", "ステータス", "スキル", "性格キーワード", "思い出"]
+    ] == ["基本情報", "ステータス", "スキル", "性格キーワード", "思い出", "ボイス・追加アイコン"]
     assert window.windowTitle() == "Saga & Seeker キャラクターシートエディター"
     assert window.save_button.isEnabled()
 
@@ -364,3 +367,74 @@ def test_save_picker_leaves_overwrite_confirmation_to_application(
     assert picker_options[0] & QFileDialog.Option.DontConfirmOverwrite
     assert warnings == []
     assert source.read_bytes() == raw
+
+
+def test_voice_and_icons_tab_shows_saved_values_without_edits(
+    original_sheet_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, source, raw, _ = original_sheet_session
+    tab = window.edit_tabs.widget(5)
+    empty_text = [label.text() for label in tab.findChildren(QLabel)]
+    assert "ボイスは設定されていません。" in empty_text
+    assert "追加アイコンはありません。" in empty_text
+
+    encoded = base64.b64encode(resource_path("assets/カナリア.webp").read_bytes()).decode("ascii")
+    icon = {"mime": "image/webp", "dataUri": "data:image/webp;base64," + encoded}
+    fields = json.dumps({
+        "voiceId": "<b>saved-voice</b>",
+        "subIcons": [{"label": "喜び", "icon": icon}, {"label": "驚き", "icon": icon}],
+    }, ensure_ascii=False).encode("utf-8")
+    new = source.with_name("new.html")
+    payload = raw.replace(b'"data": {', b'"data": {' + fields[1:-1] + b',', 1)
+    new.write_bytes(payload.replace(b"<b>", br"\u003cb\u003e").replace(b"</b>", br"\u003c/b\u003e"))
+    assert window.load_path(new)
+    window.edit_tabs.setCurrentIndex(5)
+    labels = tab.findChildren(QLabel)
+    displayed = [label.text() for label in labels]
+    assert "<b>saved-voice</b>" in displayed
+    assert displayed.index("喜び") < displayed.index("驚き")
+    assert {label.accessibleName() for label in labels if label.text() in {"喜び", "驚き"}} == {
+        "追加アイコン1の用途 喜び", "追加アイコン2の用途 驚き"
+    }
+    assert [label.accessibleName() for label in labels if not label.pixmap().isNull()] == [
+        "追加アイコン1の画像", "追加アイコン2の画像"
+    ]
+    assert not window.unsaved_changes
+    target = source.with_name("copy.html")
+    _select_destination(monkeypatch, target)
+    assert window.save_as()
+    assert target.read_bytes() == new.read_bytes()
+
+    invalid = source.with_name("invalid.html")
+    invalid.write_bytes(raw.replace(b'"data": {', b'"data": {"voiceId": 1, "subIcons": null,', 1))
+    assert window.load_path(invalid)
+    displayed = [label.text() for label in tab.findChildren(QLabel)]
+    assert "保存されているボイスを確認できません。" in displayed
+    assert "保存されている追加アイコンを確認できません。" in displayed
+    assert "喜び" not in displayed
+    assert not window.unsaved_changes
+
+
+def test_undecodable_additional_icon_is_read_only_and_preserved_on_save(
+    original_sheet_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, source, raw, _ = original_sheet_session
+    # A RIFF container with a complete chunk, but no decodable image.
+    content = b"WEBPVP8 " + (16).to_bytes(4, "little") + bytes(16)
+    webp = b"RIFF" + len(content).to_bytes(4, "little") + content
+    uri = "data:image/webp;base64," + base64.b64encode(webp).decode("ascii")
+    fields = json.dumps({"subIcons": [{"label": "broken", "icon": {"mime": "image/webp", "dataUri": uri}}]})
+    invalid = source.with_name("broken-icon.html")
+    invalid.write_bytes(raw.replace(b'"data": {', b'"data": {' + fields[1:-1].encode() + b',', 1))
+    assert window.load_path(invalid)
+    diagnostic = window.sheet.diagnostic_baseline.for_section("subIcons")
+    assert not diagnostic.editable
+    assert "保存されている追加アイコンを確認できません。" in [
+        label.text() for label in window.edit_tabs.widget(5).findChildren(QLabel)
+    ]
+    _edit_name(window, "Other section")
+    target = source.with_name("edited.html")
+    _select_destination(monkeypatch, target)
+    assert window.save_as()
+    assert window.sheet.diagnostic_baseline.for_section("subIcons") == diagnostic
+    assert fields[1:-1].encode() in target.read_bytes()

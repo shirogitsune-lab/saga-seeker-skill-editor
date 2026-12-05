@@ -417,6 +417,8 @@ The game-derived names and definition data in `data/personality_keywords.csv` an
 
 ## Current Maintenance State
 
+- The approved v2.3.0 [implementation and quality plan addendum](v2.3.0-quality-plan.md)
+  adds Q1–Q4 after S5 and extends S6 release acceptance.
 - `v2.2.0` updates the visual layout of all five editing tabs and adds the persisted background none/image choice. Light and dark use the blurred garden canvas; high contrast keeps opaque surfaces without the image.
 - `v2.1.0` adds bundled default-skill selection, pending edit-before-save behavior, exact DEFAULT/ORIGINAL save branching, and multiline LF normalization while retaining the existing protected-default replacement flow.
 - The `v2.0.2` changes were merged into `main` by PR #3. The main branch accepts

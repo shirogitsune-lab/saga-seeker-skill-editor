@@ -25,6 +25,7 @@ from saga_seeker_skill_editor.core.phase0_candidate_sheet import (
     render_candidate_html,
 )
 from saga_seeker_skill_editor.core.sheet_editor import render_name_description_edit
+from saga_seeker_skill_editor.core.voice_catalog import VoicePreset
 from saga_seeker_skill_editor.resources import resource_path
 
 
@@ -158,3 +159,78 @@ def test_existing_sections_keep_voice_and_additional_icon_members_byte_for_byte(
     ):
         assert rendered != raw and members in rendered
         assert "characterId" not in validate_rendered_character_sheet(sheet, rendered).data["data"]
+
+
+def voice_preset(id: str) -> VoicePreset:
+    return VoicePreset(id, "female", "adult", "bright", "合成ボイス", "Synthetic", "合成", "落ち着いた声")
+
+
+def test_inserts_voice_only_at_end_of_data_object(legacy_sheet: bytes) -> None:
+    raw = with_members(
+        legacy_sheet,
+        b'"subIcons": [], "unknown": {"voiceId": "nested", "text": "<comma, brace }>" }',
+    ).replace(b"\n", b"\r\n")
+    raw = raw.replace(b"\r\r\n", b"\r\n")
+    sheet = load_character_sheet(raw)
+    draft = CharacterSheetDraft.from_sheet(sheet)
+    catalog = (voice_preset("voice2"),)
+    draft.set_voice_id("voice2", catalog)
+    rendered = render_character_sheet(sheet, draft)
+    assert b"\r\n  }\r\n}</script>" in raw
+    expected = raw.replace(
+        b"\r\n  }\r\n}</script>",
+        b',"voiceId":"voice2"\r\n  }\r\n}</script>',
+        1,
+    )
+    assert rendered == expected
+    assert validate_rendered_character_sheet(sheet, rendered, draft=draft, voice_catalog=catalog).voice_id == "voice2"
+    with pytest.raises(CharacterSheetRenderError):
+        validate_rendered_character_sheet(sheet, rendered)
+    with pytest.raises(CharacterSheetRenderError):
+        validate_rendered_character_sheet(sheet, rendered, draft=draft, voice_catalog=(voice_preset("another"),))
+
+
+@pytest.mark.parametrize("old", [b"null", b'""', b'"unknown-id"', b'"before"'])
+def test_replaces_only_voice_value_even_with_escaped_key(
+    legacy_sheet: bytes, old: bytes
+) -> None:
+    member = br'"voice\u0049d" : ' + old
+    raw = with_members(legacy_sheet, member + b', "subIcons": []')
+    sheet = load_character_sheet(raw)
+    draft = CharacterSheetDraft.from_sheet(sheet)
+    preset = voice_preset("after</script>&")
+    draft.set_voice_id(preset.id, (preset,))
+    candidate = render_character_sheet(sheet, draft)
+    expected_member = br'"voice\u0049d" : "after\u003c/script\u003e\u0026"'
+    assert candidate == raw.replace(member, expected_member, 1)
+    assert validate_rendered_character_sheet(sheet, candidate, draft=draft, voice_catalog=(preset,)).voice_id == preset.id
+    with pytest.raises(CharacterSheetRenderError):
+        validate_rendered_character_sheet(sheet, candidate.replace(b"after", b"wrong", 1), draft=draft, voice_catalog=(preset,))
+    with pytest.raises(CharacterSheetRenderError):
+        validate_rendered_character_sheet(sheet, candidate.replace(b'"subIcons": []', b'"subIcons": 1', 1), draft=draft, voice_catalog=(preset,))
+
+
+def test_only_catalog_member_can_change_voice_and_selecting_baseline_reverts(
+    legacy_sheet: bytes,
+) -> None:
+    raw = with_members(legacy_sheet, br'"voiceId": "voice\u0031"')
+    sheet = load_character_sheet(raw)
+    draft = CharacterSheetDraft.from_sheet(sheet)
+    catalog = (voice_preset("voice1"), voice_preset("voice2"))
+    with pytest.raises(ValueError):
+        draft.set_voice_id("missing", catalog)
+    assert not draft.has_changes
+    draft.set_voice_id("voice1", catalog)
+    assert render_character_sheet(sheet, draft) == raw
+    draft.set_voice_id("voice2", catalog)
+    assert draft.has_changes
+    draft.set_voice_id("voice1", catalog)
+    assert not draft.has_changes and render_character_sheet(sheet, draft) == raw
+
+
+@pytest.mark.parametrize("member", [b'"voiceId": 42', b'"voiceId": "one", "voiceId": "two"'])
+def test_unreadable_voice_cannot_be_replaced(legacy_sheet: bytes, member: bytes) -> None:
+    draft = CharacterSheetDraft.from_sheet(load_character_sheet(with_members(legacy_sheet, member)))
+    with pytest.raises(CharacterSheetRenderError):
+        draft.set_voice_id("voice1", (voice_preset("voice1"),))
+    assert not draft.has_changes

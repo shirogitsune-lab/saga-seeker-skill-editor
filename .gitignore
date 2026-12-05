@@ -25,6 +25,8 @@ work/
 !docs/user-guide/index.html
 tests/private_fixtures/*
 !tests/private_fixtures/.gitkeep
+# Local catalog awaiting the U05 redistribution decision
+/src/saga_seeker_skill_editor/data/voice_presets.csv
 
 # Generated icons and local release archives
 assets/kanaria.ico

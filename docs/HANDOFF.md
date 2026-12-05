@@ -417,6 +417,11 @@ The game-derived names and definition data in `data/personality_keywords.csv` an
 
 ## Current Maintenance State
 
+- v2.3.0 S2 reads the local voice catalog at startup and can save a selection
+  with a targeted JSON edit. [G1 / U01 / M01 evidence and the local catalog
+  policy](v2.3.0-voice-verification.md) records the confirmed removal format,
+  the S5 game re-import check, and the pending U05 redistribution decision.
+
 - v2.3.0 S1 adds a sixth tab for viewing saved voice IDs and additional icons.
   The fields remain byte-identical when existing sections are edited. S2–S5
   cover selection, editing, and game interoperability.

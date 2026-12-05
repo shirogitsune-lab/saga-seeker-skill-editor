@@ -91,6 +91,7 @@ from saga_seeker_skill_editor.core.sheet_editor import (
     render_vacant_slot_creation,
 )
 from saga_seeker_skill_editor.core.skill_classifier import SkillKind
+from saga_seeker_skill_editor.core.voice_catalog import VoiceCatalogError, load_voice_catalog
 from saga_seeker_skill_editor.gui.collapsible_section import CollapsibleSection
 from saga_seeker_skill_editor.gui.character_details_widget import (
     CharacterDetailsWidget,
@@ -313,6 +314,10 @@ class MainWindow(QMainWindow):
         except DefaultSkillCatalogError as exc:
             self.default_skill_catalog = ()
             self.default_skill_catalog_error = str(exc)
+        try:
+            self.voice_catalog = load_voice_catalog()
+        except VoiceCatalogError:
+            self.voice_catalog = ()
         self.active_error: UiError | None = None
         self.validation_error: str | None = None
         self.changed_indices: set[int] = set()
@@ -647,7 +652,8 @@ class MainWindow(QMainWindow):
         self.memory_editor = MemoryEditorWidget(self._generation_inputs)
         self.memory_editor.setAutoFillBackground(False)
         self.memory_editor.changed.connect(self._recalculate_changes)
-        self.voice_and_icons_view = VoiceAndIconsView()
+        self.voice_and_icons_view = VoiceAndIconsView(self.voice_catalog)
+        self.voice_and_icons_view.voice_selected.connect(self._set_voice_id)
         self.glass_scrolls += (self.voice_and_icons_view,)
 
         self.edit_tabs = QTabWidget()
@@ -1261,6 +1267,8 @@ class MainWindow(QMainWindow):
             rendered_sheet = validate_rendered_character_sheet(
                 self.sheet,
                 rendered,
+                draft=self.character_draft,
+                voice_catalog=self.voice_catalog,
             )
         except (SheetEditError, CharacterSheetError, CharacterSheetRenderError) as exc:
             self._record_error(
@@ -1293,6 +1301,8 @@ class MainWindow(QMainWindow):
                 validate_rendered_character_sheet(
                     self.sheet,
                     temp_path.read_bytes(),
+                    draft=self.character_draft,
+                    voice_catalog=self.voice_catalog,
                 )
 
             atomic_save_bytes(
@@ -1305,6 +1315,8 @@ class MainWindow(QMainWindow):
             saved_sheet = validate_rendered_character_sheet(
                 self.sheet,
                 save_path.read_bytes(),
+                draft=self.character_draft,
+                voice_catalog=self.voice_catalog,
             )
         except OriginalSheetOverwriteError as exc:
             self._report_original_destination(exc)
@@ -1643,12 +1655,24 @@ class MainWindow(QMainWindow):
             self.skill_widgets.append(widget)
             self.editor_stack.addWidget(widget)
 
+    def _set_voice_id(self, voice_id: str) -> None:
+        if self.character_draft is None:
+            return
+        self.character_draft.set_voice_id(voice_id, self.voice_catalog)
+        self._recalculate_changes()
+
     def _recalculate_changes(self) -> None:
         if self.sheet is not None:
             current_name = self.character_details_editor.current_name()
             self.character_label.setText(
                 current_name or "名称未設定のキャラクター"
             )
+            if self.character_draft is not None:
+                self.voice_and_icons_view.set_voice(
+                    self.character_draft.voice_id,
+                    editable=self.sheet.diagnostic_baseline.for_section("voiceId").editable,
+                    changed=self.character_draft.voice_changed,
+                )
         changed: set[int] = set()
         states = [widget.state() for widget in self.skill_widgets]
         has_deletion = any(state.changed and state.deletion_requested for state in states)

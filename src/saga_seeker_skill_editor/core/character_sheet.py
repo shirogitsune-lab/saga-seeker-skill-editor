@@ -71,6 +71,7 @@ from saga_seeker_skill_editor.core.skill_classifier import (
     classify_skill,
     duplicate_string_ids,
 )
+from saga_seeker_skill_editor.core.voice_catalog import VoicePreset
 
 
 class CharacterSheetError(ValueError):
@@ -101,6 +102,7 @@ STATUS_HTML_FIELDS = (
 )
 STATUS_RANKS = {"E": 1, "D": 2, "C": 3, "B": 4, "A": 5, "S": 6}
 VOICE_AND_ICON_SECTIONS = ("voiceId", "subIcons")
+_VOICE_PATH = ("data", "voiceId")
 
 
 @dataclass(frozen=True)
@@ -226,6 +228,8 @@ class CharacterSheetDraft:
         data = sheet.data.get("data")
         profile = data.get("profile") if isinstance(data, dict) else None
         baseline_values = {("data", "name"): sheet.character_name}
+        if sheet.diagnostic_baseline.for_section("voiceId").editable:
+            baseline_values[_VOICE_PATH] = sheet.voice_id
         if isinstance(profile, dict):
             baseline_values.update(
                 {
@@ -320,6 +324,29 @@ class CharacterSheetDraft:
             self._edits.pop(path, None)
         else:
             self._edits[path] = value
+
+    @property
+    def voice_id(self) -> str | None:
+        value = self._edits.get(_VOICE_PATH, self._baseline_values.get(_VOICE_PATH))
+        return value if isinstance(value, str) else None
+
+    @property
+    def voice_changed(self) -> bool:
+        return _VOICE_PATH in self._edits
+
+    def set_voice_id(self, value: str, catalog: tuple[VoicePreset, ...]) -> None:
+        """Record a choice from the available catalog. The saved value is the baseline."""
+        if _VOICE_PATH not in self._baseline_values:
+            raise CharacterSheetRenderError("voice section is read-only")
+        if (
+            not isinstance(value, str) or not value.strip() or _has_surrogate(value)
+            or not any(preset.id == value for preset in catalog)
+        ):
+            raise ValueError("voice must be selected from the available catalog")
+        if value == self._baseline_values[_VOICE_PATH]:
+            self._edits.pop(_VOICE_PATH, None)
+        else:
+            self._edits[_VOICE_PATH] = value
 
     def set_profile(self, key: str, value: str) -> None:
         if key not in dict(PROFILE_TABS):
@@ -592,6 +619,7 @@ def render_character_sheet(sheet: CharacterSheet, draft: CharacterSheetDraft) ->
         raise CharacterSheetRenderError("unknown formatVersion sheets cannot be edited")
     supported_paths = {
         ("data", "name"),
+        _VOICE_PATH,
         *(("data", "profile", key) for key, _tab in PROFILE_TABS),
         *(("data", "status", key) for key, _label in STATUS_HTML_FIELDS),
         *(
@@ -629,6 +657,10 @@ def render_character_sheet(sheet: CharacterSheet, draft: CharacterSheetDraft) ->
             continue
         if not isinstance(value, str):
             raise CharacterSheetRenderError("text draft values must be strings")
+        if path == _VOICE_PATH:
+            patch, _member = _voice_id_edit(sheet, value)
+            replacements.append(patch)
+            continue
         if path == ("data", "name"):
             section = sheet.diagnostic_baseline.for_section("name")
             if not section.editable or sheet.name_span is None:
@@ -889,6 +921,9 @@ def render_character_sheet(sheet: CharacterSheet, draft: CharacterSheetDraft) ->
 def validate_rendered_character_sheet(
     baseline: CharacterSheet,
     rendered: bytes,
+    *,
+    draft: CharacterSheetDraft | None = None,
+    voice_catalog: tuple[VoicePreset, ...] = (),
 ) -> CharacterSheet:
     """Validate one save against immutable load-time section diagnostics."""
 
@@ -904,6 +939,15 @@ def validate_rendered_character_sheet(
     if candidate.format_version != baseline.format_version:
         raise CharacterSheetRenderError("formatVersion changed during rendering")
 
+    expected_voice_member: bytes | None = None
+    if draft is not None and draft.voice_changed:
+        voice_id = draft.voice_id
+        if draft._baseline_raw != baseline.raw_html or voice_id is None:
+            raise CharacterSheetRenderError("voice edit does not belong to this sheet baseline")
+        if not any(preset.id == voice_id for preset in voice_catalog):
+            raise CharacterSheetRenderError("selected voice is not in the available catalog")
+        _patch, expected_voice_member = _voice_id_edit(baseline, voice_id)
+
     for baseline_section in baseline.diagnostic_baseline.sections:
         try:
             candidate_section = candidate.diagnostic_baseline.for_section(
@@ -913,6 +957,10 @@ def validate_rendered_character_sheet(
             raise CharacterSheetRenderError(
                 f"rendered sheet lost the {baseline_section.name} section diagnostic"
             ) from exc
+        if baseline_section.name == "voiceId" and expected_voice_member is not None:
+            if not candidate_section.editable or candidate_section.json_bytes != expected_voice_member:
+                raise CharacterSheetRenderError("rendered voice differs from the selected value")
+            continue
         if baseline_section.name in VOICE_AND_ICON_SECTIONS:
             if candidate_section.json_bytes != baseline_section.json_bytes:
                 raise CharacterSheetRenderError(
@@ -958,10 +1006,45 @@ def validate_rendered_character_sheet(
         sub_icons=baseline.sub_icons,
         diagnostic_baseline=DiagnosticBaseline(tuple(
             baseline.diagnostic_baseline.for_section(section.name)
-            if section.name in VOICE_AND_ICON_SECTIONS else section
+            if section.name == "subIcons" else section
             for section in candidate.diagnostic_baseline.sections
         )),
     )
+
+
+def _voice_id_edit(
+    sheet: CharacterSheet, value: str
+) -> tuple[tuple[int, int, bytes], bytes]:
+    diagnostic = sheet.diagnostic_baseline.for_section("voiceId")
+    if not diagnostic.editable:
+        raise CharacterSheetRenderError("voice section is read-only")
+    script_start = sheet.script_span.content_start
+    script = sheet.raw_html[script_start : sheet.script_span.content_end]
+    try:
+        data_span = find_object_key_value(script, "data", expected_start=b"{")
+        data = script[data_span.start : data_span.end]
+        members = direct_member_spans(data, {"voiceId"})["voiceId"]
+        token = dumps_script_safe_string(value)
+        if diagnostic.json_bytes:
+            if len(members) != 1:
+                raise JsonSpanError("voice member has no unique byte range")
+            member = members[0]
+            span = find_object_key_value(data, "voiceId")
+            if data[member.start : member.end] != diagnostic.json_bytes:
+                raise JsonSpanError("voice member differs from the baseline")
+            replacement = token
+            expected_member = data[member.start : span.start] + token
+        else:
+            if members:
+                raise JsonSpanError("unexpected existing voice member")
+            position = len(data[:-1].rstrip(b" \r\n\t"))
+            span = JsonValueSpan(position, position)
+            expected_member = b'"voiceId":' + token
+            replacement = (b"," if position > 1 else b"") + expected_member
+    except JsonSpanError as exc:
+        raise CharacterSheetRenderError("could not safely locate the voice setting") from exc
+    offset = script_start + data_span.start
+    return (offset + span.start, offset + span.end, replacement), expected_member
 
 
 def create_character_sheet(*, icon_webp: bytes, generation: GenerationInputs) -> bytes:

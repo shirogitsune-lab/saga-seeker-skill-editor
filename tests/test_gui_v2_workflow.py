@@ -392,13 +392,16 @@ def test_voice_and_icons_tab_shows_saved_values_without_edits(
     labels = tab.findChildren(QLabel)
     displayed = [label.text() for label in labels]
     assert "<b>saved-voice</b>" in displayed
-    assert displayed.index("喜び") < displayed.index("驚き")
-    assert {label.accessibleName() for label in labels if label.text() in {"喜び", "驚き"}} == {
-        "追加アイコン1の用途 喜び", "追加アイコン2の用途 驚き"
-    }
-    assert [label.accessibleName() for label in labels if not label.pixmap().isNull()] == [
-        "追加アイコン1の画像", "追加アイコン2の画像"
+    icons = tab.additional_icons
+    assert [icons.items.item(row).text() for row in range(icons.items.count())] == [
+        "1. 喜び", "2. 驚き"
     ]
+    assert icons.items.accessibleName() == "追加アイコンの登録順"
+    icons.items.setCurrentRow(1)
+    assert icons.purpose.text() == "驚き"
+    assert icons.purpose.accessibleName() == "追加アイコン2の用途"
+    assert icons.preview.accessibleName() == "追加アイコン2の画像"
+    assert not icons.preview.pixmap().isNull()
     assert not window.unsaved_changes
     target = source.with_name("copy.html")
     _select_destination(monkeypatch, target)
@@ -411,7 +414,7 @@ def test_voice_and_icons_tab_shows_saved_values_without_edits(
     displayed = [label.text() for label in tab.findChildren(QLabel)]
     assert "保存されているボイスを確認できません。" in displayed
     assert "保存されている追加アイコンを確認できません。" in displayed
-    assert "喜び" not in displayed
+    assert icons.items.count() == 0
     assert not window.unsaved_changes
 
 

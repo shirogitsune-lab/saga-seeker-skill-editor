@@ -33,6 +33,18 @@ class ImageInspection:
     format_name: str
 
 
+def read_image_bytes(path: Path) -> bytes:
+    """Read the selected image once, with a bound even if the file grows."""
+    try:
+        with path.open("rb") as source:
+            encoded = source.read(MAX_ENCODED_BYTES + 1)
+    except OSError as exc:
+        raise ImageSafetyError(f"could not read image file: {exc}") from exc
+    if len(encoded) > MAX_ENCODED_BYTES:
+        raise ImageSafetyError("encoded image exceeds 64 MiB")
+    return encoded
+
+
 def inspect_image_path(path: Path) -> ImageInspection:
     """Reject oversized files by metadata before allocating an encoded buffer."""
 
@@ -105,27 +117,17 @@ def crop_and_encode_webp(
     crop: tuple[int, int, int, int],
 ) -> bytes:
     """Decode only after inspection, crop a square, and encode 512px WebP."""
+    return encode_webp_crop(decode_image_for_crop(encoded), crop=crop)
 
-    inspection = inspect_image_bytes(encoded)
+
+def encode_webp_crop(image: QImage, *, crop: tuple[int, int, int, int]) -> bytes:
+    """Encode a crop from an already inspected and decoded source image."""
     x, y, width, height = crop
     if width < 1 or height < 1 or width != height:
         raise ImageSafetyError("icon crop must be a non-empty square")
-    if (
-        x < 0
-        or y < 0
-        or x + width > inspection.width
-        or y + height > inspection.height
-    ):
-        raise ImageSafetyError("icon crop is outside the source image")
 
-    input_buffer, reader = _reader_for(encoded)
-    reader.setAutoTransform(True)
-    try:
-        image = reader.read()
-        if image.isNull():
-            raise ImageSafetyError(f"image decode failed: {reader.errorString()}")
-    finally:
-        input_buffer.close()
+    if x < 0 or y < 0 or x + width > image.width() or y + height > image.height():
+        raise ImageSafetyError("icon crop is outside the source image")
     cropped = image.copy(QRect(x, y, width, height))
     if cropped.isNull():
         raise ImageSafetyError("image crop failed")
@@ -153,6 +155,20 @@ def crop_and_encode_webp(
     if not result or len(result) > MAX_ENCODED_BYTES:
         raise ImageSafetyError("WebP output is empty or exceeds 64 MiB")
     return result
+
+
+def decode_image_for_crop(encoded: bytes) -> QImage:
+    """Apply the same orientation for the preview and the final crop."""
+    inspect_image_bytes(encoded)
+    buffer, reader = _reader_for(encoded)
+    reader.setAutoTransform(True)
+    try:
+        image = reader.read()
+        if image.isNull():
+            raise ImageSafetyError(f"image decode failed: {reader.errorString()}")
+        return image
+    finally:
+        buffer.close()
 
 
 def _reader_for(encoded: bytes) -> tuple[QBuffer, QImageReader]:

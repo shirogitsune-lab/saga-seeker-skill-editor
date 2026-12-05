@@ -417,6 +417,20 @@ The game-derived names and definition data in `data/personality_keywords.csv` an
 
 ## Current Maintenance State
 
+- v2.3.0 S3 supports editing the purpose and image of registered additional
+  icons, changing their order, and deleting icons while keeping at least one.
+  The provisional U03 limit is 20 Unicode code points. A changed purpose must
+  contain a non-whitespace character. Identical purposes display a warning
+  and can still be saved. U02 (zero-icon output) and U03 (game rules) await
+  the approved game checks. U05 still gates redistribution.
+- **Known Windows Qt test crash.** Two S2 public-suite runs with
+  QT offscreen (PySide6/Qt 6.11.1) stopped with Windows heap error
+  0xC0000374 while refreshing the top-level widgets in the first personality
+  GUI test. The failing boundary passed in isolated S1/S2 runs, and a later
+  full S2 run finished. The cause remains open. If it recurs, retain the exit
+  code, traceback, test order, and Qt environment. Isolate object lifetime
+  and event processing around the failing test before changing production code.
+
 - v2.3.0 S2 reads the local voice catalog at startup and can save a selection
   with a targeted JSON edit. [G1 / U01 / M01 evidence and the local catalog
   policy](v2.3.0-voice-verification.md) records the confirmed removal format,

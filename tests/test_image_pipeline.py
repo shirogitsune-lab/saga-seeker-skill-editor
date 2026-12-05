@@ -96,3 +96,19 @@ def test_oversized_file_is_rejected_by_size_before_reading(tmp_path) -> None:
 
     with pytest.raises(ImageSafetyError, match="64 MiB"):
         inspect_image_path(source)
+
+
+def test_crop_coordinates_match_displayed_jpeg_exif_orientation() -> None:
+    app = QApplication.instance() or QApplication([])
+    encoded = _encoded_image(40, 20, b"JPEG")
+    # TIFF orientation 6 rotates the stored landscape image into portrait.
+    exif = bytes.fromhex("45786966000049492a0008000000010012010300010000000600000000000000")
+    with_orientation = encoded[:2] + b"\xff\xe1" + (len(exif) + 2).to_bytes(2, "big") + exif + encoded[2:]
+    dialog = ImageCropDialog(with_orientation)
+    assert dialog.crop_box() == (0, 10, 20, 20)
+    dialog.y_spin.setValue(20)
+    assert dialog.crop_box() == (0, 20, 20, 20)
+    result = QImage.fromData(dialog.processed_webp(), "WEBP")
+    assert (result.width(), result.height()) == (512, 512)
+    assert result.pixelColor(256, 256).red() > 80
+    dialog.close()

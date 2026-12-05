@@ -6,6 +6,7 @@ from dataclasses import dataclass
 ICON_DATA_URI_PREFIX = "data:image/webp;base64,"
 MAX_ENCODED_IMAGE_BYTES = 64 * 1024 * 1024
 MAX_ADDITIONAL_ICONS = 8
+MAX_ADDITIONAL_ICON_LABEL_LENGTH = 20
 
 
 @dataclass(frozen=True)
@@ -22,6 +23,11 @@ def decode_additional_icon(data_uri: str) -> bytes:
     if len(data_uri) - start > ((MAX_ENCODED_IMAGE_BYTES + 2) // 3) * 4:
         raise ValueError("additional icon exceeds the encoded image limit")
     encoded = base64.b64decode(data_uri[start:], validate=True)
+    validate_webp_container(encoded)
+    return encoded
+
+
+def validate_webp_container(encoded: bytes) -> None:
     if (
         not 20 <= len(encoded) <= MAX_ENCODED_IMAGE_BYTES
         or encoded[:4] != b"RIFF"
@@ -40,4 +46,3 @@ def decode_additional_icon(data_uri: str) -> bytes:
         cursor += 8 + length + length % 2
     if cursor != len(encoded) or not has_image:
         raise ValueError("invalid WebP image chunks")
-    return encoded

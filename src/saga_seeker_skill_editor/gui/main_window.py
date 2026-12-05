@@ -48,6 +48,7 @@ from saga_seeker_skill_editor.core.character_sheet import (
     CharacterSheetRenderError,
     create_character_sheet,
     load_character_sheet,
+    render_additional_icon_edits,
     render_character_sheet,
     validate_rendered_character_sheet,
 )
@@ -92,6 +93,7 @@ from saga_seeker_skill_editor.core.sheet_editor import (
 )
 from saga_seeker_skill_editor.core.skill_classifier import SkillKind
 from saga_seeker_skill_editor.core.voice_catalog import VoiceCatalogError, load_voice_catalog
+from saga_seeker_skill_editor.gui.additional_icons_editor import load_sheet_for_view
 from saga_seeker_skill_editor.gui.collapsible_section import CollapsibleSection
 from saga_seeker_skill_editor.gui.character_details_widget import (
     CharacterDetailsWidget,
@@ -116,7 +118,7 @@ from saga_seeker_skill_editor.gui.theme_manager import (
     save_basic_background,
 )
 from saga_seeker_skill_editor.gui.vacant_slot_editor_widget import VacantSlotEditorWidget
-from saga_seeker_skill_editor.gui.voice_and_icons_view import VoiceAndIconsView, load_sheet_for_view
+from saga_seeker_skill_editor.gui.voice_and_icons_view import VoiceAndIconsView
 from saga_seeker_skill_editor.gui.window_preferences import (
     StartupDisplayMode,
     restore_startup_display,
@@ -654,6 +656,9 @@ class MainWindow(QMainWindow):
         self.memory_editor.changed.connect(self._recalculate_changes)
         self.voice_and_icons_view = VoiceAndIconsView(self.voice_catalog)
         self.voice_and_icons_view.voice_selected.connect(self._set_voice_id)
+        self.additional_icons_editor = self.voice_and_icons_view.additional_icons
+        self.additional_icons_editor.changed.connect(self._recalculate_changes)
+        self.additional_icons_editor.image_error.connect(self._report_additional_icon_error)
         self.glass_scrolls += (self.voice_and_icons_view,)
 
         self.edit_tabs = QTabWidget()
@@ -979,7 +984,7 @@ class MainWindow(QMainWindow):
             if widget.state().changed and not widget.prepare_for_save():
                 return False
         try:
-            current = load_character_sheet(self._render_current_edits())
+            current = load_character_sheet(self._render_current_edits(include_additional_icons=False))
             markdown = render_ai_markdown(current)
         except (
             SheetEditError,
@@ -1219,7 +1224,7 @@ class MainWindow(QMainWindow):
         path: Path | None,
         sheet: CharacterSheet,
         *,
-        thumbnails: tuple[QPixmap, ...] | None = None,
+        thumbnails: tuple[QPixmap, ...] = (),
     ) -> None:
         if path is None:
             self._original_sheet_file = None
@@ -1240,8 +1245,8 @@ class MainWindow(QMainWindow):
         self.character_details_editor.set_sheet(sheet, self.character_draft)
         self.status_editor.set_sheet(sheet, self.character_draft)
         self.memory_editor.set_sheet(sheet, self.character_draft)
-        if path is None or thumbnails is not None:
-            self.voice_and_icons_view.set_sheet(sheet, thumbnails or ())
+        self._additional_icon_thumbnails = thumbnails
+        self.additional_icons_editor.set_sheet(sheet, self.character_draft, thumbnails)
         self._rebuild_skill_widgets()
         self.personality_editor.set_sheet(sheet)
         if self.personality_catalog_error:
@@ -1255,20 +1260,23 @@ class MainWindow(QMainWindow):
         self._recalculate_changes()
         if self.sheet is None or self.sheet.whole_sheet_read_only:
             return False
-        if self.validation_error is not None:
-            self._present_validation_error(self.validation_error)
+        validation_error = self._additional_icon_validation_error() or self.validation_error
+        if validation_error is not None:
+            self._present_validation_error(validation_error)
             return False
         for widget in self.skill_widgets:
             if widget.state().changed and not widget.prepare_for_save():
                 return False
 
         try:
-            rendered = self._render_current_edits()
+            other_edits = self._render_current_edits(include_additional_icons=False)
+            rendered = render_additional_icon_edits(self.sheet, self.character_draft, other_edits)
             rendered_sheet = validate_rendered_character_sheet(
                 self.sheet,
                 rendered,
                 draft=self.character_draft,
                 voice_catalog=self.voice_catalog,
+                other_edits=other_edits,
             )
         except (SheetEditError, CharacterSheetError, CharacterSheetRenderError) as exc:
             self._record_error(
@@ -1303,6 +1311,7 @@ class MainWindow(QMainWindow):
                     temp_path.read_bytes(),
                     draft=self.character_draft,
                     voice_catalog=self.voice_catalog,
+                    other_edits=other_edits,
                 )
 
             atomic_save_bytes(
@@ -1317,6 +1326,7 @@ class MainWindow(QMainWindow):
                 save_path.read_bytes(),
                 draft=self.character_draft,
                 voice_catalog=self.voice_catalog,
+                other_edits=other_edits,
             )
         except OriginalSheetOverwriteError as exc:
             self._report_original_destination(exc)
@@ -1337,7 +1347,12 @@ class MainWindow(QMainWindow):
             )
             return False
 
-        self._apply_sheet(destination, saved_sheet)
+        selected_icon_row = self.additional_icons_editor.items.currentRow()
+        self._apply_sheet(
+            destination, saved_sheet, thumbnails=self.additional_icons_editor.thumbnails()
+        )
+        if selected_icon_row >= 0:
+            self.additional_icons_editor.items.setCurrentRow(selected_icon_row)
         self.status_detail_label.setText(f"保存しました: {destination.name}")
         return True
 
@@ -1479,6 +1494,9 @@ class MainWindow(QMainWindow):
             )
             self.status_editor.set_sheet(self.sheet, self.character_draft)
             self.memory_editor.set_sheet(self.sheet, self.character_draft)
+            self.additional_icons_editor.set_sheet(
+                self.sheet, self.character_draft, self._additional_icon_thumbnails
+            )
         for widget in self.skill_widgets:
             widget.reset()
         self.personality_editor.reset()
@@ -1524,7 +1542,7 @@ class MainWindow(QMainWindow):
             return LeaveChoice.DISCARD
         return LeaveChoice.CANCEL
 
-    def _render_current_edits(self) -> bytes:
+    def _render_current_edits(self, *, include_additional_icons: bool = True) -> bytes:
         if self.sheet is None or self.character_draft is None:
             raise SheetEditError("sheet is not loaded")
         states = [widget.state() for widget in self.skill_widgets]
@@ -1534,7 +1552,9 @@ class MainWindow(QMainWindow):
             raise SheetEditError("skill creation and deletion cannot be saved in the same operation")
 
         try:
-            current = render_character_sheet(self.sheet, self.character_draft)
+            current = render_character_sheet(
+                self.sheet, self.character_draft, include_additional_icons=include_additional_icons
+            )
         except CharacterSheetRenderError as exc:
             raise SheetEditError(str(exc)) from exc
         for state in states:
@@ -1655,6 +1675,15 @@ class MainWindow(QMainWindow):
             self.skill_widgets.append(widget)
             self.editor_stack.addWidget(widget)
 
+    def _report_additional_icon_error(self, details: str) -> None:
+        self._present_transient_error(
+            title="追加アイコンの画像エラー",
+            cause="選んだ画像を読み込めないか、切り抜いた画像を使えませんでした。",
+            impact="差し替え前の画像と編集中の内容は保持されています。",
+            remedy="別のPNG・JPEG・WebP画像を選んでください。",
+            details=details,
+        )
+
     def _set_voice_id(self, voice_id: str) -> None:
         if self.character_draft is None:
             return
@@ -1746,6 +1775,14 @@ class MainWindow(QMainWindow):
         self.validation_error = skill_validation_error or personality_validation_error
         self._sync_ui_state()
 
+    def _additional_icon_validation_error(self) -> str | None:
+        draft = self.character_draft
+        if draft is None or not draft.invalid_additional_icon_labels:
+            return None
+        token = draft.invalid_additional_icon_labels[0]
+        position = draft.additional_icon_order.index(token) + 1
+        return f"追加アイコン{position}の用途を入力してください。空白だけの入力は避け、20文字以内にしてください。"
+
     def _on_skill_selected(self, current, _previous) -> None:
         if current is None:
             self.editor_stack.setCurrentIndex(0)
@@ -1814,7 +1851,9 @@ class MainWindow(QMainWindow):
         box.exec()
 
     def _sync_ui_state(self) -> None:
-        if self.active_error is not None or self.validation_error is not None:
+        icon_validation_error = self._additional_icon_validation_error()
+        validation_error = icon_validation_error or self.validation_error
+        if self.active_error is not None or validation_error is not None:
             state = MainState.ERROR
         elif self.sheet is None:
             state = MainState.UNLOADED
@@ -1842,8 +1881,8 @@ class MainWindow(QMainWindow):
 
         if self.active_error is not None:
             self.status_detail_label.setText(f"{self.active_error.cause} {self.active_error.remedy}")
-        elif self.validation_error is not None:
-            self.status_detail_label.setText(self.validation_error)
+        elif validation_error is not None:
+            self.status_detail_label.setText(validation_error)
         elif self.sheet is None:
             self.status_detail_label.setText("HTMLファイルを開いてください")
         elif self._has_changes():
@@ -1877,6 +1916,7 @@ class MainWindow(QMainWindow):
             self.sheet
             and not self.sheet.whole_sheet_read_only
         )
+        can_save = can_save and icon_validation_error is None
         self.save_action.setEnabled(can_save)
         self.save_button.setEnabled(can_save)
         can_export_markdown = self.sheet is not None
@@ -1889,6 +1929,8 @@ class MainWindow(QMainWindow):
             save_tooltip = "HTMLファイルが未読込のため保存できません"
         elif self.sheet.whole_sheet_read_only:
             save_tooltip = f"読み取り専用のため保存できません: {self.sheet.read_only_reason}"
+        elif icon_validation_error is not None:
+            save_tooltip = icon_validation_error
         elif self.validation_error is not None:
             save_tooltip = "保存前に、途中の空欄を修正してください"
         elif not self._has_changes():

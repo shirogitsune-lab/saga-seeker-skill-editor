@@ -234,3 +234,140 @@ def test_unreadable_voice_cannot_be_replaced(legacy_sheet: bytes, member: bytes)
     with pytest.raises(CharacterSheetRenderError):
         draft.set_voice_id("voice1", (voice_preset("voice1"),))
     assert not draft.has_changes
+
+
+def test_edit_additional_icon_purpose_changes_only_its_token(legacy_sheet: bytes) -> None:
+    uri = base64.b64encode(resource_path("assets/カナリア.webp").read_bytes())
+    first = (
+        br'{ "other": {"label":"opaque"}, "l\u0061bel" : "first", "icon": '
+        br'{"mime":"image/webp", "dataUri":"data:image/webp;base64,' + uri + b'"} }'
+    )
+    raw = with_members(legacy_sheet, b'"voiceId" : "unknown", "subIcons" : [ ' + first + b" ]")
+    sheet = load_character_sheet(raw)
+    draft = CharacterSheetDraft.from_sheet(sheet)
+    draft.set_additional_icon_label(0, '用途</script>&"\n')
+    expected = raw.replace(b'"first"', '"用途\\u003c/script\\u003e\\u0026\\"\\n"'.encode("utf-8"), 1)
+
+    assert draft.has_changes
+    assert render_character_sheet(sheet, draft) == expected
+    saved = validate_rendered_character_sheet(sheet, expected, draft=draft)
+    assert saved.sub_icons[0].label == '用途</script>&"\n'
+    with pytest.raises(CharacterSheetRenderError):
+        validate_rendered_character_sheet(
+            sheet, expected.replace(b'"opaque"', b'"mutated"', 1), draft=draft
+        )
+
+    draft.set_additional_icon_label(0, "first")
+    assert not draft.has_changes
+    assert render_character_sheet(sheet, draft) == raw
+
+
+
+@pytest.fixture
+def ordered_icons(legacy_sheet: bytes) -> tuple[bytes, bytes, bytes, bytes]:
+    media = base64.b64encode(resource_path("assets/カナリア.webp").read_bytes())
+    image = b'"icon" : {"mime":"image/webp", "dataUri":"data:image/webp;base64,' + media + b'", "retained":4}'
+    first = b'{ "label" : "first", ' + image + b', "future":{"key":1} }'
+    second = b'{"label":"second",' + image + b',"future":{"key":2}}'
+    third = b'{ "label" : "third", ' + image + b', "future":{"key":3} }'
+    raw = with_members(
+        legacy_sheet, b'"voiceId" :"unknown", "subIcons" : [ ' + first + b',\r\n ' + second + b',\t' + third + b' ]'
+    )
+    return raw, first, second, third
+
+
+def test_reorder_and_delete_additional_icons_preserve_surviving_objects(ordered_icons) -> None:
+    raw, first, second, third = ordered_icons
+    sheet = load_character_sheet(raw)
+    draft = CharacterSheetDraft.from_sheet(sheet)
+    draft.move_additional_icon(2, -1)
+    assert render_character_sheet(sheet, draft) == raw.replace(
+        first + b',\r\n ' + second + b',\t' + third,
+        first + b',\r\n ' + third + b',\t' + second,
+    )
+    draft.move_additional_icon(2, 1)
+    assert not draft.has_changes
+    draft.move_additional_icon(1, -1)
+    draft.set_additional_icon_label(1, "edited")
+    draft.delete_additional_icon(0)
+    expected = raw.replace(
+        first + b',\r\n ' + second + b',\t' + third,
+        second.replace(b'"second"', b'"edited"') + b',\t' + third,
+    )
+    assert render_character_sheet(sheet, draft) == expected
+    saved = validate_rendered_character_sheet(sheet, expected, draft=draft)
+    assert [icon.label for icon in saved.sub_icons] == ["edited", "third"]
+
+    draft.set_additional_icon_label(2, " ")
+    assert draft.invalid_additional_icon_labels == (2,)
+    draft.delete_additional_icon(2)
+    assert not draft.invalid_additional_icon_labels
+    one = render_character_sheet(sheet, draft)
+    assert one == raw.replace(
+        first + b',\r\n ' + second + b',\t' + third,
+        second.replace(b'"second"', b'"edited"'),
+    )
+    with pytest.raises(CharacterSheetRenderError):
+        draft.delete_additional_icon(1)
+    assert render_character_sheet(sheet, draft) == one
+
+
+@pytest.mark.parametrize("label", ["", "　 ", "🐈" * 21, "e\u0301" * 11])
+def test_new_invalid_icon_purpose_remains_in_draft_and_blocks_rendering(ordered_icons, label) -> None:
+    sheet = load_character_sheet(ordered_icons[0])
+    draft = CharacterSheetDraft.from_sheet(sheet)
+    draft.set_additional_icon_label(1, label)
+    assert draft.additional_icon(1).label == label
+    with pytest.raises(CharacterSheetRenderError):
+        render_character_sheet(sheet, draft)
+    draft.set_additional_icon_label(1, "🐈" * 20)
+    assert load_character_sheet(render_character_sheet(sheet, draft)).sub_icons[1].label == "🐈" * 20
+
+
+def test_replace_additional_icon_changes_only_its_nested_uri(ordered_icons) -> None:
+    raw, first, _second, _third = ordered_icons
+    sheet = load_character_sheet(raw)
+    draft = CharacterSheetDraft.from_sheet(sheet)
+    original = resource_path("assets/カナリア.webp").read_bytes()
+    # Change a synthetic RIFF chunk outside the image stream to distinguish the replacement.
+    replacement = original[:4] + (len(original) + 2).to_bytes(4, "little") + original[8:] + b"TEST\x02\x00\x00\x00xy"
+    called = []
+    def verify(payload: bytes) -> tuple[int, int]:
+        called.append(payload)
+        return (512, 512)
+
+    draft.set_additional_icon_webp(0, replacement, verify=verify)
+    assert called == [replacement]
+    expected = raw.replace(first, first.replace(base64.b64encode(original), base64.b64encode(replacement)), 1)
+    assert render_character_sheet(sheet, draft) == expected
+    assert validate_rendered_character_sheet(sheet, expected, draft=draft).sub_icons[0].label == "first"
+
+    with pytest.raises(CharacterSheetRenderError):
+        draft.set_additional_icon_webp(0, original, verify=lambda _bytes: (32, 32))
+    with pytest.raises(CharacterSheetRenderError):
+        draft.set_additional_icon_webp(0, b"not a WebP", verify=verify)
+    assert render_character_sheet(sheet, draft) == expected
+    draft.set_additional_icon_webp(0, original, verify=verify)
+    assert not draft.has_changes
+    assert render_character_sheet(sheet, draft) == raw
+
+
+@pytest.mark.parametrize("removed", [0, 1, 2])
+def test_icon_deletion_leaves_untouched_separators(ordered_icons, removed: int) -> None:
+    raw, first, second, third = ordered_icons
+    sheet = load_character_sheet(raw)
+    draft = CharacterSheetDraft.from_sheet(sheet)
+    draft.delete_additional_icon(removed)
+    deleted = (first + b",\r\n ", second + b",\t", b",\t" + third)[removed]
+    assert render_character_sheet(sheet, draft) == raw.replace(deleted, b"", 1)
+
+
+def test_icon_save_validation_rejects_changes_outside_the_icon_array(ordered_icons) -> None:
+    sheet = load_character_sheet(ordered_icons[0])
+    draft = CharacterSheetDraft.from_sheet(sheet)
+    draft.set_additional_icon_label(0, "edited")
+    candidate = render_character_sheet(sheet, draft)
+    with pytest.raises(CharacterSheetRenderError):
+        validate_rendered_character_sheet(
+            sheet, candidate.replace(b"<head>", b"<head><!-- changed -->", 1), draft=draft
+        )

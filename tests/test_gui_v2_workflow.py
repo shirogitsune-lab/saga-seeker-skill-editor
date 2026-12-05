@@ -3,11 +3,14 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
+import subprocess
 from uuid import UUID
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QSettings
+from PySide6.QtGui import QCloseEvent
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 import pytest
 
 from saga_seeker_skill_editor.core.character_sheet import (
@@ -16,8 +19,10 @@ from saga_seeker_skill_editor.core.character_sheet import (
     load_character_sheet,
     render_character_sheet,
 )
+from saga_seeker_skill_editor.core.markdown_interchange import render_ai_markdown
 from saga_seeker_skill_editor.core.phase0_candidate_sheet import GenerationInputs
-from saga_seeker_skill_editor.gui.main_window import MainWindow
+from saga_seeker_skill_editor.gui.main_window import LeaveChoice, MainWindow
+from saga_seeker_skill_editor.gui.theme_manager import ThemeManager
 
 
 def _app() -> QApplication:
@@ -149,3 +154,213 @@ def test_warning_counts_python_code_points_and_does_not_block_output() -> None:
 
     assert "キャラクター名が20文字を超えています（21文字）" in warnings
     assert "基本設定が1000文字を超えています（1002文字）" in warnings
+
+
+@pytest.fixture
+def original_sheet_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[MainWindow, Path, bytes, list[str]]:
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    window = MainWindow(theme_manager=ThemeManager(_app(), settings=settings))
+    source = tmp_path / "source.html"
+    raw = _named_sheet_bytes()
+    source.write_bytes(raw)
+    assert window.load_path(source)
+    monkeypatch.setattr(window, "_present_error_dialog", lambda _error: None)
+    warnings: list[str] = []
+
+    def confirm(_parent, title, *_args):
+        warnings.append(title)
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "warning", confirm)
+    return window, source, raw, warnings
+
+
+def _edit_name(window: MainWindow, value: str) -> None:
+    edit = window.character_details_editor.name_edit
+    edit.selectAll()
+    edit.insert(value)
+    assert window.unsaved_changes
+
+
+def _select_destination(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_args, **_options: (str(path), ""))
+
+
+@pytest.mark.parametrize("alias_kind", ["exact", "relative", "case", "symlink", "junction", "hardlink"])
+def test_save_as_rejects_original_and_aliases_before_overwrite_confirmation(
+    original_sheet_session, monkeypatch: pytest.MonkeyPatch, alias_kind: str
+) -> None:
+    window, source, raw, warnings = original_sheet_session
+    if alias_kind == "relative":
+        monkeypatch.chdir(source.parent)
+        destination = Path(source.name)
+    elif alias_kind == "case":
+        destination = source.with_name(source.name.upper())
+        if not destination.exists():
+            pytest.skip("this file system distinguishes letter case")
+    elif alias_kind == "symlink":
+        destination = source.with_name("symlink.html")
+        try:
+            destination.symlink_to(source)
+        except OSError as error:
+            if getattr(error, "winerror", None) == 1314:
+                pytest.skip("this Windows account cannot create symbolic links")
+            raise
+    elif alias_kind == "junction":
+        if os.name != "nt":
+            pytest.skip("directory junctions require Windows")
+        junction = source.parent / "nested" / "junction"
+        junction.parent.mkdir()
+        # Target a sibling so the test directory does not contain a junction cycle.
+        directory = source.parent / "moved"
+        directory.mkdir()
+        moved = directory / source.name
+        source.rename(moved)
+        source = moved
+        subprocess.run(
+            ["cmd.exe", "/d", "/c", "mklink", "/J", str(junction), str(directory)],
+            check=True,
+            capture_output=True,
+        )
+        destination = junction / source.name
+    elif alias_kind == "hardlink":
+        destination = source.with_name("hardlink.html")
+        destination.hardlink_to(source)
+    else:
+        destination = source
+    assert destination.samefile(source)
+    _select_destination(monkeypatch, destination)
+    _edit_name(window, "Unsaved")
+
+    assert not window.save_as()
+
+    assert warnings == []
+    assert destination.samefile(source)
+    assert source.read_bytes() == raw
+    assert window.unsaved_changes
+    assert window.character_details_editor.current_name() == "Unsaved"
+
+
+@pytest.mark.parametrize("reload_edited", [False, True], ids=["save", "save_and_reload"])
+def test_first_original_stays_protected_after_saving_an_edited_sheet(
+    original_sheet_session, monkeypatch: pytest.MonkeyPatch, reload_edited: bool
+) -> None:
+    window, source, raw, warnings = original_sheet_session
+    edited = source.with_name("edited.html")
+    _edit_name(window, "First save")
+    _select_destination(monkeypatch, edited)
+    assert window.save_as()
+    if reload_edited:
+        window.reload_current_file()
+    _edit_name(window, "Second save")
+    _select_destination(monkeypatch, source)
+
+    assert not window.save_as()
+    assert window.current_path == edited
+    assert window.unsaved_changes
+    assert warnings == []
+    assert source.read_bytes() == raw
+
+    _select_destination(monkeypatch, edited)
+    assert window.save_as()
+    assert warnings == ["上書き確認"]
+    assert load_character_sheet(edited.read_bytes()).character_name == "Second save"
+    assert source.read_bytes() == raw
+    assert not window.unsaved_changes
+
+
+@pytest.mark.parametrize("destination_kind", ["current_original", "next_original"])
+def test_original_refusal_via_unsaved_dialog_blocks_switch_and_retains_draft(
+    original_sheet_session, monkeypatch: pytest.MonkeyPatch, destination_kind: str
+) -> None:
+    window, source, raw, warnings = original_sheet_session
+    second = source.with_name("second.html")
+    second.write_bytes(raw)
+    _edit_name(window, "Keep this draft")
+    _select_destination(monkeypatch, source if destination_kind == "current_original" else second)
+    monkeypatch.setattr(window, "_ask_unsaved_action", lambda: LeaveChoice.SAVE_AS)
+
+    assert not window.load_path(second)
+
+    assert warnings == []
+    assert source.read_bytes() == second.read_bytes() == raw
+    assert window.current_path == source
+    assert window.unsaved_changes
+    assert window.character_details_editor.current_name() == "Keep this draft"
+
+
+@pytest.mark.parametrize("transition", ["reload", "new", "markdown_import", "close"])
+def test_original_refusal_blocks_other_unsaved_dialog_transitions(
+    original_sheet_session, monkeypatch: pytest.MonkeyPatch, transition: str
+) -> None:
+    window, source, raw, warnings = original_sheet_session
+    _edit_name(window, "Keep this draft")
+    _select_destination(monkeypatch, source)
+    choices: list[LeaveChoice] = []
+
+    def choose_save() -> LeaveChoice:
+        choices.append(LeaveChoice.SAVE_AS)
+        return LeaveChoice.SAVE_AS
+
+    monkeypatch.setattr(window, "_ask_unsaved_action", choose_save)
+
+    if transition == "reload":
+        window.reload_current_file()
+    elif transition == "new":
+        assert not window.create_new_sheet()
+    elif transition == "markdown_import":
+        markdown = source.with_suffix(".md")
+        markdown.write_bytes(render_ai_markdown(load_character_sheet(raw)))
+        monkeypatch.setattr(window, "_confirm_markdown_import", lambda _plan: True)
+        assert not window.import_markdown_path(markdown)
+    else:
+        event = QCloseEvent()
+        window.closeEvent(event)
+        assert not event.isAccepted()
+
+    assert choices == [LeaveChoice.SAVE_AS]
+    assert warnings == []
+    assert source.read_bytes() == raw
+    assert window.current_path == source
+    assert window.unsaved_changes
+    assert window.character_details_editor.current_name() == "Keep this draft"
+
+
+def test_markdown_export_also_refuses_to_overwrite_original(
+    original_sheet_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, source, raw, warnings = original_sheet_session
+    _edit_name(window, "Keep this draft")
+    _select_destination(monkeypatch, source)
+
+    assert not window.export_ai_markdown()
+
+    assert warnings == []
+    assert source.read_bytes() == raw
+    assert window.current_path == source
+    assert window.unsaved_changes
+
+
+@pytest.mark.parametrize("export_markdown", [False, True], ids=["html", "markdown"])
+def test_save_picker_leaves_overwrite_confirmation_to_application(
+    original_sheet_session, monkeypatch: pytest.MonkeyPatch, export_markdown: bool
+) -> None:
+    window, source, raw, warnings = original_sheet_session
+    picker_options: list[QFileDialog.Option] = []
+
+    def select_original(*_args, options=QFileDialog.Option(0)):
+        picker_options.append(options)
+        return str(source), ""
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", select_original)
+    if export_markdown:
+        window.export_ai_markdown()
+    else:
+        window.save_action.trigger()
+
+    assert len(picker_options) == 1
+    assert picker_options[0] & QFileDialog.Option.DontConfirmOverwrite
+    assert warnings == []
+    assert source.read_bytes() == raw

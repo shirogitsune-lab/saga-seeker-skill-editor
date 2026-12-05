@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
+import os
 from pathlib import Path
 from uuid import uuid4
 
@@ -50,7 +51,13 @@ from saga_seeker_skill_editor.core.character_sheet import (
     render_character_sheet,
     validate_rendered_character_sheet,
 )
-from saga_seeker_skill_editor.core.file_writer import SaveError, atomic_save_bytes
+from saga_seeker_skill_editor.core.file_writer import (
+    OriginalSheetFile,
+    OriginalSheetOverwriteError,
+    SaveError,
+    atomic_save_bytes,
+    check_save_destination,
+)
 from saga_seeker_skill_editor.core.default_skill_catalog import (
     DefaultSkillCatalogError,
     load_default_skill_catalog,
@@ -289,6 +296,7 @@ class MainWindow(QMainWindow):
         self.resize(1100, 760)
         self.setMinimumSize(860, 600)
         self.current_path: Path | None = None
+        self._original_sheet_file: OriginalSheetFile | None = None
         self.sheet: CharacterSheet | None = None
         self.character_draft: CharacterSheetDraft | None = None
         self.skill_widgets: list[SkillEditorWidget | VacantSlotEditorWidget] = []
@@ -981,24 +989,21 @@ class MainWindow(QMainWindow):
         destination = self._choose_markdown_save_path()
         if destination is None:
             return False
-        overwrite_confirmed = False
-        if destination.exists():
-            result = QMessageBox.warning(
-                self,
-                "上書き確認",
-                "保存先に既存ファイルがあります。置き換えてよろしいですか？",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if result != QMessageBox.StandardButton.Yes:
-                return False
-            overwrite_confirmed = True
+        originals = (self._original_sheet_file,) if self._original_sheet_file is not None else ()
+        save_target = self._confirm_save_destination(destination, originals)
+        if save_target is None:
+            return False
+        save_path, overwrite_confirmed = save_target
         try:
             atomic_save_bytes(
-                destination,
+                save_path,
                 markdown,
                 overwrite_confirmed=overwrite_confirmed,
+                originals=originals,
             )
+        except OriginalSheetOverwriteError as exc:
+            self._report_original_destination(exc)
+            return False
         except SaveError as exc:
             self._record_error(
                 title="Markdown保存エラー",
@@ -1031,6 +1036,7 @@ class MainWindow(QMainWindow):
             "AI向けMarkdownを書き出す",
             default_name,
             "Markdown Files (*.md)",
+            options=QFileDialog.Option.DontConfirmOverwrite,
         )
         return Path(path) if path else None
 
@@ -1168,12 +1174,15 @@ class MainWindow(QMainWindow):
 
     def reload_current_file(self) -> None:
         if self.current_path is not None:
-            self.load_path(self.current_path)
+            self.load_path(self.current_path, preserve_original=True)
 
-    def load_path(self, path: Path) -> bool:
+    def load_path(self, path: Path, *, preserve_original: bool = False) -> bool:
         try:
-            sheet = load_character_sheet(path.read_bytes())
-        except (OSError, CharacterSheetError) as exc:
+            resolved = path.resolve(strict=True)
+            with resolved.open("rb") as source:
+                original = OriginalSheetFile(resolved, os.fstat(source.fileno()))
+                sheet = load_character_sheet(source.read())
+        except (OSError, RuntimeError, CharacterSheetError) as exc:
             impact = (
                 "現在開いているシートと編集中の内容は保持されています。"
                 if self.sheet is not None
@@ -1187,12 +1196,17 @@ class MainWindow(QMainWindow):
                 details=str(exc),
             )
             return False
-        if not self._resolve_unsaved_changes():
+        pending_original = None if preserve_original else original
+        if not self._resolve_unsaved_changes(pending_original=pending_original):
             return False
+        if pending_original is not None:
+            self._original_sheet_file = pending_original
         self._apply_sheet(path, sheet)
         return True
 
     def _apply_sheet(self, path: Path | None, sheet: CharacterSheet) -> None:
+        if path is None:
+            self._original_sheet_file = None
         self.current_path = path
         self.sheet = sheet
         self.character_draft = CharacterSheetDraft.from_sheet(sheet)
@@ -1219,7 +1233,7 @@ class MainWindow(QMainWindow):
         if self.skill_list.topLevelItemCount():
             self.skill_list.setCurrentItem(self.skill_list.topLevelItem(0))
 
-    def save_as(self) -> bool:
+    def save_as(self, *, pending_original: OriginalSheetFile | None = None) -> bool:
         self._recalculate_changes()
         if self.sheet is None or self.sheet.whole_sheet_read_only:
             return False
@@ -1252,18 +1266,15 @@ class MainWindow(QMainWindow):
         destination = self._choose_save_path()
         if destination is None:
             return False
-        overwrite_confirmed = False
-        if destination.exists():
-            result = QMessageBox.warning(
-                self,
-                "上書き確認",
-                "保存先に既存ファイルがあります。置き換えてよろしいですか？",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if result != QMessageBox.StandardButton.Yes:
-                return False
-            overwrite_confirmed = True
+        originals = tuple(
+            original
+            for original in (self._original_sheet_file, pending_original)
+            if original is not None
+        )
+        save_target = self._confirm_save_destination(destination, originals)
+        if save_target is None:
+            return False
+        save_path, overwrite_confirmed = save_target
 
         try:
             def validate_temp(temp_path: Path) -> None:
@@ -1273,15 +1284,19 @@ class MainWindow(QMainWindow):
                 )
 
             atomic_save_bytes(
-                destination,
+                save_path,
                 rendered,
                 overwrite_confirmed=overwrite_confirmed,
                 validate_temp_path=validate_temp,
+                originals=originals,
             )
             saved_sheet = validate_rendered_character_sheet(
                 self.sheet,
-                destination.read_bytes(),
+                save_path.read_bytes(),
             )
+        except OriginalSheetOverwriteError as exc:
+            self._report_original_destination(exc)
+            return False
         except (
             SaveError,
             SheetEditError,
@@ -1302,11 +1317,55 @@ class MainWindow(QMainWindow):
         self.status_detail_label.setText(f"保存しました: {destination.name}")
         return True
 
+    def _confirm_save_destination(
+        self, destination: Path, originals: tuple[OriginalSheetFile, ...]
+    ) -> tuple[Path, bool] | None:
+        try:
+            resolved = destination.resolve()
+            exists = check_save_destination(resolved, originals)
+        except OriginalSheetOverwriteError as exc:
+            self._report_original_destination(exc)
+            return None
+        except (OSError, RuntimeError) as exc:
+            self._record_error(
+                title="保存エラー",
+                cause="保存先を安全に確認できませんでした。",
+                impact="読み込み済みデータと編集中の内容は保持されています。",
+                remedy="アクセス権を確認するか、別の保存先を選択してください。",
+                details=str(exc),
+            )
+            return None
+        if not exists:
+            return resolved, False
+        result = QMessageBox.warning(
+            self,
+            "上書き確認",
+            "保存先に既存ファイルがあります。置き換えてよろしいですか？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return (resolved, True) if result == QMessageBox.StandardButton.Yes else None
+
+    def _report_original_destination(self, error: OriginalSheetOverwriteError) -> None:
+        self._record_error(
+            title="原本には保存できません",
+            cause="選択した保存先は読み込んだ原本と同じファイルです。",
+            impact="原本と編集中の内容は保持されています。",
+            remedy="原本とは別の保存先を選択してください。",
+            details=str(error),
+        )
+
     def _choose_save_path(self) -> Path | None:
         if self.sheet is None:
             return None
         default_name = f"{self.sheet.character_name or 'character'}_編集済み.html"
-        path, _ = QFileDialog.getSaveFileName(self, "別名で保存", default_name, "HTML Files (*.html)")
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "別名で保存",
+            default_name,
+            "HTML Files (*.html)",
+            options=QFileDialog.Option.DontConfirmOverwrite,
+        )
         return Path(path) if path else None
 
     @staticmethod
@@ -1410,7 +1469,9 @@ class MainWindow(QMainWindow):
         else:
             event.ignore()
 
-    def _resolve_unsaved_changes(self) -> bool:
+    def _resolve_unsaved_changes(
+        self, *, pending_original: OriginalSheetFile | None = None
+    ) -> bool:
         self._recalculate_changes()
         if not self._has_changes():
             return True
@@ -1419,7 +1480,7 @@ class MainWindow(QMainWindow):
             return False
         if choice == LeaveChoice.DISCARD:
             return True
-        return self.save_as()
+        return self.save_as(pending_original=pending_original)
 
     def _ask_unsaved_action(self) -> LeaveChoice:
         box = QMessageBox(self)

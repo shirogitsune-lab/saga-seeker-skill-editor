@@ -244,3 +244,162 @@ def test_edited_purpose_preserves_existing_nonbreaking_space(editor, tmp_path):
     QTest.keyClick(purpose, Qt.Key.Key_Backspace)
     assert not window.unsaved_changes
     assert render_character_sheet(window.sheet, window.character_draft) == updated
+
+
+@pytest.mark.parametrize("source_format", ["PNG", "JPEG", "WEBP"])
+def test_register_image_on_new_sheet_after_success(editor, tmp_path, monkeypatch, source_format):
+    app, window, _source, _raw, _objects, _uri = editor
+    assert window.create_new_sheet()
+    window.show()
+    window.activateWindow()
+    window.edit_tabs.setCurrentWidget(window.voice_and_icons_view)
+    view = window.additional_icons_editor
+    app.processEvents()
+    assert "0 / 8" in view.capacity.text() and view.register_button.isEnabled()
+    assert not window.unsaved_changes
+    picked = tmp_path / f"icon-{source_format}.input"
+    image = QImage(30, 20, QImage.Format.Format_RGB32)
+    image.fill(QColor("blue"))
+    assert image.save(str(picked), source_format)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_args: (str(picked), ""))
+    monkeypatch.setattr(ImageCropDialog, "exec", lambda _dialog: ImageCropDialog.DialogCode.Accepted)
+    view.register_button.setFocus()
+    QTest.keyClick(view.register_button, Qt.Key.Key_Space)
+    app.processEvents()
+
+    assert view.purpose.hasFocus()
+    assert view.items.count() == 1 and view.items.currentRow() == 0
+    assert not view.preview.pixmap().isNull() and window.unsaved_changes
+    assert "1 / 8" in view.capacity.text()
+    assert "0 / 20" in view.count.text()
+    assert view.purpose.text() == "" and not window.save_action.isEnabled()
+    assert view.delete_button.text() == "追加を取り消す"
+    view.delete_button.click()
+    assert view.items.count() == 0 and not window.unsaved_changes
+    assert view.register_button.hasFocus()
+    view.register_button.click()
+    view.purpose.setText("新規の用途")
+    assert window.save_action.isEnabled()
+
+    target = tmp_path / "created.html"
+    monkeypatch.setattr(window, "_confirm_advisory_warnings", lambda _warnings: True)
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_args, **_kwargs: (str(target), ""))
+    assert window.save_as()
+    assert window.load_path(target)
+    saved = window.sheet
+    assert [icon.label for icon in saved.sub_icons] == ["新規の用途"]
+    decoded = QImage.fromData(base64.b64decode(saved.sub_icons[0].data_uri.split(",", 1)[1]), "WEBP")
+    assert (decoded.width(), decoded.height()) == (512, 512)
+    assert not window.unsaved_changes
+
+
+def test_register_existing_to_capacity_cancellations_and_save_retry(editor, tmp_path, monkeypatch):
+    app, window, source, raw, (_first, second, third), old_uri = editor
+    view = window.additional_icons_editor
+    view.purpose.setText("pending")
+    original_draft = window.character_draft
+    before = render_character_sheet(window.sheet, original_draft)
+    webp = resource_path("assets/カナリア.webp").read_bytes()
+    picked = tmp_path / "webp.input"
+    picked.write_bytes(webp)
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_args: ("", ""))
+    view.register_button.click()
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_args: (str(picked), ""))
+    monkeypatch.setattr(ImageCropDialog, "exec", lambda _dialog: ImageCropDialog.DialogCode.Rejected)
+    view.register_button.click()
+
+    errors = []
+    monkeypatch.setattr(window, "_present_error_dialog", errors.append)
+    picked.write_bytes(b"\x89PNG\r\n\x1a\nbroken")
+    view.register_button.click()
+    assert len(errors) == 1
+    picked.write_bytes(webp)
+    monkeypatch.setattr(ImageCropDialog, "exec", lambda _dialog: ImageCropDialog.DialogCode.Accepted)
+    def fail_conversion(_dialog):
+        raise ImageSafetyError("synthetic encoder failure")
+    with monkeypatch.context() as failure:
+        failure.setattr(ImageCropDialog, "processed_webp", fail_conversion)
+        view.register_button.click()
+    assert len(errors) == 2
+    assert render_character_sheet(window.sheet, original_draft) == before
+    assert view.items.count() == 3 and view.items.currentRow() == 0
+    assert view.purpose.text() == "pending" and window.unsaved_changes
+
+    for index in range(4, 9):
+        view.register_button.click()
+        assert view.items.count() == index and view.items.currentRow() == index - 1
+        view.purpose.setText(f"new {index}")
+        app.processEvents()
+    assert "8 / 8" in view.capacity.text() and "上限" in view.capacity.text()
+    assert not view.register_button.isEnabled()
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_args: pytest.fail("opened at capacity"))
+    view.register_button.click()
+    assert view.items.count() == 8
+
+    target = tmp_path / "eight.html"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_args, **_kwargs: (str(target), ""))
+    def fail_write(*_args, **_kwargs):
+        raise SaveError("synthetic atomic write failure")
+    with monkeypatch.context() as failure:
+        failure.setattr("saga_seeker_skill_editor.gui.main_window.atomic_save_bytes", fail_write)
+        assert not window.save_as() and not target.exists()
+    assert window.character_draft is original_draft
+    assert view.items.count() == 8 and window.unsaved_changes
+    assert window.save_as()
+    saved = target.read_bytes()
+    assert second in saved and third in saved and saved.count(old_uri) >= 3
+    assert source.read_bytes() == raw
+    assert window.load_path(target)
+    assert not window.unsaved_changes and view.items.count() == 8
+    assert not view.register_button.isEnabled()
+
+
+def test_save_legacy_sheet_with_voice_new_icon_and_name(editor, tmp_path, monkeypatch):
+    from saga_seeker_skill_editor.core.voice_catalog import VoicePreset
+    from saga_seeker_skill_editor.gui.voice_selection_dialog import VoiceSelectionDialog
+
+    app, _previous_window, _source, raw, objects, _uri = editor
+    old_fields = (
+        b' "voiceId" : "unknown-voice", "subIcons" : [ ' + b", ".join(objects) + b" ],"
+    )
+    assert raw.count(old_fields) == 1
+    original = raw.replace(old_fields, b"", 1)
+    source = tmp_path / "legacy.html"
+    source.write_bytes(original)
+    voice = VoicePreset("synthetic-s4", "female", "adult", "calm", "検証用音声", "Test", "Test", "検証")
+    monkeypatch.setattr("saga_seeker_skill_editor.gui.main_window.load_voice_catalog", lambda: (voice,))
+    settings = QSettings(str(tmp_path / "legacy.ini"), QSettings.Format.IniFormat)
+    window = MainWindow(theme_manager=ThemeManager(app, settings=settings))
+    try:
+        assert window.load_path(source)
+        name = window.character_details_editor.name_edit
+        name.selectAll()
+        QTest.keyClicks(name, "Edited")
+        window.edit_tabs.setCurrentWidget(window.voice_and_icons_view)
+
+        def choose(dialog):
+            dialog.results.setCurrentItem(dialog.results.topLevelItem(0))
+            dialog.apply_button.click()
+            return dialog.result()
+
+        monkeypatch.setattr(VoiceSelectionDialog, "exec", choose)
+        window.voice_and_icons_view.choose_voice.click()
+        view = window.additional_icons_editor
+        picked = resource_path("assets/カナリア.webp")
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_args: (str(picked), ""))
+        monkeypatch.setattr(ImageCropDialog, "exec", lambda _dialog: ImageCropDialog.DialogCode.Accepted)
+        view.register_button.click()
+        view.purpose.setText("複合編集")
+        output = tmp_path / "combined.html"
+        monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_args, **_kwargs: (str(output), ""))
+        assert window.save_as()
+        assert window.load_path(output)
+        assert window.sheet.character_name == "Edited"
+        assert window.sheet.voice_id == voice.id
+        assert [icon.label for icon in window.sheet.sub_icons] == ["複合編集"]
+        assert source.read_bytes() == original
+    finally:
+        window.reset_edits()
+        window.close()
+        window.deleteLater()

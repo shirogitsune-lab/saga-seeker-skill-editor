@@ -9,6 +9,7 @@ from saga_seeker_skill_editor.gui.image_pipeline import (
     ImageSafetyError,
     inspect_image_bytes,
     inspect_image_path,
+    read_image_bytes,
     crop_and_encode_webp,
 )
 from saga_seeker_skill_editor.gui.image_crop_dialog import ImageCropDialog
@@ -112,3 +113,12 @@ def test_crop_coordinates_match_displayed_jpeg_exif_orientation() -> None:
     assert (result.width(), result.height()) == (512, 512)
     assert result.pixelColor(256, 256).red() > 80
     dialog.close()
+
+
+
+def test_bounded_registration_read_refuses_an_oversized_source(tmp_path) -> None:
+    source = tmp_path / "oversized.png"
+    with source.open("wb") as file:
+        file.truncate(64 * 1024 * 1024 + 1)
+    with pytest.raises(ImageSafetyError, match="64 MiB"):
+        read_image_bytes(source)

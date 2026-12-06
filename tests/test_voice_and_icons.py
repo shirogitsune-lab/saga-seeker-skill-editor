@@ -371,3 +371,164 @@ def test_icon_save_validation_rejects_changes_outside_the_icon_array(ordered_ico
         validate_rendered_character_sheet(
             sheet, candidate.replace(b"<head>", b"<head><!-- changed -->", 1), draft=draft
         )
+
+
+@pytest.mark.parametrize("members", [b"", br'"sub\u0049cons" : [ ]'])
+def test_register_first_icon_patches_only_the_absent_key_or_empty_array(legacy_sheet, members):
+    raw = with_members(legacy_sheet, members) if members else legacy_sheet
+    sheet = load_character_sheet(raw)
+    draft = CharacterSheetDraft.from_sheet(sheet)
+    webp = resource_path("assets/カナリア.webp").read_bytes()
+
+    token = draft.register_additional_icon(webp, verify=lambda _encoded: (512, 512))
+    assert draft.additional_icon_order == (token,)
+    assert draft.invalid_additional_icon_labels == (token,)
+    with pytest.raises(CharacterSheetRenderError):
+        render_character_sheet(sheet, draft)
+    draft.set_additional_icon_label(token, '新<&')
+    uri = b"data:image/webp;base64," + base64.b64encode(webp)
+    expected_object = (
+        b'{"label": "' + '新'.encode() + br'\u003c\u0026", "icon": {"mime": "image/webp", "dataUri": "'
+        + uri + b'"}}'
+    )
+    if members:
+        expected = raw.replace(members, br'"sub\u0049cons" : [ ' + expected_object + b']', 1)
+    else:
+        # This fixture's data is the last member of the root object.
+        anchor = b"\n  }\n}</script>"
+        assert raw.count(anchor) == 1
+        expected = raw.replace(anchor, b',"subIcons":[' + expected_object + b"]" + anchor, 1)
+    assert render_character_sheet(sheet, draft) == expected
+    saved = validate_rendered_character_sheet(sheet, expected, draft=draft)
+    assert [icon.label for icon in saved.sub_icons] == ["新<&"]
+    assert saved.voice_id is None
+
+
+def test_eight_additional_icons_keep_original_objects_and_protect_limit(ordered_icons):
+    raw, first, second, third = ordered_icons
+    sheet = load_character_sheet(raw)
+    draft = CharacterSheetDraft.from_sheet(sheet)
+    webp = resource_path("assets/カナリア.webp").read_bytes()
+    uri = b"data:image/webp;base64," + base64.b64encode(webp)
+    expected_new = []
+    for index in range(4, 9):
+        assert draft.can_register_additional_icon
+        label = str(index)
+        token = draft.register_additional_icon(webp, verify=lambda _encoded: (512, 512))
+        draft.set_additional_icon_label(token, label)
+        expected_new.append(
+            b'{"label": "' + label.encode() + b'", "icon": {"mime": "image/webp", "dataUri": "' + uri + b'"}}'
+        )
+    assert not draft.can_register_additional_icon
+    def unexpected_decode(_encoded):
+        pytest.fail("a ninth icon reached the decoder")
+    with pytest.raises(CharacterSheetRenderError):
+        draft.register_additional_icon(webp, verify=unexpected_decode)
+
+    old_array = first + b",\r\n " + second + b",\t" + third
+    expected = raw.replace(old_array, old_array + b",\t" + b",\t".join(expected_new), 1)
+    assert render_character_sheet(sheet, draft) == expected
+    saved = validate_rendered_character_sheet(sheet, expected, draft=draft)
+    assert len(saved.sub_icons) == 8
+    assert saved.data["data"]["icon"] == sheet.data["data"]["icon"]
+    assert not CharacterSheetDraft.from_sheet(saved).can_register_additional_icon
+
+    draft.delete_additional_icon(draft.additional_icon_order[-1])
+    assert draft.can_register_additional_icon
+    token = draft.register_additional_icon(webp, verify=lambda _encoded: (512, 512))
+    draft.set_additional_icon_label(token, "8")
+    assert render_character_sheet(sheet, draft) == expected
+
+
+@pytest.mark.parametrize("bad", [
+    "https://example.invalid/icon",
+    "data:image/webp;base64,!!!!",
+    "data:image/png;base64,AAAA",
+    b"\xff\xd8\xff\xe0invalid",
+    b"RIFF\x63\x00\x00\x00WEBPVP8L\x08\x00\x00\x00broken",
+])
+def test_new_icon_rejects_non_webp_inputs_without_altering_draft(legacy_sheet, bad):
+    sheet = load_character_sheet(legacy_sheet)
+    draft = CharacterSheetDraft.from_sheet(sheet)
+    draft.set_name("Keep pending edit")
+    previous = render_character_sheet(sheet, draft)
+
+    def unexpected_decode(_encoded):
+        pytest.fail("an input failed structural validation but reached the decoder")
+    with pytest.raises((TypeError, CharacterSheetRenderError)):
+        draft.register_additional_icon(bad, verify=unexpected_decode)
+    assert not draft.additional_icon_order
+    assert render_character_sheet(sheet, draft) == previous
+
+
+def test_new_icon_rejects_read_only_section_size_and_decoder_failure(legacy_sheet):
+    webp = resource_path("assets/カナリア.webp").read_bytes()
+    protected = load_character_sheet(with_members(
+        legacy_sheet, br'"subIcons":[], "sub\u0049cons":[]'
+    ))
+    protected_draft = CharacterSheetDraft.from_sheet(protected)
+    assert not protected_draft.can_register_additional_icon
+    with pytest.raises(CharacterSheetRenderError):
+        protected_draft.register_additional_icon(webp, verify=lambda _encoded: (512, 512))
+    assert not protected_draft.has_changes
+
+    draft = CharacterSheetDraft.from_sheet(load_character_sheet(legacy_sheet))
+    with pytest.raises(CharacterSheetRenderError):
+        draft.register_additional_icon(webp, verify=lambda _encoded: (512, 511))
+    def failed_decode(_encoded):
+        raise ValueError("could not decode an image")
+    with pytest.raises(CharacterSheetRenderError):
+        draft.register_additional_icon(webp, verify=failed_decode)
+    assert not draft.has_changes
+
+
+def test_register_icon_and_voice_together_in_same_missing_data_tail(legacy_sheet):
+    preset = VoicePreset("synthetic-new-voice", "female", "adult", "calm", "a", "A", "A", "b")
+    sheet = load_character_sheet(legacy_sheet)
+    draft = CharacterSheetDraft.from_sheet(sheet)
+    draft.set_name("Edited")
+    draft.set_voice_id(preset.id, (preset,))
+    webp = resource_path("assets/カナリア.webp").read_bytes()
+    token = draft.register_additional_icon(webp, verify=lambda _encoded: (512, 512))
+    draft.set_additional_icon_label(token, "First")
+    uri = b"data:image/webp;base64," + base64.b64encode(webp)
+    injected = (
+        b',"voiceId":"synthetic-new-voice","subIcons":[{"label": "First", '
+        b'"icon": {"mime": "image/webp", "dataUri": "' + uri + b'"}}]'
+    )
+    expected = (
+        legacy_sheet.replace(b'"name": ""', b'"name": "Edited"', 1)
+        .replace(">（未入力）<".encode(), b">Edited<", 1)
+        .replace(b"\n  }\n}</script>", injected + b"\n  }\n}</script>", 1)
+    )
+    assert render_character_sheet(sheet, draft) == expected
+    saved = validate_rendered_character_sheet(sheet, expected, draft=draft, voice_catalog=(preset,))
+    assert saved.character_name == "Edited"
+    assert saved.sub_icons[0].label == "First"
+    assert saved.voice_id == preset.id
+
+
+def test_cancel_only_unsaved_icon_restores_zero_without_discarding_other_edits(legacy_sheet):
+    sheet = load_character_sheet(legacy_sheet)
+    draft = CharacterSheetDraft.from_sheet(sheet)
+    draft.set_name("Keep this")
+    before = render_character_sheet(sheet, draft)
+    webp = resource_path("assets/カナリア.webp").read_bytes()
+    token = draft.register_additional_icon(webp, verify=lambda _encoded: (512, 512))
+    draft.delete_additional_icon(token)
+    assert not draft.additional_icons_changed and draft.has_changes
+    assert render_character_sheet(sheet, draft) == before
+    assert b'"subIcons"' not in before
+
+
+def test_cannot_save_zero_by_leaving_a_new_icon_as_the_last_one(ordered_icons):
+    raw, *_objects = ordered_icons
+    sheet = load_character_sheet(raw)
+    draft = CharacterSheetDraft.from_sheet(sheet)
+    webp = resource_path("assets/カナリア.webp").read_bytes()
+    token = draft.register_additional_icon(webp, verify=lambda _encoded: (512, 512))
+    for original in (0, 1, 2):
+        draft.delete_additional_icon(original)
+    with pytest.raises(CharacterSheetRenderError):
+        draft.delete_additional_icon(token)
+    assert draft.additional_icon_order == (token,)

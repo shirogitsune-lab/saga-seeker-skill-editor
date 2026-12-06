@@ -226,6 +226,8 @@ class CharacterSheetDraft:
     _next_new_memory_token: int = -1
     _icon_replacement: tuple[str, str] | None = None
     _baseline_additional_icons: tuple[AdditionalIcon, ...] = ()
+    _additional_icons_editable: bool = False
+    _next_additional_icon_token: int = -1
     _additional_icon_order: tuple[int, ...] = ()
     _additional_icon_edits: dict[int, AdditionalIcon] = field(default_factory=dict)
 
@@ -274,11 +276,11 @@ class CharacterSheetDraft:
                         if isinstance(key, str)
                     }
                 )
-        additional_icons = (
-            sheet.sub_icons if sheet.diagnostic_baseline.for_section("subIcons").editable else ()
-        )
+        additional_icons_editable = sheet.diagnostic_baseline.for_section("subIcons").editable
+        additional_icons = sheet.sub_icons if additional_icons_editable else ()
         return cls(
             _baseline_additional_icons=additional_icons,
+            _additional_icons_editable=additional_icons_editable,
             _additional_icon_order=tuple(range(len(additional_icons))),
             _baseline_raw=sheet.raw_html,
             _baseline_values=baseline_values,
@@ -310,7 +312,25 @@ class CharacterSheetDraft:
     def additional_icon(self, token: int) -> AdditionalIcon:
         if token not in self._additional_icon_order:
             raise CharacterSheetRenderError("additional icon is unavailable for editing")
-        return self._additional_icon_edits.get(token, self._baseline_additional_icons[token])
+        if token in self._additional_icon_edits:
+            return self._additional_icon_edits[token]
+        return self._baseline_additional_icons[token]
+
+    @property
+    def can_register_additional_icon(self) -> bool:
+        return self._additional_icons_editable and len(self._additional_icon_order) < MAX_ADDITIONAL_ICONS
+
+    def register_additional_icon(
+        self, encoded: bytes, *, verify: Callable[[bytes], tuple[int, int]]
+    ) -> int:
+        if not self.can_register_additional_icon:
+            raise CharacterSheetRenderError("additional icons are read-only or at capacity")
+        uri = _verified_additional_icon_uri(encoded, verify)
+        token = self._next_additional_icon_token
+        self._next_additional_icon_token -= 1
+        self._additional_icon_edits[token] = AdditionalIcon("", uri)
+        self._additional_icon_order += (token,)
+        return token
 
     def set_additional_icon_label(self, token: int, label: str) -> None:
         if not isinstance(label, str):
@@ -321,15 +341,7 @@ class CharacterSheetDraft:
         self, token: int, encoded: bytes, *, verify: Callable[[bytes], tuple[int, int]]
     ) -> None:
         icon = self.additional_icon(token)
-        if not isinstance(encoded, bytes):
-            raise TypeError("processed WebP must be bytes")
-        try:
-            validate_webp_container(encoded)
-            if verify(encoded) != (512, 512):
-                raise ValueError("additional icon must be 512 × 512")
-        except ValueError as exc:
-            raise CharacterSheetRenderError("invalid replacement for additional icon") from exc
-        uri = ICON_DATA_URI_PREFIX + base64.b64encode(encoded).decode("ascii")
+        uri = _verified_additional_icon_uri(encoded, verify)
         if uri != icon.data_uri:
             self._set_additional_icon(token, replace(icon, data_uri=uri))
 
@@ -343,28 +355,37 @@ class CharacterSheetDraft:
         order[index], order[target] = order[target], order[index]
         self._additional_icon_order = tuple(order)
 
+    @property
+    def can_delete_additional_icon(self) -> bool:
+        return bool(self._additional_icon_order) and (
+            len(self._additional_icon_order) > 1 or not self._baseline_additional_icons
+        )
+
     def delete_additional_icon(self, token: int) -> None:
         self.additional_icon(token)
-        if len(self._additional_icon_order) == 1:
-            raise CharacterSheetRenderError("the last additional icon cannot be deleted")
+        if not self.can_delete_additional_icon:
+            raise CharacterSheetRenderError("the last saved additional icon cannot be deleted")
         self._additional_icon_order = tuple(
             item for item in self._additional_icon_order if item != token
         )
         self._additional_icon_edits.pop(token, None)
 
     def _set_additional_icon(self, token: int, icon: AdditionalIcon) -> None:
-        if icon == self._baseline_additional_icons[token]:
+        if token >= 0 and icon == self._baseline_additional_icons[token]:
             self._additional_icon_edits.pop(token, None)
         else:
             self._additional_icon_edits[token] = icon
 
     @property
     def invalid_additional_icon_labels(self) -> tuple[int, ...]:
-        return tuple(
-            token for token in self._additional_icon_order
-            if (label := self.additional_icon(token).label) != self._baseline_additional_icons[token].label
-            and (not label.strip() or len(label) > MAX_ADDITIONAL_ICON_LABEL_LENGTH or _has_surrogate(label))
-        )
+        invalid: list[int] = []
+        for token in self._additional_icon_order:
+            label = self.additional_icon(token).label
+            if token >= 0 and label == self._baseline_additional_icons[token].label:
+                continue
+            if not label.strip() or len(label) > MAX_ADDITIONAL_ICON_LABEL_LENGTH or _has_surrogate(label):
+                invalid.append(token)
+        return tuple(invalid)
 
     @property
     def memory_order(self) -> tuple[int, ...]:
@@ -717,10 +738,6 @@ def render_character_sheet(
         sheet.script_span.content_start : sheet.script_span.content_end
     ]
     replacements: list[tuple[int, int, bytes]] = []
-    if include_additional_icons and draft.additional_icons_changed:
-        span, array = _additional_icons_edit(sheet, draft)
-        start = sheet.script_span.content_start
-        replacements.append((start + span.start, start + span.end, array))
     memory_edits: dict[int, dict[str, str | list[str]]] = {}
     for path, value in draft._edits.items():
         if len(path) == 4 and path[1] == "memories":
@@ -1002,6 +1019,8 @@ def render_character_sheet(
     updated = sheet.raw_html
     for start, end, replacement in sorted(replacements, reverse=True):
         updated = updated[:start] + replacement + updated[end:]
+    if include_additional_icons:
+        updated = render_additional_icon_edits(sheet, draft, updated)
     return updated
 
 
@@ -1134,31 +1153,41 @@ def render_additional_icon_edits(
 def _planned_additional_icon_edit(
     baseline: CharacterSheet, draft: CharacterSheetDraft, other_edits: bytes
 ) -> tuple[JsonValueSpan, bytes]:
-    span, replacement = _additional_icons_edit(baseline, draft)
+    array = _render_additional_icon_array(baseline, draft)
+    previous = baseline.diagnostic_baseline.for_section("subIcons").json_bytes
     try:
         script = find_unique_script_json(other_edits)
-        array = _data_field_span(other_edits[script.content_start : script.content_end], "subIcons")
-    except HtmlStructureError as exc:
-        raise CharacterSheetRenderError("could not locate the additional icons after other edits") from exc
-    if array is None:
-        raise CharacterSheetRenderError("other edits removed the additional icons")
-    start, end = script.content_start + array.start, script.content_start + array.end
-    original_start = baseline.script_span.content_start
-    if memoryview(other_edits)[start:end] != memoryview(baseline.raw_html)[
-        original_start + span.start : original_start + span.end
-    ]:
-        raise CharacterSheetRenderError("other edits changed the additional icon array")
-    return JsonValueSpan(start, end), replacement
+        embedded = other_edits[script.content_start : script.content_end]
+        data_span = find_object_key_value(embedded, "data", expected_start=b"{")
+        data = embedded[data_span.start : data_span.end]
+        members = direct_member_spans(data, {"subIcons"})["subIcons"]
+        base = script.content_start + data_span.start
+        if not previous and not members:
+            span, replacement = _append_data_member(data, b'"subIcons":' + array)
+            return JsonValueSpan(base + span.start, base + span.end), replacement
+        if len(members) != 1 or memoryview(data)[members[0].start : members[0].end] != previous:
+            raise JsonSpanError("other edits changed the additional icon member")
+        span = find_object_key_value(data, "subIcons", expected_start=b"[")
+    except (HtmlStructureError, JsonSpanError) as exc:
+        raise CharacterSheetRenderError("could not safely locate the additional icons after other edits") from exc
+    return JsonValueSpan(base + span.start, base + span.end), array
 
 
-def _additional_icons_edit(
-    sheet: CharacterSheet, draft: CharacterSheetDraft
-) -> tuple[JsonValueSpan, bytes]:
+def _render_additional_icon_array(sheet: CharacterSheet, draft: CharacterSheetDraft) -> bytes:
     section = sheet.diagnostic_baseline.for_section("subIcons")
     if not section.editable or draft._baseline_raw != sheet.raw_html:
         raise CharacterSheetRenderError("additional icon edit has no editable baseline")
     if draft.invalid_additional_icon_labels:
         raise CharacterSheetRenderError("additional icon label must contain 1 to 20 characters")
+
+    new_objects = {
+        token: dumps_script_safe({
+            "label": icon.label, "icon": {"mime": "image/webp", "dataUri": icon.data_uri}
+        })
+        for token, icon in draft._additional_icon_edits.items() if token < 0
+    }
+    if not section.json_bytes:
+        return b"[" + b", ".join(new_objects[token] for token in draft.additional_icon_order) + b"]"
 
     script = sheet.raw_html[sheet.script_span.content_start : sheet.script_span.content_end]
     try:
@@ -1167,6 +1196,8 @@ def _additional_icons_edit(
             raise JsonSpanError("additional icon count differs from the baseline")
         overrides: dict[int, bytes] = {}
         for token, icon in draft._additional_icon_edits.items():
+            if token < 0:
+                continue
             baseline = sheet.sub_icons[token]
             span = spans.objects[token]
             obj = script[span.start : span.end]
@@ -1182,14 +1213,36 @@ def _additional_icons_edit(
                 )
                 obj = obj[:icon_span.start] + icon_object + obj[icon_span.end:]
             overrides[token] = obj
-        array = _reordered_object_array_bytes(
+        retained = sorted(token for token in draft.additional_icon_order if token >= 0)
+        return _reordered_object_array_bytes(
             script, spans.array, spans.objects, draft.additional_icon_order,
             object_overrides=overrides,
-            separator_positions=tuple(sorted(draft.additional_icon_order)[:-1]),
+            extra_objects=new_objects,
+            separator_positions=tuple(retained[:-1]),
         )
     except (JsonSpanError, JsonPatchError) as exc:
         raise CharacterSheetRenderError("could not safely locate the additional icon") from exc
-    return spans.array, array
+
+
+def _verified_additional_icon_uri(
+    encoded: bytes, verify: Callable[[bytes], tuple[int, int]]
+) -> str:
+    if not isinstance(encoded, bytes):
+        raise TypeError("processed WebP must be bytes")
+    try:
+        validate_webp_container(encoded)
+        if verify(encoded) != (512, 512):
+            raise ValueError("additional icon must be 512 × 512")
+    except ValueError as exc:
+        raise CharacterSheetRenderError("invalid image for additional icon") from exc
+    return ICON_DATA_URI_PREFIX + base64.b64encode(encoded).decode("ascii")
+
+
+def _append_data_member(data: bytes, member: bytes) -> tuple[JsonValueSpan, bytes]:
+    # Insert before the trailing whitespace of the existing data object.
+    position = len(data[:-1].rstrip(b" \r\n\t"))
+    delimiter = b"," if position > 1 else b""
+    return JsonValueSpan(position, position), delimiter + member
 
 
 def _voice_id_edit(
@@ -1217,10 +1270,8 @@ def _voice_id_edit(
         else:
             if members:
                 raise JsonSpanError("unexpected existing voice member")
-            position = len(data[:-1].rstrip(b" \r\n\t"))
-            span = JsonValueSpan(position, position)
             expected_member = b'"voiceId":' + token
-            replacement = (b"," if position > 1 else b"") + expected_member
+            span, replacement = _append_data_member(data, expected_member)
     except JsonSpanError as exc:
         raise CharacterSheetRenderError("could not safely locate the voice setting") from exc
     offset = script_start + data_span.start

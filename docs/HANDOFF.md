@@ -253,8 +253,8 @@ The byte-preserving model, GUI, and save workflow are implemented:
   estimated peak buffers before decode. The crop dialog writes 512×512 WebP at
   quality 90 and keeps the prior draft on every failure.
 - The start screen offers existing-sheet load and new-sheet creation. The
-  five editing tabs are basic information, status, skills, personality keywords,
-  and memories. The v2.3.0 S1 preview adds a sixth tab for voice and additional icons.
+  six editing tabs are basic information, status, skills, personality keywords,
+  memories, and voice and additional icons.
 - The basic-information tab exposes profile comparison on demand rather than
   showing it permanently. Normal editing shows all seven profile field names
   as independent accordion headers; `basicSettings` starts open, and users may
@@ -417,6 +417,21 @@ The game-derived names and definition data in `data/personality_keywords.csv` an
 
 ## Current Maintenance State
 
+- v2.3.0 S4 registers up to eight additional icons independently of the main
+  icon. The shared image flow inspects and crops a single bounded read before
+  registration. A new icon needs a purpose before HTML can be saved.
+- When additional icons change, save validation compares the bytes before and
+  after the targeted insertion or array replacement with the independently
+  rendered other edits. It also checks the planned replacement and section
+  diagnostics on the rendered HTML and the saved bytes. The comparison does
+  not independently prove the correctness of the other renderers or of the HTML
+  produced by the game. With no additional-icon edits, the original member bytes
+  are checked against the saved member.
+- [G1 game checks](v2.3.0-g1-game-checks.md) describe the local inputs,
+  expected observations, export files, and developer result fields. M02–M07
+  await game verification. The S6 release assessment must cover the known
+  Windows Qt test crash in both normal Windows and offscreen environments.
+
 - v2.3.0 S3 supports editing the purpose and image of registered additional
   icons, changing their order, and deleting icons while keeping at least one.
   The provisional U03 limit is 20 Unicode code points. A changed purpose must
@@ -436,9 +451,9 @@ The game-derived names and definition data in `data/personality_keywords.csv` an
   policy](v2.3.0-voice-verification.md) records the confirmed removal format,
   the S5 game re-import check, and the pending U05 redistribution decision.
 
-- v2.3.0 S1 adds a sixth tab for viewing saved voice IDs and additional icons.
-  The fields remain byte-identical when existing sections are edited. S2–S5
-  cover selection, editing, and game interoperability.
+- v2.3.0 S1 introduced the sixth tab. Voice and additional-icon members retain
+  their original bytes during edits to other sections unless the draft changes
+  them.
 - The approved v2.3.0 [implementation and quality plan addendum](v2.3.0-quality-plan.md)
   adds Q1–Q4 after S5 and extends S6 release acceptance.
 - `v2.2.0` updates the visual layout of all five editing tabs and adds the persisted background none/image choice. Light and dark use the blurred garden canvas; high contrast keeps opaque surfaces without the image.

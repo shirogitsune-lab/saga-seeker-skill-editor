@@ -1679,7 +1679,7 @@ class MainWindow(QMainWindow):
         self._present_transient_error(
             title="追加アイコンの画像エラー",
             cause="選んだ画像を読み込めないか、切り抜いた画像を使えませんでした。",
-            impact="差し替え前の画像と編集中の内容は保持されています。",
+            impact="登録済みの画像と編集中の内容はそのままです。",
             remedy="別のPNG・JPEG・WebP画像を選んでください。",
             details=details,
         )

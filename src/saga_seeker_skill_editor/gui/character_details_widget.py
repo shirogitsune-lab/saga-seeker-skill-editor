@@ -31,6 +31,7 @@ from saga_seeker_skill_editor.gui.image_pipeline import (
     inspect_image_bytes,
 )
 from saga_seeker_skill_editor.gui.theme_manager import refresh_widget_style
+from saga_seeker_skill_editor.gui.window_preferences import fit_to_work_area
 
 
 PROFILE_LABELS = {
@@ -503,6 +504,7 @@ class CharacterDetailsWidget(QWidget):
         self.show_comparison_button.setEnabled(False)
         dialog.finished.connect(self._restore_profile_comparison)
         self.comparison_window = dialog
+        fit_to_work_area(dialog)
         dialog.show()
 
     def _restore_profile_comparison(self) -> None:

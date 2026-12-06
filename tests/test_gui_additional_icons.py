@@ -5,16 +5,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
 
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QEvent, QObject, QSettings, Qt
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QPushButton
 import pytest
 
 from saga_seeker_skill_editor.core.character_sheet import (
     CharacterSheetDraft, create_character_sheet, load_character_sheet, render_character_sheet,
 )
-from saga_seeker_skill_editor.core.file_writer import SaveError
+from saga_seeker_skill_editor.core.file_writer import SaveError, atomic_save_bytes
 from saga_seeker_skill_editor.core.phase0_candidate_sheet import GenerationInputs
 from saga_seeker_skill_editor.gui.image_crop_dialog import ImageCropDialog
 from saga_seeker_skill_editor.gui.image_pipeline import ImageSafetyError
@@ -478,3 +478,142 @@ def test_saved_duplicate_purposes_still_warn_when_over_utf16_limit(editor, tmp_p
     view = window.additional_icons_editor
     assert "同じ用途" in view.hint.text() and "20文字分" in view.hint.text()
     assert window.save_action.isEnabled() and not window.unsaved_changes
+
+
+
+def test_footer_returns_to_current_invalid_icon_in_display_order(editor, monkeypatch):
+    app, window, source, raw, _, _ = editor
+    window.resize(944, 480)
+    window.show()
+    window.activateWindow()
+    app.processEvents()
+    view = window.voice_and_icons_view.additional_icons
+    with monkeypatch.context() as mocked_dialogs:
+        mocked_dialogs.setattr(QFileDialog, "getSaveFileName", lambda *_a, **_k: (str(source), ""))
+        mocked_dialogs.setattr(QMessageBox, "exec", lambda *_a: QMessageBox.StandardButton.Ok)
+        assert not window.save_as()
+    assert "原本" in window.status_detail_label.text()
+
+    view.items.setCurrentRow(0)
+    view.purpose.setFocus()
+    view.purpose.setText("🐈" * 11)
+    assert app.focusWidget() is view.purpose
+    view.items.setCurrentRow(2)
+    view.purpose.setText("   ")
+    view.move_up.click()
+    view.move_up.click()
+    monkeypatch.setattr(QMessageBox, "exec", lambda *_: QMessageBox.StandardButton.Yes)
+    view.items.setCurrentRow(2)
+    view.delete_button.click()
+
+    window.edit_tabs.setCurrentIndex(window.basic_tab_index)
+    app.processEvents()
+    assert not window.save_button.isEnabled()
+    assert "追加アイコン1" in window.status_detail_label.text()
+    assert "2件" in window.status_detail_label.text()
+    repair, = [button for button in window.status_bar.findChildren(QPushButton)
+               if "用途を修正" in button.text() and button.isVisible()]
+    window.reset_button.setFocus()
+    QTest.keyClick(window.reset_button, Qt.Key.Key_Tab, Qt.KeyboardModifier.ShiftModifier)
+    assert app.focusWidget() is repair
+    QTest.keyClick(repair, Qt.Key.Key_Space)
+    app.processEvents()
+    assert window.edit_tabs.currentWidget() is window.voice_and_icons_view
+    assert view.items.currentRow() == 0
+    assert view.purpose.text() == "   "
+    assert app.focusWidget() is view.purpose
+
+    view.purpose.setText("three")
+    assert "追加アイコン2" in window.status_detail_label.text()
+    repair.click()
+    app.processEvents()
+    assert view.items.currentRow() == 1
+    assert view.purpose.text() == "🐈" * 11
+    assert app.focusWidget() is view.purpose
+    view.purpose.setText("🐈" * 10)
+    assert not repair.isVisible()
+    assert window.save_button.isEnabled()
+    assert source.read_bytes() == raw
+
+
+
+def test_save_paints_before_work_and_rejects_competing_operations(editor, tmp_path, monkeypatch):
+    app, window, source, original, _, _ = editor
+    window.show()
+    app.processEvents()
+    view = window.additional_icons_editor
+    view.items.setCurrentRow(0)
+    view.purpose.setText("edited")
+    destination = tmp_path / "saved.html"
+    paint_messages = []
+    writes = []
+    picks = []
+
+    class FooterPaintRecorder(QObject):
+        def eventFilter(self, target, event):  # noqa: N802
+            if event.type() == QEvent.Type.Paint:
+                paint_messages.append(window.status_detail_label.text())
+            return False
+
+    recorder = FooterPaintRecorder(window)
+    window.status_detail_label.installEventFilter(recorder)
+
+    def select_destination(*_args, **_kwargs):
+        assert any("編集内容を確認" in message for message in paint_messages)
+        picks.append(destination)
+        assert not window.save_action.isEnabled()
+        assert not window.open_action.isEnabled()
+        assert not window.new_button.isEnabled()
+        assert not window.close()
+        assert not window.load_path(destination)
+        assert not window.create_new_sheet()
+        assert not window.save_as()
+        return str(destination), ""
+
+    def write_once(path, data, **options):
+        assert any("書き込んでいます" in message for message in paint_messages)
+        writes.append(path)
+        if len(writes) == 1:
+            raise SaveError("synthetic write failure")
+        atomic_save_bytes(path, data, **options)
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", select_destination)
+    monkeypatch.setattr(QMessageBox, "exec", lambda *_: QMessageBox.StandardButton.Ok)
+    monkeypatch.setattr("saga_seeker_skill_editor.gui.main_window.atomic_save_bytes", write_once)
+
+    assert not window.save_as()
+    assert not destination.exists()
+    assert view.purpose.text() == "edited"
+    assert window.unsaved_changes and window.save_button.isEnabled() and window.open_action.isEnabled()
+    assert "書き込めませんでした" in window.status_detail_label.text()
+
+    paint_messages.clear()
+    assert window.save_as()
+    assert not window.unsaved_changes and window.save_button.isEnabled()
+    assert "保存しました" in window.status_detail_label.text()
+    assert picks == [destination, destination]
+    assert len(writes) == 2 and all(path.samefile(destination) for path in writes)
+    assert b'"edited"' in destination.read_bytes()
+    assert source.read_bytes() == original
+
+
+
+def test_canceling_save_from_keyboard_restores_save_focus(editor, monkeypatch):
+    app, window, source, original, _, _ = editor
+    window.show()
+    window.activateWindow()
+    app.processEvents()
+    view = window.additional_icons_editor
+    view.items.setCurrentRow(0)
+    view.purpose.setText("edited")
+    window.save_button.setFocus()
+    assert app.focusWidget() is window.save_button
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_a, **_k: ("", ""))
+
+    QTest.keyClick(window.save_button, Qt.Key.Key_Space)
+    app.processEvents()
+
+    assert app.focusWidget() is window.save_button
+    assert window.save_button.isEnabled() and window.unsaved_changes
+    assert view.purpose.text() == "edited"
+    assert source.read_bytes() == original

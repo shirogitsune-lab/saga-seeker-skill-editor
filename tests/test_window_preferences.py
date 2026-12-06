@@ -8,9 +8,11 @@ import pytest
 pytest.importorskip("PySide6")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QSettings  # noqa: E402
-from PySide6.QtWidgets import QApplication, QMainWindow  # noqa: E402
+from PySide6.QtCore import QSettings, QSize  # noqa: E402
+from PySide6.QtGui import QScreen  # noqa: E402
+from PySide6.QtWidgets import QApplication, QDialogButtonBox, QMainWindow, QScrollArea  # noqa: E402
 
+from saga_seeker_skill_editor.gui.image_crop_dialog import ImageCropDialog  # noqa: E402
 from saga_seeker_skill_editor.gui.main_window import MainWindow  # noqa: E402
 from saga_seeker_skill_editor.gui.theme_manager import ThemeManager  # noqa: E402
 from saga_seeker_skill_editor.gui.window_preferences import (  # noqa: E402
@@ -20,6 +22,7 @@ from saga_seeker_skill_editor.gui.window_preferences import (  # noqa: E402
     restore_startup_display,
     show_with_startup_display,
 )
+from saga_seeker_skill_editor.resources import resource_path  # noqa: E402
 
 
 def _app() -> QApplication:
@@ -94,3 +97,48 @@ def test_startup_display_controls_how_window_is_shown(
     window = _RecordingWindow()
     show_with_startup_display(window, mode)
     assert window.presentation == expected
+
+
+
+def test_small_work_area_keeps_state_and_save_inside_all_editor_tabs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app()
+    monkeypatch.setattr(QScreen, "availableSize", lambda _screen: QSize(960, 516))
+    manager = ThemeManager(app, settings=_settings(tmp_path / "compact.ini"))
+    window = MainWindow(theme_manager=manager)
+    assert window.width() <= 960 and window.height() < 516
+    assert window.create_new_sheet()
+    window.resize(944, 480)
+    window.show()
+    try:
+        for index in range(window.edit_tabs.count()):
+            window.edit_tabs.setCurrentIndex(index)
+            app.processEvents()
+            assert window.height() <= 480
+            for control in (window.status_label, window.save_button):
+                bounds = control.rect().translated(control.mapTo(window, control.rect().topLeft()))
+                assert window.rect().contains(bounds)
+                assert control.isVisible()
+            assert window.edit_tabs.currentWidget().height() > 0
+        window.edit_tabs.setCurrentIndex(window.memory_tab_index)
+        memories = window.edit_tabs.currentWidget()
+        assert isinstance(memories, QScrollArea)
+        assert memories.verticalScrollBar().maximum() > 0
+    finally:
+        window.close()
+
+
+def test_crop_controls_fit_under_preview_in_small_work_area() -> None:
+    app = _app()
+    dialog = ImageCropDialog(resource_path("assets/カナリア.webp").read_bytes())
+    dialog.resize(580, 440)
+    dialog.show()
+    try:
+        app.processEvents()
+        assert dialog.height() <= 440
+        buttons = dialog.findChild(QDialogButtonBox)
+        assert dialog.rect().contains(buttons.geometry())
+        assert dialog.x_spin.isVisible()
+    finally:
+        dialog.reject()

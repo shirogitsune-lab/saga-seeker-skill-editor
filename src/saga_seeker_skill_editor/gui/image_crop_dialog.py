@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
     QLabel,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
 )
@@ -18,6 +19,8 @@ from saga_seeker_skill_editor.gui.image_pipeline import (
     encode_webp_crop,
 )
 
+from saga_seeker_skill_editor.gui.window_preferences import fit_to_work_area
+
 
 class ImageCropDialog(QDialog):
     def __init__(self, encoded: bytes, parent=None) -> None:
@@ -25,6 +28,7 @@ class ImageCropDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("キャラクター画像を正方形に切り抜く")
         self._source = source
+        self._preview_image = QImage()
         maximum_square = min(source.width(), source.height())
         self.x_spin = QSpinBox()
         self.y_spin = QSpinBox()
@@ -41,7 +45,8 @@ class ImageCropDialog(QDialog):
 
         self.preview = QLabel()
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview.setMinimumSize(320, 320)
+        self.preview.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.preview.setMinimumSize(160, 160)
         self.preview.setAccessibleName("切抜き後の画像プレビュー")
         self.description = QLabel(
             f"{self._source.width()} × {self._source.height()} px / "
@@ -66,14 +71,20 @@ class ImageCropDialog(QDialog):
 
         layout = QVBoxLayout(self)
         layout.addWidget(self.description)
-        layout.addWidget(self.preview)
+        layout.addWidget(self.preview, 1)
         layout.addLayout(controls)
         layout.addWidget(buttons)
 
         self.size_spin.valueChanged.connect(self._crop_size_changed)
         self.x_spin.valueChanged.connect(self._update_preview)
         self.y_spin.valueChanged.connect(self._update_preview)
+        self.resize(360, 485)
+        fit_to_work_area(self)
         self._update_preview()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._show_preview()
 
     def crop_box(self) -> tuple[int, int, int, int]:
         size = self.size_spin.value()
@@ -90,10 +101,21 @@ class ImageCropDialog(QDialog):
     def _update_preview(self) -> None:
         x, y, width, height = self.crop_box()
         cropped = self._source.copy(x, y, width, height)
-        scaled = cropped.scaled(
+        self._preview_image = cropped.scaled(
             320,
             320,
             Qt.AspectRatioMode.IgnoreAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        self._show_preview()
+
+    def _show_preview(self) -> None:
+        if self._preview_image.isNull():
+            return
+        side = min(self.preview.width(), self.preview.height(), 320)
+        scaled = self._preview_image.scaled(
+            side, side,
+            Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         )
         self.preview.setPixmap(QPixmap.fromImage(scaled))

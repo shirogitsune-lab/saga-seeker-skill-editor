@@ -121,6 +121,7 @@ from saga_seeker_skill_editor.gui.vacant_slot_editor_widget import VacantSlotEdi
 from saga_seeker_skill_editor.gui.voice_and_icons_view import VoiceAndIconsView
 from saga_seeker_skill_editor.gui.window_preferences import (
     StartupDisplayMode,
+    fit_to_work_area,
     restore_startup_display,
     save_startup_display,
 )
@@ -131,6 +132,7 @@ class MainState(Enum):
     UNLOADED = "unloaded"
     NORMAL = "normal"
     DIRTY = "dirty"
+    SAVING = "saving"
     ERROR = "error"
 
 
@@ -278,6 +280,7 @@ class MarkdownImportPreviewDialog(QDialog):
         self.setTabOrder(self.preview_text, self.confirm_button)
         self.setTabOrder(self.confirm_button, self.cancel_button)
         self.cancel_button.setFocus()
+        fit_to_work_area(self)
 
 
 class MainWindow(QMainWindow):
@@ -298,7 +301,7 @@ class MainWindow(QMainWindow):
         self._scaled_background_size = QSize()
         self.setWindowTitle("Saga & Seeker キャラクターシートエディター")
         self.resize(1100, 760)
-        self.setMinimumSize(860, 600)
+        self.setMinimumSize(860, 440)
         self.current_path: Path | None = None
         self._original_sheet_file: OriginalSheetFile | None = None
         self.sheet: CharacterSheet | None = None
@@ -325,6 +328,7 @@ class MainWindow(QMainWindow):
         self.changed_indices: set[int] = set()
         self.personality_changed_indices: set[int] = set()
         self.main_state = MainState.UNLOADED
+        self._save_phase: str | None = None
 
         self._create_actions()
         self._create_summary()
@@ -345,6 +349,7 @@ class MainWindow(QMainWindow):
         self._sync_window_background()
         self.setAcceptDrops(True)
         self._sync_ui_state()
+        fit_to_work_area(self)
 
     def paintEvent(self, event) -> None:  # noqa: N802
         super().paintEvent(event)
@@ -654,6 +659,14 @@ class MainWindow(QMainWindow):
         self.memory_editor = MemoryEditorWidget(self._generation_inputs)
         self.memory_editor.setAutoFillBackground(False)
         self.memory_editor.changed.connect(self._recalculate_changes)
+        memory_scroll = QScrollArea()
+        memory_scroll.setWidgetResizable(True)
+        memory_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        memory_scroll.setWidget(self.memory_editor)
+        memory_scroll.setAutoFillBackground(False)
+        memory_scroll.viewport().setAutoFillBackground(False)
+        memory_scroll.viewport().setProperty("glassViewport", True)
+        self.glass_scrolls += (memory_scroll,)
         self.voice_and_icons_view = VoiceAndIconsView(self.voice_catalog)
         self.voice_and_icons_view.voice_selected.connect(self._set_voice_id)
         self.voice_and_icons_view.voice_clear_requested.connect(self._toggle_voice_clear)
@@ -672,7 +685,7 @@ class MainWindow(QMainWindow):
             "性格キーワード",
         )
         self.memory_tab_index = self.edit_tabs.addTab(
-            self.memory_editor,
+            memory_scroll,
             "思い出",
         )
         self.edit_tabs.addTab(self.voice_and_icons_view, "ボイス・追加アイコン")
@@ -694,6 +707,7 @@ class MainWindow(QMainWindow):
         self.status_label = QLabel("○ 未読込")
         self.status_detail_label = QLabel("HTMLファイルを開いてください")
         self.status_detail_label.setObjectName("mutedText")
+        self.status_detail_label.setWordWrap(True)
         self.read_only_badge = QLabel("読み取り専用")
         self.personality_read_only_badge = QLabel("性格キーワード読み取り専用")
         self.protected_badge = QLabel("一部保護中")
@@ -708,6 +722,8 @@ class MainWindow(QMainWindow):
         ):
             badge.setProperty("badge", True)
 
+        self.fix_icon_purpose_button = QPushButton("用途を修正")
+        self.fix_icon_purpose_button.clicked.connect(self._focus_invalid_icon_purpose)
         self.reset_button = QPushButton("変更を破棄")
         self.reset_button.clicked.connect(self.reset_edits)
         self.save_button = QPushButton("別名で保存")
@@ -733,6 +749,7 @@ class MainWindow(QMainWindow):
         layout.addLayout(state_text)
         layout.addSpacing(12)
         layout.addLayout(badges, 1)
+        layout.addWidget(self.fix_icon_purpose_button)
         layout.addWidget(self.reset_button)
         layout.addWidget(self.save_button)
 
@@ -878,12 +895,18 @@ class MainWindow(QMainWindow):
         save_startup_display(self.theme_manager.settings, self.startup_display_mode)
 
     def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if self._save_phase is not None:
+            event.ignore()
+            return
         if event.mimeData().hasUrls() and len(event.mimeData().urls()) == 1:
             path = Path(event.mimeData().urls()[0].toLocalFile())
             if path.suffix.lower() in {".html", ".md", ".markdown"}:
                 event.acceptProposedAction()
 
     def dropEvent(self, event) -> None:  # noqa: N802
+        if self._save_phase is not None:
+            event.ignore()
+            return
         urls = event.mimeData().urls()
         if urls:
             path = Path(urls[0].toLocalFile())
@@ -893,15 +916,21 @@ class MainWindow(QMainWindow):
                 self.load_path(path)
 
     def open_file(self) -> None:
+        if self._save_phase is not None:
+            return
         path = self._choose_open_path()
         if path is not None:
             self.load_path(path)
 
     def import_markdown(self) -> bool:
+        if self._save_phase is not None:
+            return False
         path = self._choose_markdown_open_path()
         return self.import_markdown_path(path) if path is not None else False
 
     def import_markdown_path(self, path: Path) -> bool:
+        if self._save_phase is not None:
+            return False
         try:
             raw = path.read_bytes()
             detection = detect_markdown_format(raw)
@@ -975,6 +1004,8 @@ class MainWindow(QMainWindow):
         return True
 
     def export_ai_markdown(self) -> bool:
+        if self._save_phase is not None:
+            return False
         self._recalculate_changes()
         if self.sheet is None:
             return False
@@ -1193,6 +1224,8 @@ class MainWindow(QMainWindow):
             self.load_path(self.current_path, preserve_original=True)
 
     def load_path(self, path: Path, *, preserve_original: bool = False) -> bool:
+        if self._save_phase is not None:
+            return False
         try:
             resolved = path.resolve(strict=True)
             with resolved.open("rb") as source:
@@ -1258,13 +1291,36 @@ class MainWindow(QMainWindow):
             self.skill_list.setCurrentItem(self.skill_list.topLevelItem(0))
 
     def save_as(self, *, pending_original: OriginalSheetFile | None = None) -> bool:
+        if self._save_phase is not None:
+            return False
         self._recalculate_changes()
         if self.sheet is None or self.sheet.whole_sheet_read_only:
             return False
-        validation_error = self._additional_icon_validation_error() or self.validation_error
+        icon_error = self._additional_icon_validation_target()
+        validation_error = self._additional_icon_validation_message(icon_error) or self.validation_error
         if validation_error is not None:
             self._present_validation_error(validation_error)
             return False
+        restore_save_focus = self.save_button.hasFocus()
+        try:
+            self._show_save_progress("保存する編集内容を確認しています。")
+            saved = self._save_sheet(pending_original)
+        finally:
+            self._save_phase = None
+            self._sync_ui_state()
+            if restore_save_focus and self.save_button.isEnabled():
+                self.save_button.setFocus()
+        if saved and self.current_path is not None:
+            self.status_detail_label.setText(f"保存しました: {self.current_path.name}")
+        return saved
+
+    def _show_save_progress(self, message: str) -> None:
+        self._save_phase = message
+        self._sync_ui_state()
+        # Paint before the synchronous save without dispatching queued input.
+        self.status_bar.repaint()
+
+    def _save_sheet(self, pending_original: OriginalSheetFile | None) -> bool:
         for widget in self.skill_widgets:
             if widget.state().changed and not widget.prepare_for_save():
                 return False
@@ -1304,6 +1360,7 @@ class MainWindow(QMainWindow):
         if save_target is None:
             return False
         save_path, overwrite_confirmed = save_target
+        self._show_save_progress("保存先に書き込んでいます。")
 
         try:
             def validate_temp(temp_path: Path) -> None:
@@ -1354,7 +1411,6 @@ class MainWindow(QMainWindow):
         )
         if selected_icon_row >= 0:
             self.additional_icons_editor.items.setCurrentRow(selected_icon_row)
-        self.status_detail_label.setText(f"保存しました: {destination.name}")
         return True
 
     def _confirm_save_destination(
@@ -1487,6 +1543,8 @@ class MainWindow(QMainWindow):
         return result == QMessageBox.StandardButton.Yes
 
     def reset_edits(self) -> None:
+        if self._save_phase is not None:
+            return
         if self.sheet is not None:
             self.character_draft = CharacterSheetDraft.from_sheet(self.sheet)
             self.character_details_editor.set_sheet(
@@ -1515,6 +1573,8 @@ class MainWindow(QMainWindow):
     def _resolve_unsaved_changes(
         self, *, pending_original: OriginalSheetFile | None = None
     ) -> bool:
+        if self._save_phase is not None:
+            return False
         self._recalculate_changes()
         if not self._has_changes():
             return True
@@ -1791,13 +1851,38 @@ class MainWindow(QMainWindow):
         self.validation_error = skill_validation_error or personality_validation_error
         self._sync_ui_state()
 
-    def _additional_icon_validation_error(self) -> str | None:
+    def _additional_icon_validation_target(self) -> tuple[int, int] | None:
         draft = self.character_draft
-        if draft is None or not draft.invalid_additional_icon_labels:
+        if draft is None:
             return None
-        token = draft.invalid_additional_icon_labels[0]
-        position = draft.additional_icon_order.index(token) + 1
-        return f"追加アイコン{position}の用途を確認してください。空白だけにせず、20文字分以内で入力してください。"
+        invalid = draft.invalid_additional_icon_labels
+        if not invalid:
+            return None
+        return draft.additional_icon_order.index(invalid[0]), len(invalid)
+
+    @staticmethod
+    def _additional_icon_validation_message(target: tuple[int, int] | None) -> str | None:
+        if target is None:
+            return None
+        row, count = target
+        message = (
+            f"追加アイコン{row + 1}の用途を確認してください。"
+            "空白だけにせず、20文字分以内で入力してください。"
+        )
+        if count > 1:
+            message += f"用途の修正が必要な追加アイコンは全部で{count}件です。"
+        return message
+
+    def _focus_invalid_icon_purpose(self) -> None:
+        target = self._additional_icon_validation_target()
+        if target is None:
+            return
+        row, _ = target
+        self.edit_tabs.setCurrentWidget(self.voice_and_icons_view)
+        self.additional_icons_editor.items.setCurrentRow(row)
+        purpose = self.additional_icons_editor.purpose
+        purpose.setFocus()
+        self.voice_and_icons_view.ensureWidgetVisible(purpose)
 
     def _on_skill_selected(self, current, _previous) -> None:
         if current is None:
@@ -1867,9 +1952,19 @@ class MainWindow(QMainWindow):
         box.exec()
 
     def _sync_ui_state(self) -> None:
-        icon_validation_error = self._additional_icon_validation_error()
+        icon_target = self._additional_icon_validation_target()
+        icon_validation_error = self._additional_icon_validation_message(icon_target)
+        self.fix_icon_purpose_button.setVisible(icon_target is not None)
+        if icon_target is not None:
+            row, _ = icon_target
+            self.fix_icon_purpose_button.setText(f"追加アイコン{row + 1}の用途を修正")
+            self.fix_icon_purpose_button.setAccessibleDescription(icon_validation_error or "")
         validation_error = icon_validation_error or self.validation_error
-        if self.active_error is not None or validation_error is not None:
+        saving = self._save_phase is not None
+        self.fix_icon_purpose_button.setEnabled(not saving)
+        if saving:
+            state = MainState.SAVING
+        elif self.active_error is not None or validation_error is not None:
             state = MainState.ERROR
         elif self.sheet is None:
             state = MainState.UNLOADED
@@ -1883,6 +1978,7 @@ class MainWindow(QMainWindow):
             MainState.UNLOADED: "○ 未読込",
             MainState.NORMAL: "● 正常",
             MainState.DIRTY: "◆ 変更あり",
+            MainState.SAVING: "保存中",
             MainState.ERROR: "! エラー発生",
         }
         self.status_label.setText(labels[state])
@@ -1890,12 +1986,17 @@ class MainWindow(QMainWindow):
             MainState.UNLOADED: "unloaded",
             MainState.NORMAL: "normal",
             MainState.DIRTY: "modified",
+            MainState.SAVING: "normal",
             MainState.ERROR: "error",
         }
         self.status_label.setProperty("state", style_states[state])
         refresh_widget_style(self.status_label)
 
-        if self.active_error is not None:
+        if self._save_phase is not None:
+            self.status_detail_label.setText(self._save_phase)
+        elif icon_validation_error is not None:
+            self.status_detail_label.setText(icon_validation_error)
+        elif self.active_error is not None:
             self.status_detail_label.setText(f"{self.active_error.cause} {self.active_error.remedy}")
         elif validation_error is not None:
             self.status_detail_label.setText(validation_error)
@@ -1932,16 +2033,18 @@ class MainWindow(QMainWindow):
             self.sheet
             and not self.sheet.whole_sheet_read_only
         )
-        can_save = can_save and icon_validation_error is None
+        can_save = can_save and not saving and icon_validation_error is None
         self.save_action.setEnabled(can_save)
         self.save_button.setEnabled(can_save)
-        can_export_markdown = self.sheet is not None
+        can_export_markdown = not saving and self.sheet is not None
         self.export_markdown_action.setEnabled(can_export_markdown)
         self.export_markdown_button.setEnabled(can_export_markdown)
         self.profile_comparison_action.setEnabled(self.sheet is not None)
         self.save_button.setProperty("role", "primary" if can_save else "secondary")
         refresh_widget_style(self.save_button)
-        if self.sheet is None:
+        if saving:
+            save_tooltip = "保存しています"
+        elif self.sheet is None:
             save_tooltip = "HTMLファイルが未読込のため保存できません"
         elif self.sheet.whole_sheet_read_only:
             save_tooltip = f"読み取り専用のため保存できません: {self.sheet.read_only_reason}"
@@ -1956,12 +2059,20 @@ class MainWindow(QMainWindow):
         self.save_button.setToolTip(save_tooltip)
         self.save_action.setToolTip(save_tooltip)
 
-        self.reset_button.setEnabled(self._has_changes())
+        self.reset_button.setEnabled(not saving and self._has_changes())
         self.reset_button.setToolTip(
             "すべての変更を基準状態へ戻します" if self._has_changes() else "破棄する変更はありません"
         )
-        self.reload_action.setEnabled(self.current_path is not None)
-        self.reload_button.setEnabled(self.current_path is not None)
+        can_reload = not saving and self.current_path is not None
+        self.reload_action.setEnabled(can_reload)
+        self.reload_button.setEnabled(can_reload)
+        for control in (
+            self.open_action, self.open_button,
+            self.new_action, self.new_button,
+            self.import_markdown_action, self.import_markdown_button,
+            self.close_action,
+        ):
+            control.setEnabled(not saving)
         self.content_stack.setCurrentWidget(self.empty_page if self.sheet is None else self.loaded_page)
         self.open_button.setProperty("role", "primary" if self.sheet is None else "secondary")
         refresh_widget_style(self.open_button)

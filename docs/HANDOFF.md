@@ -160,7 +160,7 @@ See:
 ### Offline User Guide
 
 - Canonical source: `docs/user-guide/index.html`
-- Formal images: `docs/user-guide/user-guide-assets/*.png` (exactly 20)
+- Formal images: `docs/user-guide/user-guide-assets/*.png` (21 in the Q4 guide)
 - Regeneration procedure: `docs/user-guide/SCREENSHOT_WORKFLOW.md`
 - Actual visual anonymity audit: `docs/user-guide/SCREENSHOT_AUDIT.md`
 - Distribution output: one self-contained `使い方.html` with the exact PNG
@@ -168,7 +168,7 @@ See:
 - Automated `offscreen` inspection and formal Windows Qt capture are separate.
 - Formal images use anonymous synthetic dataset `ANON-GUIDE-001`, a fixed
   1440×900 widget capture, Windows normal Qt, 100% scale, and Fusion style.
-- Screenshot generation stages and fully decodes the exact 20 PNG files before
+- Screenshot generation stages and fully decodes the expected PNG files before
   replacing the old set; a failed publish restores the old set.
 - `scripts/package_user_guide.py` rejects canonical-source path overlaps,
   transactionally replaces the destination HTML, removes stale image folders,
@@ -462,8 +462,8 @@ The game-derived names and definition data in `data/personality_keywords.csv` an
   [Q2–Q4 plan](audits/v2.3.0-q1-plan.md) covers the six approved findings.
   [Q2 results and Windows checks](audits/v2.3.0-q2.md) record compact layout,
   additional-icon purpose recovery and save-state feedback. Saving still
-  uses the synchronous path. Q3 carries its responsiveness work and Q4
-  carries the three approved guide and wording findings.
+  uses the synchronous path. [Q4](audits/v2.3.0-q4.md) covers the three approved
+  guide and wording findings.
 - **Q2 Qt follow-up.** The changed startup geometry query reproduced heap
   error 0xC0000374 in an ordered four-test prefix. The application-owned
   screen query passed that prefix with both Qt plugins and the full

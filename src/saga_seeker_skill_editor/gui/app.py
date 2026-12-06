@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 
-from PySide6.QtCore import QCoreApplication, QSettings, QTimer
+from PySide6.QtCore import QCoreApplication, QSettings, QTimer, QTranslator
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
@@ -19,6 +19,27 @@ from saga_seeker_skill_editor.gui.window_preferences import show_with_startup_di
 from saga_seeker_skill_editor.resources import resource_path
 
 
+class JapaneseDialogTranslator(QTranslator):
+    """Translate the standard buttons used by the application's Qt dialogs."""
+
+    _labels = {
+        ("QPlatformTheme", "&Yes"): "はい(&Y)",
+        ("QPlatformTheme", "&No"): "いいえ(&N)",
+        ("QPlatformTheme", "Cancel"): "キャンセル",
+        ("QPlatformTheme", "OK"): "確認",
+        ("QMessageBox", "Show Details..."): "詳細を表示",
+        ("QMessageBox", "Hide Details..."): "詳細を非表示",
+    }
+
+    def isEmpty(self) -> bool:  # noqa: N802
+        return False
+
+    def translate(
+        self, context: str, sourceText: str, disambiguation: str | None = None, n: int = -1
+    ) -> str | None:
+        return self._labels.get((context, sourceText))
+
+
 def run_gui(
     argv: list[str] | None = None,
     *,
@@ -28,6 +49,8 @@ def run_gui(
     QCoreApplication.setOrganizationName(ORGANIZATION_NAME)
     QCoreApplication.setApplicationName(APPLICATION_NAME)
     app = QApplication(sys.argv if argv is None else argv)
+    translator = JapaneseDialogTranslator(app)
+    app.installTranslator(translator)
     theme_manager = ThemeManager(app, settings=QSettings(ORGANIZATION_NAME, APPLICATION_NAME))
     theme_manager.restore_theme()
     if startup_theme is not None:

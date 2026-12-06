@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="light dark">
   <title>Saga &amp; Seeker キャラクターシートエディター 使い方</title>
   <style>
     :root {
@@ -18,6 +18,7 @@
       --warning: #fff4d6;
       --danger: #fff0f2;
       --focus: #005fcc;
+      --subtle: #f8fafb;
       --radius: .75rem;
     }
     * { box-sizing: border-box; }
@@ -43,7 +44,7 @@
       z-index: 10;
       padding: .65rem 1rem;
       background: var(--ink);
-      color: #fff;
+      color: var(--panel);
       transform: translateY(-160%);
     }
     .skip-link:focus { transform: translateY(0); }
@@ -85,7 +86,7 @@
     .step {
       counter-increment: guide-step;
       padding: 1rem 1.1rem;
-      background: #f8fafb;
+      background: var(--subtle);
       border-left: .35rem solid var(--accent);
       border-radius: .3rem;
     }
@@ -130,7 +131,7 @@
       border: 1px solid #8c99a3;
       border-bottom-width: 2px;
       border-radius: .25rem;
-      background: #f7f9fa;
+      background: var(--subtle);
       font-family: inherit;
     }
     code { overflow-wrap: anywhere; }
@@ -138,6 +139,25 @@
     summary { cursor: pointer; font-weight: 700; }
     footer { background: #17212b; color: #fff; padding: 2rem 1rem; }
     footer p { margin: 0; }
+    @media screen and (prefers-color-scheme: dark) {
+      :root {
+        --page: #141b22;
+        --panel: #1d2730;
+        --ink: #eef3f7;
+        --muted: #bac7d2;
+        --accent-dark: #93dded;
+        --line: #697985;
+        --soft: #183541;
+        --warning: #382d19;
+        --danger: #3d242c;
+        --focus: #9ad8ff;
+        --subtle: #25313b;
+      }
+    }
+    @media (forced-colors: active) {
+      a:focus-visible, summary:focus-visible { outline-color: Highlight; }
+      .step, .note, .warning, .limit { border-color: CanvasText; }
+    }
     @media (max-width: 48rem) {
       .grid, .gallery { grid-template-columns: 1fr; }
       nav ol { columns: 1; }
@@ -162,21 +182,23 @@
     <div>
       <p class="eyebrow">オフライン利用ガイド</p>
       <h1>Saga &amp; Seeker<br>キャラクターシートエディター</h1>
-      <p>Saga &amp; Seeker のキャラクターシートを開き、内容を確認・編集して、新しいHTMLとして保存するためのガイドです。AIとのやり取りに使えるMarkdown機能についても説明します。</p>
+      <p>Saga &amp; Seekerのキャラクターシートを編集・保存する、非公式のWindows向けツールです。このガイドでは、シートの編集と、AIとのやり取りに使えるMarkdownの操作を説明します。</p>
       <span class="version">アプリケーションバージョン 2.2.0</span>
     </div>
   </header>
 
-  <main id="main">
+  <main id="main" tabindex="-1">
     <nav aria-labelledby="toc-heading">
       <h2 id="toc-heading">このガイドの内容</h2>
       <ol>
         <li><a href="#quick-start">まずはこの3手順</a></li>
         <li><a href="#open">シートを開く・新しく作る</a></li>
         <li><a href="#edit">各項目を編集する</a></li>
+        <li><a href="#voice-and-icons">ボイス・追加アイコン</a></li>
         <li><a href="#markdown">AI向けMarkdown形式 v2</a></li>
         <li><a href="#readonly">読み取り専用になったとき</a></li>
         <li><a href="#save">編集したシートを保存する</a></li>
+        <li><a href="#compatibility">ゲームで読み込む</a></li>
         <li><a href="#security">利用前に確認したいこと</a></li>
         <li><a href="#faq">困ったとき</a></li>
       </ol>
@@ -216,7 +238,7 @@
 
     <section id="edit" aria-labelledby="edit-heading">
       <h2 id="edit-heading">各項目を編集する</h2>
-      <p class="lead">「基本情報」「ステータス」「スキル」「性格キーワード」「思い出」のタブから、編集したい項目を選びます。</p>
+      <p class="lead">「基本情報」「ステータス」「スキル」「性格キーワード」「思い出」「ボイス・追加アイコン」の6つのタブから、編集したい項目を選びます。</p>
 
       <h3>基本情報とプロフィール</h3>
       <p>キャラクター名は1行で入力します。プロフィールの各項目は複数行に対応しており、長い項目は見出しを押して開閉できます。</p>
@@ -259,14 +281,38 @@
       </figure>
     </section>
 
+    <section id="voice-and-icons" aria-labelledby="voice-and-icons-heading">
+      <h2 id="voice-and-icons-heading">ボイス・追加アイコン</h2>
+      <p>シートを開くか新規作成し、「ボイス・追加アイコン」タブを開きます。<a href="#voice-and-icons-example">タブの画面例</a>も参照できます。</p>
+
+      <h3>ボイスを設定・変更・解除する</h3>
+      <ol>
+        <li>「現在のボイス」で設定を確認します。「ボイスを選ぶ」を押し、名前や声の特徴、識別名で検索します。性別・年齢・雰囲気でも絞り込めます。</li>
+        <li>候補を選んで「このボイスに設定」を押します。検索や絞り込みだけでは設定は変わりません。選択画面を閉じるときは「キャンセル」を押します。初めて設定したボイスは、保存前なら「選択を取り消す」で外せます。</li>
+        <li>設定済みのボイスを外すときは「ボイス設定を解除」を押します。保存する前なら「解除を取り消す」で戻せます。</li>
+      </ol>
+      <p>ボイス一覧を読み込めないときは、新しいボイスを選べません。現在の設定は解除しない限り残り、ほかの項目は引き続き編集できます。試聴はゲームで行ってください。</p>
+
+      <h3>追加アイコンを登録・編集する</h3>
+      <p>追加アイコンは、メインアイコンを除いて8件まで登録できます。</p>
+      <ol>
+        <li>「画像を追加」を押し、PNG・JPEG・WebPから画像を選びます。切り抜く範囲を決めて確定します。画像選択や切り抜きをキャンセルすると、追加されません。</li>
+        <li>一覧でアイコンを選び、「用途」に「笑顔」などの名前を入力します。画像だけを変えるときは「画像を差し替える」を押します。</li>
+        <li>位置を変えるには「上へ移動」または「下へ移動」を押します。保存済みの画像を外すには「削除」を押し、確認画面で対象を確かめます。保存前の新規登録は「追加を取り消す」で外せます。</li>
+        <li>最後の1件を削除すると、保存後は追加アイコンが0件になります。メインアイコンは残ります。保存するか新しい画像を追加するまでは、「削除を取り消す」で最後の1件を戻せます。</li>
+      </ol>
+      <p class="note">用途は20文字分（UTF-16コード単位）までです。たとえば「猫」は1文字分、「🐈」は2文字分です。空欄・空白だけ・上限超過の用途を入力したままでは保存できません。上限を超えた入力はそのまま表示されます。画面下の「追加アイコン○の用途を修正」を押して該当欄へ戻り、入力を直します。複数件あるときは、表示に従って順に修正します。</p>
+      <p>変更を確定するときは「別名で保存」を押します。<a href="#save">保存の手順</a>を参照してください。</p>
+    </section>
+
     <section id="markdown" aria-labelledby="markdown-heading">
       <h2 id="markdown-heading">AI向けMarkdown形式 v2</h2>
-      <p>AI向けMarkdown形式 v2は、キャラクターシートの内容をAIへ渡したり、AIで編集した内容から新しいシートを作ったりするための中間形式です。アプリケーションバージョン 2.2.0とは別に管理されています。</p>
+      <p>AI向けMarkdown形式 v2は、キャラクターシートの内容をAIへ渡したり、AIで編集した内容から新しいシートを作ったりするための中間形式です。アプリケーションとは別に形式番号を管理しています。</p>
 
       <div class="grid">
         <div class="card">
           <h3>Markdownを書き出す</h3>
-          <p>開いているシートから、プロフィール、ステータス、性格キーワード、スキル、AI参照用の思い出をMarkdownへ書き出します。画像や内部管理用の情報は含まれません。</p>
+          <p>開いているシートから、プロフィール、ステータス、性格キーワード、スキル、AI参照用の思い出をMarkdownへ書き出します。画像、ボイス、追加アイコン、内部管理用の情報は含まれません。</p>
         </div>
         <div class="card">
           <h3>Markdownから新規作成</h3>
@@ -306,8 +352,8 @@
       <ol>
         <li>画面下の状態表示を見て、意図した変更になっているか確認します。</li>
         <li>「別名で保存」を押します。</li>
-        <li>保存先とファイル名を選びます。</li>
-        <li>保存完了の表示を確認します。</li>
+        <li>原本とは別の保存先を指定します。原本を指定すると保存できません。原本以外の既存ファイルを指定した場合は、上書きするか確認してから保存します。</li>
+        <li>「保存中」の表示が消えたら、保存結果を確認します。保存できなかった場合も入力した内容は残ります。エラーの案内に従い、別の保存先を選ぶなどして再試行できます。</li>
       </ol>
 
       <figure>
@@ -315,7 +361,14 @@
         <figcaption>保存後は、新しく作成したHTMLが現在の編集対象になります。</figcaption>
       </figure>
 
+      <p>保存先の選択をキャンセルするか、上書き確認で「いいえ」を選ぶと、保存は行われず、編集中の内容は残ります。別のシートを開く、作る、終了するなどの操作で未保存の変更を確認されたときは、「キャンセル」で編集に戻れます。「変更を破棄」を選ぶと、その変更を保存せずに次の操作へ進みます。</p>
       <p class="warning">編集後のシートをゲームで確認するまでは、元のHTMLも残しておくことをおすすめします。</p>
+    </section>
+
+    <section id="compatibility" aria-labelledby="compatibility-heading">
+      <h2 id="compatibility-heading">ゲームで読み込む</h2>
+      <p>ブラウザ版で、旧シートとエディターで作成したシートの取り込み、ボイスの試聴と解除、追加アイコン8件とその順序、全削除、用途の文字数上限での再出力を確認しました。検証に使ったSteam版ではシートの取り込み・出力を確認しました。その版にはボイスと追加アイコンの機能がありませんでした。Steam版の現行ビルドでの動作や、再出力したシートでこれらの設定が残るかは未確認です。</p>
+      <p>ゲームから出力し直すと、画像が再圧縮されたり、シートの管理情報が変わったりすることがあります。比較用に、エディターで保存したHTMLも残してください。</p>
     </section>
 
     <section id="security" aria-labelledby="security-heading">
@@ -371,6 +424,7 @@
         <figure><img src="user-guide-assets/18-dark-theme.png" width="1440" height="900" loading="lazy" alt="ダークテーマの編集画面"><figcaption>ダーク</figcaption></figure>
         <figure><img src="user-guide-assets/19-high-contrast-theme.png" width="1440" height="900" loading="lazy" alt="ハイコントラストテーマの編集画面"><figcaption>ハイコントラスト</figcaption></figure>
         <figure><img src="user-guide-assets/20-status-edit.png" width="1440" height="900" loading="lazy" alt="ステータスのランクを編集する画面"><figcaption>ステータス編集</figcaption></figure>
+        <figure id="voice-and-icons-example"><img src="user-guide-assets/21-voice-and-icons.png" width="1440" height="900" loading="lazy" alt="上部に現在のボイスと設定ボタン、下部に追加アイコンの一覧と選択中の用途がある画面"><figcaption>ボイスの設定と追加アイコンの編集</figcaption></figure>
       </div>
     </section>
   </main>

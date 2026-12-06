@@ -59,9 +59,9 @@ def package_user_guide(destination: Path) -> Path:
         )
 
     png_sources = sorted(canonical_assets.glob("*.png"))
-    if len(png_sources) != 20:
+    if len(png_sources) != 21:
         raise UserGuidePackagingError(
-            f"Exactly 20 canonical screenshots are required; found {len(png_sources)}"
+            f"Exactly 21 canonical screenshots are required; found {len(png_sources)}"
         )
     expected_names = tuple(source.name for source in png_sources)
     try:

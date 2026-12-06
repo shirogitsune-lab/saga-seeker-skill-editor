@@ -56,6 +56,7 @@ def test_startup_display_actions_are_exclusive_saved_and_restored(tmp_path: Path
     assert first.startup_display_action_group.isExclusive()
     assert set(first.startup_display_actions) == set(StartupDisplayMode)
     assert first.startup_display_actions[StartupDisplayMode.WINDOWED].isChecked()
+    assert first.startup_display_actions[StartupDisplayMode.MAXIMIZED].text() == "最大化表示"
 
     first.startup_display_actions[StartupDisplayMode.MAXIMIZED].trigger()
 

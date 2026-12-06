@@ -33,6 +33,7 @@ EXPECTED_SCREENSHOTS = (
     "18-dark-theme.png",
     "19-high-contrast-theme.png",
     "20-status-edit.png",
+    "21-voice-and-icons.png",
 )
 
 

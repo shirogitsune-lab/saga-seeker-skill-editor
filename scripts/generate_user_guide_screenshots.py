@@ -1,14 +1,16 @@
-"""Generate the 20 anonymous user-guide states through Qt widget capture."""
+"""Generate anonymous user-guide states through Qt widget capture."""
 
 from __future__ import annotations
 
 import argparse
+import base64
 from datetime import datetime, timezone
 import os
 from pathlib import Path
 import sys
 import shutil
 import tempfile
+from unittest.mock import patch
 from uuid import UUID
 
 
@@ -35,6 +37,7 @@ SCREENSHOTS = (
     "18-dark-theme.png",
     "19-high-contrast-theme.png",
     "20-status-edit.png",
+    "21-voice-and-icons.png",
 )
 BACKGROUND_REVIEW_TABS = ("basic", "status", "skill", "personality", "memory")
 BACKGROUND_SCREENSHOTS = tuple(
@@ -85,6 +88,8 @@ def _generate_to_directory(args: argparse.Namespace, output_dir: Path) -> None:
     from saga_seeker_skill_editor.core.personality_catalog import (
         load_personality_catalog,
     )
+    from saga_seeker_skill_editor.core.voice_catalog import VoicePreset
+    from saga_seeker_skill_editor.gui.app import JapaneseDialogTranslator
     from saga_seeker_skill_editor.gui.main_window import (
         MainWindow,
         MarkdownImportPreviewDialog,
@@ -98,6 +103,8 @@ def _generate_to_directory(args: argparse.Namespace, output_dir: Path) -> None:
 
     app = QApplication.instance() or QApplication([])
     app.setStyle("Fusion")
+    translator = JapaneseDialogTranslator(app)
+    app.installTranslator(translator)
     platform = QGuiApplication.platformName().casefold()
     if args.mode == "offscreen" and platform != "offscreen":
         raise RuntimeError(f"offscreen検査でQtプラットフォームが{platform!r}です")
@@ -184,9 +191,14 @@ def _generate_to_directory(args: argparse.Namespace, output_dir: Path) -> None:
     state_workspace = output_dir / ".state-workspace"
     state_workspace.mkdir()
 
+    voice = VoicePreset("guide-voice", "female", "adult", "calm", "見本のボイス", "", "", "落ち着いた声")
+    icon = {"mime": "image/webp", "dataUri": "data:image/webp;base64," + base64.b64encode(icon_bytes).decode("ascii")}
+
     def new_window(theme: ThemeId = ThemeId.LIGHT, *, loaded: bool = True):
         theme_manager.apply_theme(theme, persist=False)
-        window = MainWindow(theme_manager=theme_manager)
+        # Use a synthetic voice even if the developer has a private catalog.
+        with patch("saga_seeker_skill_editor.gui.main_window.load_voice_catalog", return_value=(voice,)):
+            window = MainWindow(theme_manager=theme_manager)
         window.resize(*IMAGE_SIZE)
         if loaded:
             window._apply_sheet(None, sheet)
@@ -384,6 +396,17 @@ def _generate_to_directory(args: argparse.Namespace, output_dir: Path) -> None:
     window.edit_tabs.setCurrentIndex(window.status_tab_index)
     window.status_editor.rank_boxes["luck"].setCurrentText("A")
     capture(SCREENSHOTS[19], window)
+
+    data["voiceId"] = voice.id
+    data["subIcons"] = [{"label": "笑顔", "icon": icon}, {"label": "考え中", "icon": icon}]
+    window = new_window(loaded=False)
+    voice_example = temporary_state_path("-voice-icons.html")
+    voice_example.write_bytes(render_candidate_html(document))
+    if not window.load_path(voice_example):
+        raise RuntimeError("ボイス・追加アイコンの合成シートを読み込めません")
+    window.edit_tabs.setCurrentWidget(window.voice_and_icons_view)
+    window.additional_icons_editor.items.setCurrentRow(0)
+    capture(SCREENSHOTS[20], window)
 
     settings_file = output_dir / ".screenshot-settings.ini"
     if settings_file.exists():

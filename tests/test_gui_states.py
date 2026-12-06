@@ -455,7 +455,7 @@ def test_initial_and_comparison_based_change_states(tmp_path: Path) -> None:
     assert window.main_state == MainState.NORMAL
     assert window.changed_indices == set()
     assert window.save_button.isEnabled()
-    assert "元のバイトを変更せず" in window.save_button.toolTip()
+    assert "内容を変更せず、原本とは別のHTMLファイル" in window.save_button.toolTip()
     assert window.skill_list.topLevelItem(0).text(window.skill_list.CHANGE_COLUMN) == "変更なし"
 
 
@@ -611,7 +611,7 @@ def test_structure_mismatch_is_normal_with_read_only_badge(tmp_path: Path) -> No
     assert window.main_state == MainState.NORMAL
     assert not window.read_only_badge.isHidden()
     assert window.save_button.isEnabled()
-    assert "元のバイトを変更せず" in window.save_button.toolTip()
+    assert "内容を変更せず、原本とは別のHTMLファイル" in window.save_button.toolTip()
 
 
 def test_save_failure_stops_navigation_and_preserves_editor(

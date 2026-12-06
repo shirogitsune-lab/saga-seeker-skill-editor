@@ -78,7 +78,7 @@ def test_main_window_loads_synthetic_sheet_offscreen(tmp_path: Path) -> None:
     assert window.skill_widgets[0].name_edit.text() == "GUI Smoke"
     assert window.main_state == MainState.NORMAL
     assert window.save_button.isEnabled()
-    assert "元のバイトを変更せず" in window.save_button.toolTip()
+    assert "内容を変更せず、原本とは別のHTMLファイル" in window.save_button.toolTip()
     assert window.skill_list.topLevelItemCount() == 1
 
 

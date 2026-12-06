@@ -542,7 +542,7 @@ class MainWindow(QMainWindow):
         empty_title.setObjectName("characterName")
         empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         empty_note = QLabel(
-            "既存のHTMLを開く、新規作成する、またはMarkdownから新規作成してください"
+            "キャラクターシートを開くか、新しく作成してください。Markdownからも作成できます。"
         )
         empty_note.setObjectName("mutedText")
         empty_note.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -811,7 +811,7 @@ class MainWindow(QMainWindow):
         self.startup_display_actions: dict[StartupDisplayMode, QAction] = {}
         startup_labels = {
             StartupDisplayMode.WINDOWED: "ウィンドウ表示",
-            StartupDisplayMode.MAXIMIZED: "最大化表示（全画面）",
+            StartupDisplayMode.MAXIMIZED: "最大化表示",
         }
         for mode in StartupDisplayMode:
             action = QAction(startup_labels[mode], self)
@@ -937,9 +937,9 @@ class MainWindow(QMainWindow):
             detection = detect_markdown_format(raw)
         except (OSError, MarkdownImportError) as exc:
             self._record_error(
-                title="Markdown読込エラー",
+                title="Markdownの読み込みエラー",
                 cause="Markdownを安全に解析できませんでした。",
-                impact="現在開いているシートと編集中の内容は保持されています。",
+                impact="現在開いているシートと編集中の内容は残っています。",
                 remedy="UTF-8のMarkdownか、別のファイルを選択してください。",
                 details=str(exc),
             )
@@ -958,9 +958,9 @@ class MainWindow(QMainWindow):
             )
         except MarkdownImportError as exc:
             self._record_error(
-                title="Markdown読込エラー",
+                title="Markdownの読み込みエラー",
                 cause="Markdownを安全に解析できませんでした。",
-                impact="現在開いているシートと編集中の内容は保持されています。",
+                impact="現在開いているシートと編集中の内容は残っています。",
                 remedy="形式表示とエラー内容を確認し、Markdownを修正してください。",
                 details=str(exc),
             )
@@ -989,9 +989,9 @@ class MainWindow(QMainWindow):
             MarkdownImportError,
         ) as exc:
             self._record_error(
-                title="Markdown取込エラー",
+                title="Markdownの取り込みエラー",
                 cause="解析結果から新しいキャラクターシートを生成できませんでした。",
-                impact="現在開いているシートと編集中の内容は保持されています。",
+                impact="現在開いているシートと編集中の内容は残っています。",
                 remedy="警告内容を確認し、Markdownを修正してください。",
                 details=str(exc),
             )
@@ -1026,7 +1026,7 @@ class MainWindow(QMainWindow):
             ValueError,
         ) as exc:
             self._record_error(
-                title="Markdown書出しエラー",
+                title="Markdownの書き出しエラー",
                 cause="現在の編集内容をAI向けMarkdownへ変換できませんでした。",
                 impact="HTMLの基準状態と編集中の内容は変更されていません。",
                 remedy="入力エラーを修正して、もう一度書き出してください。",
@@ -1071,7 +1071,7 @@ class MainWindow(QMainWindow):
             self,
             "Markdownから新規作成",
             "",
-            "Markdown Files (*.md *.markdown)",
+            "Markdownファイル (*.md *.markdown)",
         )
         return Path(path) if path else None
 
@@ -1083,7 +1083,7 @@ class MainWindow(QMainWindow):
             self,
             "AI向けMarkdownを書き出す",
             default_name,
-            "Markdown Files (*.md)",
+            "Markdownファイル (*.md)",
             options=QFileDialog.Option.DontConfirmOverwrite,
         )
         return Path(path) if path else None
@@ -1162,7 +1162,7 @@ class MainWindow(QMainWindow):
             self._record_error(
                 title="新規作成エラー",
                 cause="新しいキャラクターシートを安全に作成できませんでした。",
-                impact="現在開いているシートと編集中の内容は保持されています。",
+                impact="現在開いているシートと編集中の内容は残っています。",
                 remedy="アプリを再起動するか、配布ファイルを再展開してください。",
                 details=str(exc),
             )
@@ -1174,7 +1174,7 @@ class MainWindow(QMainWindow):
         return True
 
     def _choose_open_path(self) -> Path | None:
-        path, _ = QFileDialog.getOpenFileName(self, "キャラクターシートを開く", "", "HTML Files (*.html)")
+        path, _ = QFileDialog.getOpenFileName(self, "キャラクターシートを開く", "", "HTMLファイル (*.html)")
         return Path(path) if path else None
 
     @staticmethod
@@ -1210,7 +1210,7 @@ class MainWindow(QMainWindow):
             self.character_draft.set_icon_webp(webp)
         except (OSError, ImageSafetyError, CharacterSheetRenderError) as exc:
             self._record_error(
-                title="画像読込エラー",
+                title="画像の読み込みエラー",
                 cause="選択した画像を安全に処理できませんでした。",
                 impact="現在の画像と編集中の内容は変更されていません。",
                 remedy="PNG・JPEG・WebPの別画像を選択してください。",
@@ -1234,7 +1234,7 @@ class MainWindow(QMainWindow):
                 sheet, thumbnails = load_sheet_for_view(source.read())
         except (OSError, RuntimeError, CharacterSheetError) as exc:
             impact = (
-                "現在開いているシートと編集中の内容は保持されています。"
+                "現在開いているシートと編集中の内容は残っています。"
                 if self.sheet is not None
                 else "このファイルの編集は開始されていません。"
             )
@@ -1340,7 +1340,7 @@ class MainWindow(QMainWindow):
             self._record_error(
                 title="保存エラー",
                 cause="編集内容を安全なキャラクターシートとして生成できませんでした。",
-                impact="読み込み済みデータと編集中の内容は保持されています。",
+                impact="読み込み済みデータと編集中の内容は残っています。",
                 remedy="読み取り専用表示と入力内容を確認してください。",
                 details=str(exc),
             )
@@ -1400,7 +1400,7 @@ class MainWindow(QMainWindow):
             self._record_error(
                 title="保存エラー",
                 cause="編集内容を指定した保存先へ書き込めませんでした。",
-                impact="読み込み済みデータと編集中の内容は保持されています。",
+                impact="読み込み済みデータと編集中の内容は残っています。",
                 remedy="保存先やアクセス権を確認し、別の保存先でもう一度保存してください。",
                 details=str(exc),
             )
@@ -1427,7 +1427,7 @@ class MainWindow(QMainWindow):
             self._record_error(
                 title="保存エラー",
                 cause="保存先を安全に確認できませんでした。",
-                impact="読み込み済みデータと編集中の内容は保持されています。",
+                impact="読み込み済みデータと編集中の内容は残っています。",
                 remedy="アクセス権を確認するか、別の保存先を選択してください。",
                 details=str(exc),
             )
@@ -1447,7 +1447,7 @@ class MainWindow(QMainWindow):
         self._record_error(
             title="原本には保存できません",
             cause="選択した保存先は読み込んだ原本と同じファイルです。",
-            impact="原本と編集中の内容は保持されています。",
+            impact="原本と編集中の内容は残っています。",
             remedy="原本とは別の保存先を選択してください。",
             details=str(error),
         )
@@ -1460,7 +1460,7 @@ class MainWindow(QMainWindow):
             self,
             "別名で保存",
             default_name,
-            "HTML Files (*.html)",
+            "HTMLファイル (*.html)",
             options=QFileDialog.Option.DontConfirmOverwrite,
         )
         return Path(path) if path else None
@@ -1591,7 +1591,7 @@ class MainWindow(QMainWindow):
         box.setIcon(QMessageBox.Icon.Warning)
         box.setWindowTitle("未保存の変更")
         box.setText(f"{self._change_count()}件の未保存変更があります。")
-        box.setInformativeText("別のHTMLを開く前または終了する前に、変更の扱いを選択してください。")
+        box.setInformativeText("次の操作に進む前に、変更を保存するか破棄するか選んでください。")
         save_button = box.addButton("別名で保存", QMessageBox.ButtonRole.AcceptRole)
         discard_button = box.addButton("変更を破棄", QMessageBox.ButtonRole.DestructiveRole)
         cancel_button = box.addButton("キャンセル", QMessageBox.ButtonRole.RejectRole)
@@ -2054,7 +2054,7 @@ class MainWindow(QMainWindow):
         elif self.validation_error is not None:
             save_tooltip = "保存前に、途中の空欄を修正してください"
         elif not self._has_changes():
-            save_tooltip = "元のバイトを変更せず、新しいHTMLファイルへ保存します"
+            save_tooltip = "内容を変更せず、原本とは別のHTMLファイルとして保存します"
         else:
             save_tooltip = "編集内容を新しいHTMLファイルへ保存します"
         self.save_button.setToolTip(save_tooltip)

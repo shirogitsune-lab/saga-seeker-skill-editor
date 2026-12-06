@@ -430,8 +430,11 @@ The game-derived names and definition data in `data/personality_keywords.csv` an
   other rendered bytes at save time. A voice-only clear also checks the
   planned rendered bytes. This comparison does not establish the correctness
   of other section renderers or of the HTML exported by the game.
-- [G1 observations and M08 instructions](v2.3.0-g1-game-checks.md) record
-  M02–M07 and provide S5 game re-import instructions. M08 remains NOT RUN.
+- [G1 observations and M08 results](v2.3.0-g1-game-checks.md) record
+  the developer's browser-edition PASS for all 19 M08 checks on S5
+  `9bb90d74a3340ebd505c3c53582fcd19b8d9e6c3` and the independent HTML comparisons.
+  They cover both omitted members, the retained voice and images, and
+  the ordered purposes and UTF-16 boundary values in an eight-icon sheet.
   U05 still gates redistribution. The S6 release assessment covers the known
   Qt crash in both normal Windows and offscreen environments. A current-tree
   single-process public-suite run, long-running use, and packaged-app checks
@@ -454,7 +457,9 @@ The game-derived names and definition data in `data/personality_keywords.csv` an
   their original bytes during edits to other sections unless the draft changes
   them.
 - The approved v2.3.0 [implementation and quality plan addendum](v2.3.0-quality-plan.md)
-  adds Q1–Q4 after S5 and extends S6 release acceptance.
+  adds Q1–Q4 after S5 and extends S6 release acceptance. The [Q1 audit](audits/v2.3.0-q1.md)
+  records the simulated display and desktop test boundaries. The
+  [Q2–Q4 proposals](audits/v2.3.0-q1-plan.md) await item-level approval.
 - `v2.2.0` updates the visual layout of all five editing tabs and adds the persisted background none/image choice. Light and dark use the blurred garden canvas; high contrast keeps opaque surfaces without the image.
 - `v2.1.0` adds bundled default-skill selection, pending edit-before-save behavior, exact DEFAULT/ORIGINAL save branching, and multiline LF normalization while retaining the existing protected-default replacement flow.
 - The `v2.0.2` changes were merged into `main` by PR #3. The main branch accepts

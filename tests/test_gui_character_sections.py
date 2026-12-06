@@ -7,8 +7,10 @@ from uuid import UUID
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QByteArray, QBuffer, QIODevice, Qt
-from PySide6.QtWidgets import QApplication
+import pytest
+
+from PySide6.QtCore import QByteArray, QBuffer, QCoreApplication, QEvent, QIODevice, QSettings, Qt
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 from PySide6.QtGui import QColor, QImage, QKeySequence
 
 from saga_seeker_skill_editor.core.character_sheet import (
@@ -21,11 +23,16 @@ from saga_seeker_skill_editor.core.phase0_candidate_sheet import GenerationInput
 from saga_seeker_skill_editor.gui.character_details_widget import (
     CharacterDetailsWidget,
 )
+from saga_seeker_skill_editor.gui.image_crop_dialog import ImageCropDialog
+from saga_seeker_skill_editor.gui.image_pipeline import ImageSafetyError
+from saga_seeker_skill_editor.gui.main_window import MainWindow
 from saga_seeker_skill_editor.gui.memory_editor_widget import MemoryEditorWidget
 from saga_seeker_skill_editor.gui.status_editor_widget import StatusEditorWidget
+from saga_seeker_skill_editor.gui.theme_manager import ThemeManager
 from saga_seeker_skill_editor.gui.vacant_slot_editor_widget import (
     VacantSlotEditorWidget,
 )
+from saga_seeker_skill_editor.resources import resource_path
 
 
 def _app() -> QApplication:
@@ -423,3 +430,53 @@ def test_memory_display_counts_original_newline_code_points_without_editing() ->
 
     assert widget.field_counters["summary"].text() == "15 / 1000"
     assert not draft.has_changes
+
+
+
+@pytest.mark.parametrize("outcome", ["cancel", "accept", "error"])
+def test_main_icon_replacement_reads_once_and_releases_crop(tmp_path, monkeypatch, outcome):
+    app = _app()
+    theme = ThemeManager(app, settings=QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat))
+    window = MainWindow(theme_manager=theme)
+    raw = create_character_sheet(
+        icon_webp=resource_path("assets/カナリア.webp").read_bytes(), generation=_generation()
+    )
+    original = tmp_path / "sheet.html"
+    original.write_bytes(raw)
+    assert window.load_path(original)
+    image_path = tmp_path / "crop.png"
+    image_path.write_bytes(_png_icon("red"))
+    frames = []
+    opened = []
+    open_file = type(image_path).open
+
+    def record_open(path, *args, **kwargs):
+        if path == image_path:
+            opened.append(path)
+        return open_file(path, *args, **kwargs)
+
+    def finish_crop(dialog):
+        dialog.destroyed.connect(lambda: frames.append("released"))
+        return ImageCropDialog.DialogCode.Rejected if outcome == "cancel" else ImageCropDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(type(image_path), "open", record_open)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(image_path), ""))
+    monkeypatch.setattr(ImageCropDialog, "exec", finish_crop)
+    if outcome == "error":
+        def fail_encode(_dialog):
+            raise ImageSafetyError("synthetic failure")
+        monkeypatch.setattr(ImageCropDialog, "processed_webp", fail_encode)
+        monkeypatch.setattr(QMessageBox, "exec", lambda *_: QMessageBox.StandardButton.Ok)
+    try:
+        window.character_details_editor.replace_icon_button.click()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert opened == [image_path]
+        assert frames == ["released"]
+        assert (window.active_error is not None) is (outcome == "error")
+        assert window.unsaved_changes is (outcome == "accept")
+        assert original.read_bytes() == raw
+    finally:
+        window.reset_edits()
+        window.close()
+        window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)

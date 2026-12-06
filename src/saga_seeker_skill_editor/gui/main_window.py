@@ -102,6 +102,7 @@ from saga_seeker_skill_editor.gui.image_crop_dialog import ImageCropDialog
 from saga_seeker_skill_editor.gui.image_pipeline import (
     ImageSafetyError,
     inspect_image_path,
+    read_image_bytes,
 )
 from saga_seeker_skill_editor.gui.memory_editor_widget import MemoryEditorWidget
 from saga_seeker_skill_editor.gui.personality_editor_widget import PersonalityEditorWidget
@@ -1199,13 +1200,13 @@ class MainWindow(QMainWindow):
         if not selected:
             return
         try:
-            path = Path(selected)
-            inspect_image_path(path)
-            encoded = path.read_bytes()
-            dialog = ImageCropDialog(encoded, self)
-            if dialog.exec() != ImageCropDialog.DialogCode.Accepted:
-                return
-            webp = dialog.processed_webp()
+            dialog = ImageCropDialog(read_image_bytes(Path(selected)), self)
+            try:
+                if dialog.exec() != ImageCropDialog.DialogCode.Accepted:
+                    return
+                webp = dialog.processed_webp()
+            finally:
+                dialog.deleteLater()
             self.character_draft.set_icon_webp(webp)
         except (OSError, ImageSafetyError, CharacterSheetRenderError) as exc:
             self._record_error(

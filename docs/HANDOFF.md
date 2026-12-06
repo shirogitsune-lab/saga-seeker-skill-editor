@@ -469,6 +469,10 @@ The game-derived names and definition data in `data/personality_keywords.csv` an
   screen query passed that prefix with both Qt plugins and the full
   partitioned regression. The historic Qt issue and one-process run
   remain open for release assessment.
+- [Q3 audit and measurements](audits/v2.3.0-q3.md) record the native byte
+  search and main-image dialog lifetime changes. Median C14 save time
+  went from 7.32 s to 0.273 s with identical saved bytes across measured
+  runs. Q2 feedback remains in use on the synchronous save path.
 - `v2.2.0` updates the visual layout of all five editing tabs and adds the persisted background none/image choice. Light and dark use the blurred garden canvas; high contrast keeps opaque surfaces without the image.
 - `v2.1.0` adds bundled default-skill selection, pending edit-before-save behavior, exact DEFAULT/ORIGINAL save branching, and multiline LF normalization while retaining the existing protected-default replacement flow.
 - The `v2.0.2` changes were merged into `main` by PR #3. The main branch accepts

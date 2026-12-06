@@ -181,17 +181,16 @@ def matching_closer(data: bytes, start: int) -> int:
 
 
 def skip_string(data: bytes, start: int) -> int:
-    i = start + 1
-    escaped = False
-    while i < len(data):
-        byte = data[i]
-        if escaped:
-            escaped = False
-        elif byte == 0x5C:
-            escaped = True
-        elif byte == 0x22:
-            return i + 1
-        i += 1
+    cursor = start + 1
+    quote = data.find(b'"', cursor)
+    while quote != -1:
+        escape = data.find(b"\\", cursor, quote)
+        if escape == -1:
+            return quote + 1
+        # An escape consumes its next byte, even if that byte is the candidate quote.
+        cursor = escape + 2
+        if cursor > quote:
+            quote = data.find(b'"', cursor)
     raise JsonSpanError("unterminated JSON string")
 
 

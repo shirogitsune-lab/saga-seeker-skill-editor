@@ -10,6 +10,7 @@ import pytest
 
 from saga_seeker_skill_editor.core.character_sheet import (
     CharacterSheetDraft,
+    CharacterSheetError,
     CharacterSheetRenderError,
     create_character_sheet,
     load_character_sheet,
@@ -655,3 +656,34 @@ def test_duplicate_voice_key_cannot_be_cleared(legacy_sheet):
     with pytest.raises(CharacterSheetRenderError):
         draft.clear_voice_id()
     assert not draft.has_changes and render_character_sheet(sheet, draft) == raw
+
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
+def test_voice_edit_after_large_escaped_unknown_tokens_changes_only_target(
+    legacy_sheet: bytes, newline: bytes
+) -> None:
+    escaped = json.dumps('quote " and ' + "\\" * 3 + ' " 東 } ] [').encode("ascii")
+    opaque = (
+        b'"opaque": ["data:image/webp;base64,' + b"A+/0" * 65_536
+        + br'", {"voiceId": "nested", "quotes": ' + escaped + b"}]," + newline
+    )
+    old_member = br'"voice\u0049d" : "before"'
+    raw = with_members(legacy_sheet, opaque + old_member).replace(b"\r\n", b"\n").replace(b"\n", newline)
+    sheet = load_character_sheet(raw)
+    assert sheet.voice_id == "before"
+    draft = CharacterSheetDraft.from_sheet(sheet)
+    voice = voice_preset("after")
+    draft.set_voice_id(voice.id, (voice,))
+
+    output = render_character_sheet(sheet, draft)
+
+    assert output == raw.replace(old_member, br'"voice\u0049d" : "after"', 1)
+    assert validate_rendered_character_sheet(sheet, output, draft=draft, voice_catalog=(voice,)).voice_id == "after"
+    duplicate = with_members(legacy_sheet, opaque + old_member + b', "voiceId": "duplicate"')
+    locked = load_character_sheet(duplicate)
+    with pytest.raises(CharacterSheetRenderError):
+        CharacterSheetDraft.from_sheet(locked).set_voice_id(voice.id, (voice,))
+    broken = raw.replace(br'\u6771', br'\u6ZZ1', 1)
+    with pytest.raises(CharacterSheetError):
+        load_character_sheet(broken)

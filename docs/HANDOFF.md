@@ -417,27 +417,26 @@ The game-derived names and definition data in `data/personality_keywords.csv` an
 
 ## Current Maintenance State
 
-- v2.3.0 S4 registers up to eight additional icons independently of the main
-  icon. The shared image flow inspects and crops a single bounded read before
-  registration. A new icon needs a purpose before HTML can be saved.
-- When additional icons change, save validation compares the bytes before and
-  after the targeted insertion or array replacement with the independently
-  rendered other edits. It also checks the planned replacement and section
-  diagnostics on the rendered HTML and the saved bytes. The comparison does
-  not independently prove the correctness of the other renderers or of the HTML
-  produced by the game. With no additional-icon edits, the original member bytes
-  are checked against the saved member.
-- [G1 game checks](v2.3.0-g1-game-checks.md) describe the local inputs,
-  expected observations, export files, and developer result fields. M02–M07
-  await game verification. The S6 release assessment must cover the known
-  Windows Qt test crash in both normal Windows and offscreen environments.
+- v2.3.0 S5 removes the `data.voiceId` member for a voice clear and
+  removes the `data.subIcons` member for the last icon deletion. Edits
+  remove the necessary comma and keep adjacent whitespace. A saved voice
+  clear can be undone before save. A final icon deletion can be undone before
+  saving or registering another icon.
+- New or changed additional-icon purposes have a 20 UTF-16 code-unit
+  limit. The count and validation share that rule. Earlier unedited values
+  are preserved. Duplicate purposes display a warning and remain savable.
+- S4 registers up to eight additional icons independently of the main icon.
+  Save validation for a changed icon member checks the planned patch and the
+  other rendered bytes at save time. A voice-only clear also checks the
+  planned rendered bytes. This comparison does not establish the correctness
+  of other section renderers or of the HTML exported by the game.
+- [G1 observations and M08 instructions](v2.3.0-g1-game-checks.md) record
+  M02–M07 and provide S5 game re-import instructions. M08 remains NOT RUN.
+  U05 still gates redistribution. The S6 release assessment covers the known
+  Qt crash in both normal Windows and offscreen environments. A current-tree
+  single-process public-suite run, long-running use, and packaged-app checks
+  are still pending.
 
-- v2.3.0 S3 supports editing the purpose and image of registered additional
-  icons, changing their order, and deleting icons while keeping at least one.
-  The provisional U03 limit is 20 Unicode code points. A changed purpose must
-  contain a non-whitespace character. Identical purposes display a warning
-  and can still be saved. U02 (zero-icon output) and U03 (game rules) await
-  the approved game checks. U05 still gates redistribution.
 - **Known Windows Qt test crash.** Two S2 public-suite runs with
   QT offscreen (PySide6/Qt 6.11.1) stopped with Windows heap error
   0xC0000374 while refreshing the top-level widgets in the first personality

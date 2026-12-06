@@ -15,6 +15,11 @@ class AdditionalIcon:
     data_uri: str
 
 
+def additional_icon_label_length(label: str) -> int:
+    """Count UTF-16 code units without encoding an unvalidated label."""
+    return sum(2 if ord(character) > 0xFFFF else 1 for character in label)
+
+
 def decode_additional_icon(data_uri: str) -> bytes:
     """Check the data URI and WebP container before invoking an image decoder."""
     if not data_uri.startswith(ICON_DATA_URI_PREFIX):

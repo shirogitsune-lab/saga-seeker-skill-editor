@@ -656,6 +656,7 @@ class MainWindow(QMainWindow):
         self.memory_editor.changed.connect(self._recalculate_changes)
         self.voice_and_icons_view = VoiceAndIconsView(self.voice_catalog)
         self.voice_and_icons_view.voice_selected.connect(self._set_voice_id)
+        self.voice_and_icons_view.voice_clear_requested.connect(self._toggle_voice_clear)
         self.additional_icons_editor = self.voice_and_icons_view.additional_icons
         self.additional_icons_editor.changed.connect(self._recalculate_changes)
         self.additional_icons_editor.image_error.connect(self._report_additional_icon_error)
@@ -1690,6 +1691,19 @@ class MainWindow(QMainWindow):
         self.character_draft.set_voice_id(voice_id, self.voice_catalog)
         self._recalculate_changes()
 
+    def _toggle_voice_clear(self) -> None:
+        draft = self.character_draft
+        if draft is None:
+            return
+        if draft.voice_cleared:
+            draft.restore_voice_id()
+        else:
+            draft.clear_voice_id()
+        self._recalculate_changes()
+        view = self.voice_and_icons_view
+        if not view.clear_voice.isEnabled() and view.choose_voice.isEnabled():
+            view.choose_voice.setFocus()
+
     def _recalculate_changes(self) -> None:
         if self.sheet is not None:
             current_name = self.character_details_editor.current_name()
@@ -1701,6 +1715,8 @@ class MainWindow(QMainWindow):
                     self.character_draft.voice_id,
                     editable=self.sheet.diagnostic_baseline.for_section("voiceId").editable,
                     changed=self.character_draft.voice_changed,
+                    cleared=self.character_draft.voice_cleared,
+                    has_saved_voice=self.sheet.voice_id is not None,
                 )
         changed: set[int] = set()
         states = [widget.state() for widget in self.skill_widgets]
@@ -1781,7 +1797,7 @@ class MainWindow(QMainWindow):
             return None
         token = draft.invalid_additional_icon_labels[0]
         position = draft.additional_icon_order.index(token) + 1
-        return f"追加アイコン{position}の用途を入力してください。空白だけの入力は避け、20文字以内にしてください。"
+        return f"追加アイコン{position}の用途を確認してください。空白だけにせず、20文字分以内で入力してください。"
 
     def _on_skill_selected(self, current, _previous) -> None:
         if current is None:

@@ -26,6 +26,7 @@ from saga_seeker_skill_editor.resources import resource_path
 @pytest.fixture
 def editor(monkeypatch, tmp_path):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr("saga_seeker_skill_editor.gui.main_window.load_voice_catalog", lambda: ())
     app = QApplication.instance() or QApplication([])
     settings = QSettings(str(tmp_path / "qt.ini"), QSettings.Format.IniFormat)
     window = MainWindow(theme_manager=ThemeManager(app, settings=settings))
@@ -68,7 +69,7 @@ def test_additional_icon_edits_validate_and_save_only_intended_bytes(editor, tmp
     assert not window.unsaved_changes
     view.purpose.setText("🐈" * 21)
     assert view.purpose.text() == "🐈" * 21
-    assert "21" in view.count.text() and "20" in view.count.text()
+    assert "42 / 20" in view.count.text()
     assert not window.save_button.isEnabled()
     monkeypatch.setattr(window, "_present_validation_error", lambda _message: None)
     assert not window.save_as()
@@ -144,8 +145,10 @@ def test_additional_icon_edits_validate_and_save_only_intended_bytes(editor, tmp
     assert window.load_path(original_target)
     assert view.items.count() == 2 and not window.unsaved_changes
     view.delete_button.click()
-    assert view.items.count() == 1 and not view.delete_button.isEnabled()
+    assert view.items.count() == 1 and view.delete_button.isEnabled()
     view.delete_button.click()
+    assert view.items.count() == 0 and view.restore_button.isEnabled()
+    view.restore_button.click()
     assert view.items.count() == 1
 
 
@@ -403,3 +406,75 @@ def test_save_legacy_sheet_with_voice_new_icon_and_name(editor, tmp_path, monkey
         window.reset_edits()
         window.close()
         window.deleteLater()
+
+
+def test_remove_voice_and_last_icon_in_gui_with_cancel_undo_and_save_retry(editor, tmp_path, monkeypatch):
+    _app, window, _source, raw, objects, _uri = editor
+    source = tmp_path / "last.html"
+    only_one = raw.replace(b", ".join(objects), objects[0], 1)
+    source.write_bytes(only_one)
+    assert window.load_path(source)
+    voice = window.voice_and_icons_view
+    icons = window.additional_icons_editor
+    assert voice.clear_voice.isEnabled() and icons.delete_button.isEnabled()
+    voice.clear_voice.click()
+    assert "解除" in voice.voice_hint.text()
+    assert voice.clear_voice.text() == "解除を取り消す"
+    voice.clear_voice.click()
+    assert voice.voice.text() == "unknown-voice" and not window.unsaved_changes
+
+    icons.purpose.setText("🐈" * 11)
+    assert icons.purpose.text() == "🐈" * 11 and "22 / 20" in icons.count.text()
+    assert not window.save_action.isEnabled()
+    icons.purpose.setText("🐈" * 10)
+    assert "20 / 20" in icons.count.text() and window.save_action.isEnabled()
+
+    monkeypatch.setattr(QMessageBox, "exec", lambda *_args: QMessageBox.StandardButton.Cancel)
+    icons.delete_button.click()
+    assert icons.items.count() == 1 and icons.purpose.text() == "🐈" * 10
+    monkeypatch.setattr(QMessageBox, "exec", lambda *_args: QMessageBox.StandardButton.Yes)
+    icons.delete_button.click()
+    assert icons.items.count() == 0 and icons.restore_button.isEnabled()
+    icons.restore_button.click()
+    assert icons.items.count() == 1 and icons.purpose.text() == "🐈" * 10
+    assert not icons.preview.pixmap().isNull()
+
+    voice.clear_voice.click()
+    icons.delete_button.click()
+    target = tmp_path / "removed.html"
+    monkeypatch.setattr(window, "_present_error_dialog", lambda _error: None)
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **kw: (str(source), ""))
+    assert not window.save_as()
+    assert source.read_bytes() == only_one
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **kw: (str(target), ""))
+
+    def fail_write(*_args, **_kwargs):
+        raise SaveError("synthetic write failure")
+
+    with monkeypatch.context() as failure:
+        failure.setattr("saga_seeker_skill_editor.gui.main_window.atomic_save_bytes", fail_write)
+        assert not window.save_as() and not target.exists()
+    assert window.unsaved_changes and voice.clear_voice.isEnabled() and icons.restore_button.isEnabled()
+    assert window.save_as()
+    assert source.read_bytes() == only_one
+    expected = only_one.replace(
+        b' "voiceId" : "unknown-voice", "subIcons" : [ ' + objects[0] + b' ],', b"  ", 1
+    )
+    assert target.read_bytes() == expected
+    assert window.load_path(target)
+    assert "voiceId" not in window.sheet.data["data"] and "subIcons" not in window.sheet.data["data"]
+    assert not window.unsaved_changes and not voice.clear_voice.isEnabled()
+    assert not icons.restore_button.isVisible()
+
+
+def test_saved_duplicate_purposes_still_warn_when_over_utf16_limit(editor, tmp_path):
+    _app, window, _source, raw, _objects, _uri = editor
+    legacy = ("🐈" * 11).encode()
+    duplicate = tmp_path / "duplicate-legacy.html"
+    duplicate.write_bytes(raw.replace(b'"one"', b'"' + legacy + b'"', 1).replace(
+        b'"two"', b'"' + legacy + b'"', 1
+    ))
+    assert window.load_path(duplicate)
+    view = window.additional_icons_editor
+    assert "同じ用途" in view.hint.text() and "20文字分" in view.hint.text()
+    assert window.save_action.isEnabled() and not window.unsaved_changes

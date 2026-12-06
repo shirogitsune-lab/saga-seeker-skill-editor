@@ -307,8 +307,10 @@ def test_reorder_and_delete_additional_icons_preserve_surviving_objects(ordered_
         first + b',\r\n ' + second + b',\t' + third,
         second.replace(b'"second"', b'"edited"'),
     )
-    with pytest.raises(CharacterSheetRenderError):
-        draft.delete_additional_icon(1)
+    draft.delete_additional_icon(1)
+    no_icons = render_character_sheet(sheet, draft)
+    assert "subIcons" not in load_character_sheet(no_icons).data["data"]
+    assert draft.restore_last_additional_icon() == 1
     assert render_character_sheet(sheet, draft) == one
 
 
@@ -320,8 +322,8 @@ def test_new_invalid_icon_purpose_remains_in_draft_and_blocks_rendering(ordered_
     assert draft.additional_icon(1).label == label
     with pytest.raises(CharacterSheetRenderError):
         render_character_sheet(sheet, draft)
-    draft.set_additional_icon_label(1, "🐈" * 20)
-    assert load_character_sheet(render_character_sheet(sheet, draft)).sub_icons[1].label == "🐈" * 20
+    draft.set_additional_icon_label(1, "🐈" * 10)
+    assert load_character_sheet(render_character_sheet(sheet, draft)).sub_icons[1].label == "🐈" * 10
 
 
 def test_replace_additional_icon_changes_only_its_nested_uri(ordered_icons) -> None:
@@ -521,7 +523,7 @@ def test_cancel_only_unsaved_icon_restores_zero_without_discarding_other_edits(l
     assert b'"subIcons"' not in before
 
 
-def test_cannot_save_zero_by_leaving_a_new_icon_as_the_last_one(ordered_icons):
+def test_removing_a_new_last_icon_removes_preexisting_registration(ordered_icons):
     raw, *_objects = ordered_icons
     sheet = load_character_sheet(raw)
     draft = CharacterSheetDraft.from_sheet(sheet)
@@ -529,6 +531,127 @@ def test_cannot_save_zero_by_leaving_a_new_icon_as_the_last_one(ordered_icons):
     token = draft.register_additional_icon(webp, verify=lambda _encoded: (512, 512))
     for original in (0, 1, 2):
         draft.delete_additional_icon(original)
-    with pytest.raises(CharacterSheetRenderError):
-        draft.delete_additional_icon(token)
+    draft.delete_additional_icon(token)
+    assert draft.additional_icon_order == ()
+    assert "subIcons" not in load_character_sheet(render_character_sheet(sheet, draft)).data["data"]
+    assert draft.restore_last_additional_icon() == token
     assert draft.additional_icon_order == (token,)
+
+
+@pytest.mark.parametrize("field", ["voice", "icon"])
+@pytest.mark.parametrize("position", ["first", "middle", "last"])
+def test_remove_json_member_preserves_surrounding_bytes(legacy_sheet, field, position):
+    uri = b"data:image/webp;base64," + base64.b64encode(resource_path("assets/カナリア.webp").read_bytes())
+    member = {
+        "voice": br'"voice\u0049d" : "unknown-voice"',
+        "icon": br'"sub\u0049cons" : [{"label":"last", "icon":{"mime":"image/webp", "dataUri":"' + uri + b'"}}]',
+    }[field]
+    nested = b'"future" : {"voiceId":"keep", "subIcons":["keep"]}'
+    if position == "first":
+        raw = with_members(legacy_sheet, member + b" \t,\r\n " + nested)
+        expected = raw.replace(member + b" \t,", b" \t", 1)
+    elif position == "middle":
+        raw = with_members(legacy_sheet, nested + b",\r\n\t" + member + b"  \t")
+        expected = raw.replace(member + b"  \t,", b"  \t", 1)
+    else:
+        tail = b"\n  }\n}</script>"
+        raw = with_members(legacy_sheet, nested).replace(tail, b", \r\n\t" + member + tail, 1)
+        expected = raw.replace(b", \r\n\t" + member, b" \r\n\t", 1)
+    sheet = load_character_sheet(raw)
+    draft = CharacterSheetDraft.from_sheet(sheet)
+    if field == "voice":
+        draft.clear_voice_id()
+    else:
+        draft.delete_additional_icon(0)
+    assert render_character_sheet(sheet, draft) == expected
+    saved = validate_rendered_character_sheet(sheet, expected, draft=draft)
+    key = "voiceId" if field == "voice" else "subIcons"
+    assert key not in saved.data["data"]
+    assert saved.data["data"]["future"] == {"voiceId": "keep", "subIcons": ["keep"]}
+    assert saved.data["data"]["icon"] == sheet.data["data"]["icon"]
+    with pytest.raises(CharacterSheetRenderError):
+        validate_rendered_character_sheet(sheet, expected.replace(b"<head>", b"<head><!-- modified -->", 1), draft=draft)
+
+    if field == "voice":
+        draft.restore_voice_id()
+    else:
+        assert draft.restore_last_additional_icon() == 0
+    assert not draft.has_changes
+    assert render_character_sheet(sheet, draft) == raw
+
+
+@pytest.mark.parametrize(("label", "valid"), [
+    ("a" * 20, True),
+    ("a" * 21, False),
+    ("猫" * 20, True),
+    ("猫" * 21, False),
+    ("🐈" * 10, True),
+    ("🐈" * 11, False),
+    ("e\u0301" * 10, True),
+    ("e\u0301" * 11, False),
+    ("\ud800", False),
+    ("\udc00", False),
+    ("", False),
+    (" \t　", False),
+])
+def test_edited_icon_purpose_uses_utf16_and_rejects_lone_surrogates(ordered_icons, label, valid):
+    sheet = load_character_sheet(ordered_icons[0])
+    draft = CharacterSheetDraft.from_sheet(sheet)
+    draft.set_additional_icon_label(0, label)
+    if valid:
+        output = render_character_sheet(sheet, draft)
+        assert validate_rendered_character_sheet(sheet, output, draft=draft).sub_icons[0].label == label
+    else:
+        assert draft.additional_icon(0).label == label
+        with pytest.raises(CharacterSheetRenderError):
+            render_character_sheet(sheet, draft)
+
+
+
+def test_untouched_legacy_purpose_over_utf16_limit_remains_exact(ordered_icons):
+    raw, first, _second, _third = ordered_icons
+    old_label = ("🐈" * 11).encode()
+    old_icon_object = first.replace(b'"first"', b'"' + old_label + b'"', 1)
+    raw = raw.replace(first, old_icon_object, 1)
+    sheet = load_character_sheet(raw)
+    draft = CharacterSheetDraft.from_sheet(sheet)
+    assert not draft.invalid_additional_icon_labels
+    draft.set_additional_icon_label(1, "edited")
+    expected = raw.replace(b'"second"', b'"edited"', 1)
+    assert render_character_sheet(sheet, draft) == expected
+    saved = validate_rendered_character_sheet(sheet, expected, draft=draft)
+    assert saved.sub_icons[0].label == "🐈" * 11
+    draft.set_additional_icon_label(0, "🐈" * 12)
+    assert draft.invalid_additional_icon_labels == (0,)
+    draft.set_additional_icon_label(0, "🐈" * 11)
+    assert render_character_sheet(sheet, draft) == expected
+
+
+def test_restore_voice_after_clear_keeps_the_previous_pending_selection(legacy_sheet):
+    sheet = load_character_sheet(with_members(legacy_sheet, b'"voiceId": "saved-unknown"'))
+    draft = CharacterSheetDraft.from_sheet(sheet)
+    preset = VoicePreset("draft", "female", "adult", "calm", "a", "A", "A", "b")
+    draft.set_voice_id(preset.id, (preset,))
+    just_selected = render_character_sheet(sheet, draft)
+    draft.clear_voice_id()
+    assert "voiceId" not in load_character_sheet(render_character_sheet(sheet, draft)).data["data"]
+    draft.restore_voice_id()
+    assert draft.voice_id == preset.id and render_character_sheet(sheet, draft) == just_selected
+
+
+@pytest.mark.parametrize("raw_value", [None, b'null', b'""'])
+def test_clearing_unset_voice_does_not_normalize_existing_representation(legacy_sheet, raw_value):
+    raw = legacy_sheet if raw_value is None else with_members(legacy_sheet, b'"voiceId" : ' + raw_value)
+    sheet = load_character_sheet(raw)
+    draft = CharacterSheetDraft.from_sheet(sheet)
+    draft.clear_voice_id()
+    assert not draft.has_changes and render_character_sheet(sheet, draft) == raw
+
+
+def test_duplicate_voice_key_cannot_be_cleared(legacy_sheet):
+    raw = with_members(legacy_sheet, br'"voiceId":"first","voice\u0049d":"second"')
+    sheet = load_character_sheet(raw)
+    draft = CharacterSheetDraft.from_sheet(sheet)
+    with pytest.raises(CharacterSheetRenderError):
+        draft.clear_voice_id()
+    assert not draft.has_changes and render_character_sheet(sheet, draft) == raw

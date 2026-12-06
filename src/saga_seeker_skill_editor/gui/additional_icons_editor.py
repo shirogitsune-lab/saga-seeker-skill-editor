@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from saga_seeker_skill_editor.core.additional_icons import (
-    MAX_ADDITIONAL_ICONS, MAX_ADDITIONAL_ICON_LABEL_LENGTH,
+    MAX_ADDITIONAL_ICONS, MAX_ADDITIONAL_ICON_LABEL_LENGTH, additional_icon_label_length,
 )
 from saga_seeker_skill_editor.core.character_sheet import (
     CharacterSheet, CharacterSheetDraft, CharacterSheetRenderError, load_character_sheet,
@@ -30,7 +30,16 @@ class AdditionalIconsEditor(QFrame):
         self.setObjectName("editorPanel")
         self._draft: CharacterSheetDraft | None = None
         self._thumbnails: dict[int, QPixmap] = {}
+        self._last_removed_thumbnail: QPixmap | None = None
+        self._editable = False
         self.message = QLabel()
+        self.message.setWordWrap(True)
+        self.restore_button = QPushButton("削除を取り消す")
+        self.restore_button.hide()
+        self.restore_button.clicked.connect(self._restore_last)
+        empty_state = QHBoxLayout()
+        empty_state.addWidget(self.message, 1)
+        empty_state.addWidget(self.restore_button)
         self.capacity = QLabel()
         self.capacity.setWordWrap(True)
         self.register_button = QPushButton("画像を追加")
@@ -55,6 +64,7 @@ class AdditionalIconsEditor(QFrame):
         purpose_label = QLabel("用途")
         purpose_label.setBuddy(self.purpose)
         self.count = QLabel()
+        self.count.setToolTip("絵文字など、一部の文字は2文字分として数えます。")
         self.hint = QLabel()
         self.hint.setWordWrap(True)
         self.move_up = QPushButton("上へ移動")
@@ -83,7 +93,7 @@ class AdditionalIconsEditor(QFrame):
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("追加アイコン"))
         layout.addLayout(registration)
-        layout.addWidget(self.message)
+        layout.addLayout(empty_state)
         layout.addWidget(self.items)
         layout.addWidget(self.details)
         self.register_button.clicked.connect(self._register_image)
@@ -104,12 +114,11 @@ class AdditionalIconsEditor(QFrame):
     ) -> None:
         self._draft = draft
         editable = sheet.diagnostic_baseline.for_section("subIcons").editable
+        self._editable = editable
+        self._last_removed_thumbnail = None
         self.capacity.setVisible(editable)
         self.register_button.setVisible(editable)
         self._thumbnails = dict(zip(draft.additional_icon_order, thumbnails, strict=True)) if editable else {}
-        self.message.setText(
-            "追加アイコンはありません。" if editable else "保存されている追加アイコンを確認できません。"
-        )
         self._refresh_items(0)
 
     def thumbnails(self) -> tuple[QPixmap, ...]:
@@ -125,7 +134,16 @@ class AdditionalIconsEditor(QFrame):
                 item = QListWidgetItem(QIcon(self._thumbnails[token]), self._item_text(index, token))
                 self.items.addItem(item)
             self.items.setCurrentRow(row if order else -1)
+        can_restore = self._draft.can_restore_last_additional_icon
         self.message.setVisible(not order)
+        if can_restore:
+            self.message.setText("最後の追加アイコンの削除はまだ保存されていません。")
+        else:
+            self.message.setText(
+                "追加アイコンはありません。" if self._editable else "保存されている追加アイコンを確認できません。"
+            )
+        self.restore_button.setVisible(can_restore)
+        self.restore_button.setEnabled(can_restore)
         self.items.setVisible(bool(order))
         reached_limit = len(order) == MAX_ADDITIONAL_ICONS
         note = "（上限に達しました）" if reached_limit else ""
@@ -153,9 +171,10 @@ class AdditionalIconsEditor(QFrame):
         self.move_up.setEnabled(row > 0)
         self.move_down.setEnabled(row + 1 < len(order))
         self.delete_button.setEnabled(self._draft.can_delete_additional_icon)
-        self.delete_button.setText("追加を取り消す" if token < 0 else "削除")
+        unsaved_only = token < 0 and not self._draft.deleting_last_saved_additional_icon
+        self.delete_button.setText("追加を取り消す" if unsaved_only else "削除")
         self.delete_button.setAccessibleName(
-            f"追加アイコン{row + 1}の追加を取り消す" if token < 0 else f"追加アイコン{row + 1}を削除"
+            f"追加アイコン{row + 1}の追加を取り消す" if unsaved_only else f"追加アイコン{row + 1}を削除"
         )
         self.replace_button.setAccessibleName(f"追加アイコン{row + 1}の画像を差し替える")
         self._show_label_hint(label, token)
@@ -173,18 +192,23 @@ class AdditionalIconsEditor(QFrame):
 
     def _show_label_hint(self, label: str, token: int) -> None:
         maximum = MAX_ADDITIONAL_ICON_LABEL_LENGTH
-        self.count.setText(f"用途　{len(label)} / {maximum}文字")
+        length = additional_icon_label_length(label)
+        self.count.setText(f"用途　{length} / {maximum}文字分")
         message = ""
         if token in self._draft.invalid_additional_icon_labels:
-            message = (
-                f"用途を{maximum}文字以内にしてください。"
-                if len(label) > maximum else "用途を入力してください。空白だけでは保存できません。"
-            )
-        elif label.strip() and any(
+            if length > maximum:
+                message = f"用途を{maximum}文字分以内にしてください。絵文字などは2文字分として数えます。"
+            elif not label.strip():
+                message = "用途を入力してください。空白だけでは保存できません。"
+            else:
+                message = "用途に使用できない文字が含まれています。"
+        elif length > maximum:
+            message = f"保存済みの用途です。変更するときは{maximum}文字分以内にしてください。"
+        if label.strip() and any(
             other != token and self._draft.additional_icon(other).label == label
             for other in self._draft.additional_icon_order
         ):
-            message = "同じ用途の追加アイコンがあります。"
+            message = "\n".join(filter(None, (message, "同じ用途の追加アイコンがあります。")))
         self.hint.setText(message)
         self.hint.setVisible(bool(message))
         self.purpose.setAccessibleDescription(" ".join(filter(None, (self.count.text(), message))))
@@ -201,7 +225,8 @@ class AdditionalIconsEditor(QFrame):
         row = self.items.currentRow()
         order = self._draft.additional_icon_order
         token = order[row]
-        if token >= 0:
+        last_saved = self._draft.deleting_last_saved_additional_icon
+        if token >= 0 or last_saved:
             label = self._draft.additional_icon(token).label
             purpose = label if label.strip() else "記入なし"
             confirmation = QMessageBox(self)
@@ -209,7 +234,10 @@ class AdditionalIconsEditor(QFrame):
             confirmation.setIcon(QMessageBox.Icon.Question)
             confirmation.setTextFormat(Qt.TextFormat.PlainText)
             confirmation.setText(f"追加アイコン{row + 1}（用途　{purpose}）を削除しますか？")
-            confirmation.setInformativeText("保存すると、編集済みシートからこの画像と用途が削除されます。")
+            confirmation.setInformativeText(
+                "保存すると、編集済みシートの追加アイコンは0件になります。"
+                if last_saved else "保存すると、編集済みシートからこの画像と用途が削除されます。"
+            )
             confirmation.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
             confirmation.button(QMessageBox.StandardButton.Yes).setText("削除")
             confirmation.button(QMessageBox.StandardButton.Cancel).setText("キャンセル")
@@ -220,9 +248,24 @@ class AdditionalIconsEditor(QFrame):
             finally:
                 confirmation.deleteLater()
         self._draft.delete_additional_icon(token)
-        del self._thumbnails[token]
+        thumbnail = self._thumbnails.pop(token)
+        if last_saved:
+            self._last_removed_thumbnail = thumbnail
         self._refresh_items(min(row, len(order) - 2))
-        (self.items if self.items.count() else self.register_button).setFocus()
+        if last_saved:
+            self.restore_button.setFocus()
+        else:
+            (self.items if self.items.count() else self.register_button).setFocus()
+        self.changed.emit()
+
+    def _restore_last(self) -> None:
+        if self._last_removed_thumbnail is None:
+            return
+        token = self._draft.restore_last_additional_icon()
+        self._thumbnails[token] = self._last_removed_thumbnail
+        self._last_removed_thumbnail = None
+        self._refresh_items(0)
+        self.items.setFocus()
         self.changed.emit()
 
     def _register_image(self) -> None:
@@ -268,6 +311,7 @@ class AdditionalIconsEditor(QFrame):
             return
         self._thumbnails[token] = preview
         if registering:
+            self._last_removed_thumbnail = None
             self._refresh_items(row)
             self.purpose.setFocus()
         else:

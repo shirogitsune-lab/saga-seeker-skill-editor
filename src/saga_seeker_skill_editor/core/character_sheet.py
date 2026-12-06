@@ -14,6 +14,7 @@ from saga_seeker_skill_editor.core.additional_icons import (
     AdditionalIcon,
     MAX_ADDITIONAL_ICONS,
     MAX_ADDITIONAL_ICON_LABEL_LENGTH,
+    additional_icon_label_length,
     decode_additional_icon,
     ICON_DATA_URI_PREFIX,
     validate_webp_container,
@@ -60,6 +61,7 @@ from saga_seeker_skill_editor.core.json_span import (
     direct_member_spans,
     find_object_key_value,
     locate_data_object_array,
+    skip_ws,
 )
 from saga_seeker_skill_editor.core.json_token_patcher import (
     JsonPatchError,
@@ -230,6 +232,8 @@ class CharacterSheetDraft:
     _next_additional_icon_token: int = -1
     _additional_icon_order: tuple[int, ...] = ()
     _additional_icon_edits: dict[int, AdditionalIcon] = field(default_factory=dict)
+    _last_removed_additional_icon: tuple[int, AdditionalIcon] | None = None
+    _voice_before_clear: str | None = None
 
     @classmethod
     def from_sheet(cls, sheet: CharacterSheet) -> CharacterSheetDraft:
@@ -326,6 +330,7 @@ class CharacterSheetDraft:
         if not self.can_register_additional_icon:
             raise CharacterSheetRenderError("additional icons are read-only or at capacity")
         uri = _verified_additional_icon_uri(encoded, verify)
+        self._last_removed_additional_icon = None
         token = self._next_additional_icon_token
         self._next_additional_icon_token -= 1
         self._additional_icon_edits[token] = AdditionalIcon("", uri)
@@ -357,18 +362,33 @@ class CharacterSheetDraft:
 
     @property
     def can_delete_additional_icon(self) -> bool:
-        return bool(self._additional_icon_order) and (
-            len(self._additional_icon_order) > 1 or not self._baseline_additional_icons
-        )
+        return bool(self._additional_icon_order)
+
+    @property
+    def deleting_last_saved_additional_icon(self) -> bool:
+        return len(self._additional_icon_order) == 1 and bool(self._baseline_additional_icons)
 
     def delete_additional_icon(self, token: int) -> None:
-        self.additional_icon(token)
-        if not self.can_delete_additional_icon:
-            raise CharacterSheetRenderError("the last saved additional icon cannot be deleted")
+        icon = self.additional_icon(token)
+        if self.deleting_last_saved_additional_icon:
+            self._last_removed_additional_icon = token, icon
         self._additional_icon_order = tuple(
             item for item in self._additional_icon_order if item != token
         )
         self._additional_icon_edits.pop(token, None)
+
+    @property
+    def can_restore_last_additional_icon(self) -> bool:
+        return self._last_removed_additional_icon is not None
+
+    def restore_last_additional_icon(self) -> int:
+        if self._last_removed_additional_icon is None:
+            raise CharacterSheetRenderError("no last additional icon to restore")
+        token, icon = self._last_removed_additional_icon
+        self._last_removed_additional_icon = None
+        self._additional_icon_order = (token,)
+        self._set_additional_icon(token, icon)
+        return token
 
     def _set_additional_icon(self, token: int, icon: AdditionalIcon) -> None:
         if token >= 0 and icon == self._baseline_additional_icons[token]:
@@ -383,7 +403,11 @@ class CharacterSheetDraft:
             label = self.additional_icon(token).label
             if token >= 0 and label == self._baseline_additional_icons[token].label:
                 continue
-            if not label.strip() or len(label) > MAX_ADDITIONAL_ICON_LABEL_LENGTH or _has_surrogate(label):
+            if (
+                not label.strip()
+                or additional_icon_label_length(label) > MAX_ADDITIONAL_ICON_LABEL_LENGTH
+                or _has_surrogate(label)
+            ):
                 invalid.append(token)
         return tuple(invalid)
 
@@ -436,6 +460,25 @@ class CharacterSheetDraft:
     def voice_changed(self) -> bool:
         return _VOICE_PATH in self._edits
 
+    @property
+    def voice_cleared(self) -> bool:
+        return self.voice_changed and self.voice_id is None
+
+    def clear_voice_id(self) -> None:
+        if _VOICE_PATH not in self._baseline_values:
+            raise CharacterSheetRenderError("voice section is read-only")
+        if self.voice_id is None:
+            return
+        if self._baseline_values[_VOICE_PATH] is None:
+            self._edits.pop(_VOICE_PATH, None)
+        else:
+            self._voice_before_clear = self.voice_id
+            self._edits[_VOICE_PATH] = None
+
+    def restore_voice_id(self) -> None:
+        if self._voice_before_clear is not None:
+            self._store_voice_id(self._voice_before_clear)
+
     def set_voice_id(self, value: str, catalog: tuple[VoicePreset, ...]) -> None:
         """Record a choice from the available catalog. The saved value is the baseline."""
         if _VOICE_PATH not in self._baseline_values:
@@ -445,6 +488,10 @@ class CharacterSheetDraft:
             or not any(preset.id == value for preset in catalog)
         ):
             raise ValueError("voice must be selected from the available catalog")
+        self._store_voice_id(value)
+
+    def _store_voice_id(self, value: str) -> None:
+        self._voice_before_clear = None
         if value == self._baseline_values[_VOICE_PATH]:
             self._edits.pop(_VOICE_PATH, None)
         else:
@@ -759,12 +806,12 @@ def render_character_sheet(
     for path, value in draft._edits.items():
         if len(path) == 4 and path[1] == "memories":
             continue
-        if not isinstance(value, str):
-            raise CharacterSheetRenderError("text draft values must be strings")
         if path == _VOICE_PATH:
-            patch, _member = _voice_id_edit(sheet, value)
+            patch, _member = _voice_id_edit(sheet, draft.voice_id)
             replacements.append(patch)
             continue
+        if not isinstance(value, str):
+            raise CharacterSheetRenderError("text draft values must be strings")
         if path == ("data", "name"):
             section = sheet.diagnostic_baseline.for_section("name")
             if not section.editable or sheet.name_span is None:
@@ -1049,9 +1096,9 @@ def validate_rendered_character_sheet(
     expected_voice_member: bytes | None = None
     if draft is not None and draft.voice_changed:
         voice_id = draft.voice_id
-        if draft._baseline_raw != baseline.raw_html or voice_id is None:
+        if draft._baseline_raw != baseline.raw_html:
             raise CharacterSheetRenderError("voice edit does not belong to this sheet baseline")
-        if not any(preset.id == voice_id for preset in voice_catalog):
+        if voice_id is not None and not any(preset.id == voice_id for preset in voice_catalog):
             raise CharacterSheetRenderError("selected voice is not in the available catalog")
         _patch, expected_voice_member = _voice_id_edit(baseline, voice_id)
 
@@ -1059,16 +1106,21 @@ def validate_rendered_character_sheet(
     if icons_changed:
         if other_edits is None:
             other_edits = render_character_sheet(baseline, draft, include_additional_icons=False)
-        span, planned_array = _planned_additional_icon_edit(baseline, draft, other_edits)
+        span, planned_replacement = _planned_additional_icon_edit(baseline, draft, other_edits)
         actual = memoryview(rendered)
         expected = memoryview(other_edits)
-        end = span.start + len(planned_array)
+        end = span.start + len(planned_replacement)
         if (
             actual[:span.start] != expected[:span.start]
-            or actual[span.start:end] != planned_array
+            or actual[span.start:end] != planned_replacement
             or actual[end:] != expected[span.end:]
         ):
             raise CharacterSheetRenderError("rendered bytes differ from the planned additional icon edit")
+    elif draft is not None and draft.voice_cleared:
+        if other_edits is None:
+            other_edits = render_character_sheet(baseline, draft, include_additional_icons=False)
+        if rendered != other_edits:
+            raise CharacterSheetRenderError("rendered bytes differ from the planned voice removal")
 
     for baseline_section in baseline.diagnostic_baseline.sections:
         try:
@@ -1081,7 +1133,7 @@ def validate_rendered_character_sheet(
             ) from exc
         if baseline_section.name == "voiceId" and expected_voice_member is not None:
             if not candidate_section.editable or candidate_section.json_bytes != expected_voice_member:
-                raise CharacterSheetRenderError("rendered voice differs from the selected value")
+                raise CharacterSheetRenderError("rendered voice differs from the planned edit")
             continue
         if baseline_section.name == "subIcons" and icons_changed:
             if not candidate_section.editable:
@@ -1153,8 +1205,12 @@ def render_additional_icon_edits(
 def _planned_additional_icon_edit(
     baseline: CharacterSheet, draft: CharacterSheetDraft, other_edits: bytes
 ) -> tuple[JsonValueSpan, bytes]:
-    array = _render_additional_icon_array(baseline, draft)
-    previous = baseline.diagnostic_baseline.for_section("subIcons").json_bytes
+    section = baseline.diagnostic_baseline.for_section("subIcons")
+    if not section.editable or draft._baseline_raw != baseline.raw_html:
+        raise CharacterSheetRenderError("additional icon edit has no editable baseline")
+    if draft.invalid_additional_icon_labels:
+        raise CharacterSheetRenderError("invalid additional icon purpose")
+    previous = section.json_bytes
     try:
         script = find_unique_script_json(other_edits)
         embedded = other_edits[script.content_start : script.content_end]
@@ -1163,30 +1219,29 @@ def _planned_additional_icon_edit(
         members = direct_member_spans(data, {"subIcons"})["subIcons"]
         base = script.content_start + data_span.start
         if not previous and not members:
+            array = _render_additional_icon_array(baseline, draft)
             span, replacement = _append_data_member(data, b'"subIcons":' + array)
             return JsonValueSpan(base + span.start, base + span.end), replacement
         if len(members) != 1 or memoryview(data)[members[0].start : members[0].end] != previous:
             raise JsonSpanError("other edits changed the additional icon member")
-        span = find_object_key_value(data, "subIcons", expected_start=b"[")
+        if not draft.additional_icon_order:
+            span, replacement = _remove_data_member(data, members[0])
+        else:
+            span = find_object_key_value(data, "subIcons", expected_start=b"[")
+            replacement = _render_additional_icon_array(baseline, draft)
     except (HtmlStructureError, JsonSpanError) as exc:
         raise CharacterSheetRenderError("could not safely locate the additional icons after other edits") from exc
-    return JsonValueSpan(base + span.start, base + span.end), array
+    return JsonValueSpan(base + span.start, base + span.end), replacement
 
 
 def _render_additional_icon_array(sheet: CharacterSheet, draft: CharacterSheetDraft) -> bytes:
-    section = sheet.diagnostic_baseline.for_section("subIcons")
-    if not section.editable or draft._baseline_raw != sheet.raw_html:
-        raise CharacterSheetRenderError("additional icon edit has no editable baseline")
-    if draft.invalid_additional_icon_labels:
-        raise CharacterSheetRenderError("additional icon label must contain 1 to 20 characters")
-
     new_objects = {
         token: dumps_script_safe({
             "label": icon.label, "icon": {"mime": "image/webp", "dataUri": icon.data_uri}
         })
         for token, icon in draft._additional_icon_edits.items() if token < 0
     }
-    if not section.json_bytes:
+    if not sheet.diagnostic_baseline.for_section("subIcons").json_bytes:
         return b"[" + b", ".join(new_objects[token] for token in draft.additional_icon_order) + b"]"
 
     script = sheet.raw_html[sheet.script_span.content_start : sheet.script_span.content_end]
@@ -1245,8 +1300,21 @@ def _append_data_member(data: bytes, member: bytes) -> tuple[JsonValueSpan, byte
     return JsonValueSpan(position, position), delimiter + member
 
 
+def _remove_data_member(data: bytes, member: JsonValueSpan) -> tuple[JsonValueSpan, bytes]:
+    """Remove one direct member and its comma, retaining adjacent whitespace."""
+    after = skip_ws(data, member.end)
+    if data[after : after + 1] == b",":
+        return JsonValueSpan(member.start, after + 1), data[member.end : after]
+    before = member.start - 1
+    while before > 0 and data[before] in b" \r\n\t":
+        before -= 1
+    if data[before : before + 1] == b",":
+        return JsonValueSpan(before, member.end), data[before + 1 : member.start]
+    return member, b""
+
+
 def _voice_id_edit(
-    sheet: CharacterSheet, value: str
+    sheet: CharacterSheet, value: str | None
 ) -> tuple[tuple[int, int, bytes], bytes]:
     diagnostic = sheet.diagnostic_baseline.for_section("voiceId")
     if not diagnostic.editable:
@@ -1257,20 +1325,23 @@ def _voice_id_edit(
         data_span = find_object_key_value(script, "data", expected_start=b"{")
         data = script[data_span.start : data_span.end]
         members = direct_member_spans(data, {"voiceId"})["voiceId"]
-        token = dumps_script_safe_string(value)
         if diagnostic.json_bytes:
             if len(members) != 1:
                 raise JsonSpanError("voice member has no unique byte range")
             member = members[0]
-            span = find_object_key_value(data, "voiceId")
             if data[member.start : member.end] != diagnostic.json_bytes:
                 raise JsonSpanError("voice member differs from the baseline")
-            replacement = token
-            expected_member = data[member.start : span.start] + token
+            if value is None:
+                span, replacement = _remove_data_member(data, member)
+                expected_member = b""
+            else:
+                span = find_object_key_value(data, "voiceId")
+                replacement = dumps_script_safe_string(value)
+                expected_member = data[member.start : span.start] + replacement
         else:
-            if members:
-                raise JsonSpanError("unexpected existing voice member")
-            expected_member = b'"voiceId":' + token
+            if members or value is None:
+                raise JsonSpanError("voice edit does not match the baseline")
+            expected_member = b'"voiceId":' + dumps_script_safe_string(value)
             span, replacement = _append_data_member(data, expected_member)
     except JsonSpanError as exc:
         raise CharacterSheetRenderError("could not safely locate the voice setting") from exc
@@ -1810,6 +1881,8 @@ def _load_additional_icon(
     if not isinstance(item, dict):
         raise ValueError("additional icon is not an object")
     label, icon = item.get("label"), item.get("icon")
+    # Earlier editor versions allowed up to 20 code points. Keep those
+    # existing values available for preservation or correction.
     if not isinstance(label, str) or len(label) > MAX_ADDITIONAL_ICON_LABEL_LENGTH or _has_surrogate(label):
         raise ValueError("invalid additional icon label")
     if not isinstance(icon, dict) or icon.get("mime") != "image/webp":

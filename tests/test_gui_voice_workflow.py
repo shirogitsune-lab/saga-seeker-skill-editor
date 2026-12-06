@@ -122,6 +122,19 @@ def test_voice_choice_cancel_commit_save_and_reload(
     assert view.voice.text() == "合成声B"
     assert "まだ保存されていません" in view.voice_hint.text()
     assert window.unsaved_changes
+    if b"unknown-id" not in members:
+        assert view.clear_voice.text() == "選択を取り消す"
+        window.edit_tabs.setCurrentWidget(view)
+        window.show()
+        window.activateWindow()
+        app.processEvents()
+        view.clear_voice.setFocus()
+        assert view.clear_voice.hasFocus()
+        QTest.keyClick(view.clear_voice, Qt.Key.Key_Space)
+        assert view.choose_voice.hasFocus()
+        assert not window.unsaved_changes and not view.clear_voice.isEnabled()
+        window.hide()
+        view.choose_voice.click()
     monkeypatch.setattr(window, "_present_error_dialog", lambda _error: None)
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **kw: (str(source), ""))
     assert not window.save_as()

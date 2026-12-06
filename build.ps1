@@ -58,9 +58,11 @@ if ($Mode -eq "onedir") {
     $DataPath = Join-Path $Root "src\saga_seeker_skill_editor\data"
     $BuildArgs = @("-m", "PyInstaller", "--clean", "--noconfirm", "--onedir", "--windowed",
         "--icon", $IconPath, "--version-file", $VersionFile,
+        "--additional-hooks-dir", (Join-Path $Root "scripts\pyinstaller-hooks"),
         "--add-data", "$AssetsPath;assets", "--add-data", "$StylesPath;saga_seeker_skill_editor/gui/styles",
         "--add-data", "$(Join-Path $Root 'LICENSE');licenses/application",
         "--add-data", "$(Join-Path $Root 'docs/THIRD_PARTY_NOTICES.md');licenses",
+        "--add-data", "$(Join-Path $Root 'docs/licenses');licenses",
         "--add-data", "$PythonLicense;licenses/python",
         "--specpath", $SpecPath, "--name", "SagaSeekerSkillEditor")
     foreach ($Name in @("personality_keywords.csv", "default_skills.csv", "voice_presets.csv")) {

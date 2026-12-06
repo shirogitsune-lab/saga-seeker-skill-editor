@@ -39,14 +39,37 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
+$SpecPath = Join-Path $Root "work\pyinstaller-spec"
+New-Item -ItemType Directory -Force -Path $SpecPath | Out-Null
+$VersionFile = Join-Path $SpecPath "windows-version.txt"
+Invoke-BuildPython -Arguments @("scripts\windows_version_info.py", $VersionFile)
+if ($LASTEXITCODE -ne 0) {
+    exit $LASTEXITCODE
+}
+$PythonLicense = Invoke-BuildPython -Arguments @("-c", "from pathlib import Path; import sys; print(Path(sys.base_prefix) / 'LICENSE.txt')")
+if (-not (Test-Path -LiteralPath $PythonLicense -PathType Leaf)) {
+    throw "The Python license file is required to build a distribution."
+}
+
 if ($Mode -eq "onedir") {
-    $SpecPath = Join-Path $Root "work\pyinstaller-spec"
     $IconPath = Join-Path $Root "assets\kanaria.ico"
     $AssetsPath = Join-Path $Root "assets"
     $StylesPath = Join-Path $Root "src\saga_seeker_skill_editor\gui\styles"
     $DataPath = Join-Path $Root "src\saga_seeker_skill_editor\data"
-    New-Item -ItemType Directory -Force -Path $SpecPath | Out-Null
-    Invoke-BuildPython -Arguments @("-m", "PyInstaller", "--clean", "--noconfirm", "--onedir", "--windowed", "--icon", $IconPath, "--add-data", "$AssetsPath;assets", "--add-data", "$StylesPath;saga_seeker_skill_editor/gui/styles", "--add-data", "$DataPath;saga_seeker_skill_editor/data", "--specpath", $SpecPath, "--name", "SagaSeekerSkillEditor", "src\saga_seeker_skill_editor\main.py")
+    $BuildArgs = @("-m", "PyInstaller", "--clean", "--noconfirm", "--onedir", "--windowed",
+        "--icon", $IconPath, "--version-file", $VersionFile,
+        "--add-data", "$AssetsPath;assets", "--add-data", "$StylesPath;saga_seeker_skill_editor/gui/styles",
+        "--add-data", "$(Join-Path $Root 'LICENSE');licenses/application",
+        "--add-data", "$(Join-Path $Root 'docs/THIRD_PARTY_NOTICES.md');licenses",
+        "--add-data", "$PythonLicense;licenses/python",
+        "--specpath", $SpecPath, "--name", "SagaSeekerSkillEditor")
+    foreach ($Name in @("personality_keywords.csv", "default_skills.csv", "voice_presets.csv")) {
+        $Catalog = Join-Path $DataPath $Name
+        if ($Name -ne "voice_presets.csv" -or (Test-Path -LiteralPath $Catalog -PathType Leaf)) {
+            $BuildArgs += @("--add-data", "$Catalog;saga_seeker_skill_editor/data")
+        }
+    }
+    Invoke-BuildPython -Arguments ($BuildArgs + @("src\saga_seeker_skill_editor\main.py"))
 } else {
     Invoke-BuildPython -Arguments @("-m", "PyInstaller", "--clean", "--noconfirm", "SagaSeekerSkillEditor.spec")
 }

@@ -1,6 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 from pathlib import Path
+import sys
 
 
 root = Path.cwd()
@@ -8,6 +9,11 @@ icon = root / "assets" / "kanaria.ico"
 assets = root / "assets"
 styles = root / "src" / "saga_seeker_skill_editor" / "gui" / "styles"
 data = root / "src" / "saga_seeker_skill_editor" / "data"
+catalogs = [
+    (str(data / name), "saga_seeker_skill_editor/data")
+    for name in ("personality_keywords.csv", "default_skills.csv", "voice_presets.csv")
+    if name != "voice_presets.csv" or (data / name).is_file()
+]
 
 a = Analysis(
     ["src/saga_seeker_skill_editor/main.py"],
@@ -16,8 +22,10 @@ a = Analysis(
     datas=[
         (str(assets), "assets"),
         (str(styles), "saga_seeker_skill_editor/gui/styles"),
-        (str(data), "saga_seeker_skill_editor/data"),
-    ],
+        (str(root / "LICENSE"), "licenses/application"),
+        (str(root / "docs" / "THIRD_PARTY_NOTICES.md"), "licenses"),
+        (str(Path(sys.base_prefix) / "LICENSE.txt"), "licenses/python"),
+    ] + catalogs,
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
@@ -48,4 +56,5 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=str(icon),
+    version=str(root / "work" / "pyinstaller-spec" / "windows-version.txt"),
 )

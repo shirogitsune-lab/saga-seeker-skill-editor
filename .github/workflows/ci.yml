@@ -110,6 +110,9 @@ jobs:
       - name: Build and verify onedir
         shell: pwsh
         run: |
+          if (Test-Path -LiteralPath "src/saga_seeker_skill_editor/data/voice_presets.csv") {
+            throw "The untracked voice catalog must not be included in CI artifacts."
+          }
           ./build.ps1 -Mode onedir -PythonPath (Get-Command python).Source
           if (-not (Test-Path "dist/SagaSeekerSkillEditor/SagaSeekerSkillEditor.exe")) {
             throw "onedir executable is missing"
@@ -132,6 +135,9 @@ jobs:
       - name: Build and verify onefile
         shell: pwsh
         run: |
+          if (Test-Path -LiteralPath "src/saga_seeker_skill_editor/data/voice_presets.csv") {
+            throw "The untracked voice catalog must not be included in CI artifacts."
+          }
           ./build.ps1 -Mode onefile -PythonPath (Get-Command python).Source
           if (-not (Test-Path "dist/SagaSeekerSkillEditor.exe")) {
             throw "onefile executable is missing"
@@ -157,8 +163,8 @@ jobs:
             "work/ci-onedir" `
             "dist/使い方.html" `
             "work/release-candidate" `
-            "2.2.0"
-          $archive = "work/release-candidate/SagaSeekerSkillEditor-v2.2.0-windows-x64-onedir.zip"
+            "2.3.0"
+          $archive = "work/release-candidate/SagaSeekerSkillEditor-v2.3.0-windows-x64-onedir.zip"
           Expand-Archive -LiteralPath $archive -DestinationPath "work/release-extracted"
           foreach ($theme in @("light", "dark", "high_contrast")) {
             ./scripts/exe_smoke.ps1 `
@@ -169,11 +175,21 @@ jobs:
             -ExePath "work/release-extracted/SagaSeekerSkillEditor/SagaSeekerSkillEditor.exe"
           foreach ($theme in @("light", "dark", "high_contrast")) {
             ./scripts/exe_smoke.ps1 `
-              -ExePath "work/release-candidate/SagaSeekerSkillEditor-v2.2.0-windows-x64-onefile.exe" `
+              -ExePath "work/release-candidate/SagaSeekerSkillEditor-v2.3.0-windows-x64-onefile.exe" `
               -Theme $theme -StartupSeconds 2
           }
           ./scripts/exe_image_smoke.ps1 `
-            -ExePath "work/release-candidate/SagaSeekerSkillEditor-v2.2.0-windows-x64-onefile.exe"
+            -ExePath "work/release-candidate/SagaSeekerSkillEditor-v2.3.0-windows-x64-onefile.exe"
+          $exes = @(
+            "work/release-candidate/SagaSeekerSkillEditor-v2.3.0-windows-x64-onefile.exe",
+            "work/release-extracted/SagaSeekerSkillEditor/SagaSeekerSkillEditor.exe"
+          )
+          foreach ($exe in $exes) {
+            $version = (Get-Item -LiteralPath $exe).VersionInfo
+            if ($version.FileVersion -ne "2.3.0" -or $version.ProductVersion -ne "2.3.0") {
+              throw "Unexpected Windows version metadata: $exe"
+            }
+          }
 
       - name: Publish release-candidate evidence
         uses: actions/upload-artifact@v7
@@ -191,5 +207,5 @@ jobs:
           "- Public tests passed on Python 3.11 and 3.13." >> $env:GITHUB_STEP_SUMMARY
           "- Windows onedir and onefile builds completed." >> $env:GITHUB_STEP_SUMMARY
           "- Packaged executables passed startup and image-codec smoke checks." >> $env:GITHUB_STEP_SUMMARY
-          "- The exact four-file v2.2.0 release candidate passed ZIP, guide, and SHA-256 verification." >> $env:GITHUB_STEP_SUMMARY
+          "- The exact four-file v2.3.0 CI candidate passed ZIP, guide, and SHA-256 verification. It does not include the untracked voice catalog." >> $env:GITHUB_STEP_SUMMARY
           "- Artifact: release-candidate-${{ github.sha }}" >> $env:GITHUB_STEP_SUMMARY

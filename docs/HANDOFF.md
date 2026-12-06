@@ -6,11 +6,11 @@ Read `AGENTS.md` and `CONTEXT.md` first, then inspect the ADRs linked below.
 ## Baseline
 
 - Product: Saga & Seeker Skill Editor
-- Application version: `2.2.0`
-- Release series represented by this source tree: `v2.2.0`
+- Application version: `2.3.0`
+- Release candidate series represented by this source tree: `v2.3.0`
 - Repository: `https://github.com/shirogitsune-lab/saga-seeker-skill-editor`
 - Default branch: `main`
-- License: MIT for the source code, bundled canary artwork, and distributions
+- License: MIT for the application source code and bundled canary artwork. See [third-party notices and game data rights](THIRD_PARTY_NOTICES.md) for other bundled material.
 - Platform: Windows 10/11 desktop
 - Runtime: Python 3.11+ and PySide6; packaged users do not need Python
 
@@ -92,7 +92,7 @@ The original input file is not an in-place editing target. Safety and preservati
 ### Markdown Interchange
 
 - Writes canonical AI-oriented Markdown format v2. Application version
-  `2.2.0` and format version `2` are separate identifiers.
+  `2.3.0` and format version `2` are separate identifiers.
 - Exports the current rendered draft in-process; it does not launch or depend
   on the standalone Rust converter executable.
 - Preserves the standalone converter's important semantic output, including
@@ -279,7 +279,7 @@ The byte-preserving model, GUI, and save workflow are implemented:
 - Save validation compares every load-time read-only section's JSON bytes,
   HTML bytes, diagnostic codes, severity, counts, correspondence, and reason.
   Editable sections must remain valid after rendering.
-- The package metadata is `2.2.0`; the GUI title is
+- The package metadata is `2.3.0`; the GUI title is
   `Saga & Seeker キャラクターシートエディター`. Executable, repository, and
   Python-package names remain unchanged.
 - PyInstaller onedir and onefile definitions include the default WebP. The
@@ -390,7 +390,7 @@ and there is no machine-specific installation path fallback.
   same guide beside the EXE for separate Release attachment. Neither depends
   on a distributed `user-guide-assets/` directory.
 - `Pillow` is used only to convert the icon before packaging and is excluded from the onefile bundle.
-- QSS, the icon, and the personality catalog must work in source, onedir, and onefile execution.
+- Themes, icons, and the personality and default skill catalogs resolve in all three modes. Approved local bundles also include the voice catalog when present; CI checks that it is absent.
 - Release assets include a versioned onefile EXE, a versioned onedir ZIP, the
   standalone guide, and `SHA256SUMS.txt`; CI verifies this exact set.
 - The binaries are unsigned, so Windows SmartScreen may warn.
@@ -469,6 +469,13 @@ The game-derived names and definition data in `data/personality_keywords.csv` an
   screen query passed that prefix with both Qt plugins and the full
   partitioned regression. The historic Qt issue and one-process run
   remain open for release assessment.
+- [S6-A results](audits/v2.3.0-s6-a.md) cover the v2.3.0 PE metadata,
+  both local packages, the whole-suite heap failure and the split results,
+  repeated use and C14 timing. The [developer manual plan](MANUAL_TEST_PLAN.md)
+  remains NOT RUN. CI rejects the untracked voice catalog before packaging;
+  approved local builds include it via the existing resource path.
+  U05, third-party licensing (including Qt Virtual Keyboard), and the
+  developer's Windows/game results are gates for S6-B.
 - [Q3 audit and measurements](audits/v2.3.0-q3.md) record the native byte
   search and main-image dialog lifetime changes. Median C14 save time
   went from 7.32 s to 0.273 s with identical saved bytes across measured

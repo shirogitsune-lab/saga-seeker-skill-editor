@@ -2,22 +2,26 @@
 
 Saga & Seeker キャラクターシートエディターは非公式ツールです。アプリケーション本体はMITライセンスです。本文は `licenses/application/LICENSE` にあります。Saga & Seekerに由来するスキル、性格キーワード、ボイス一覧の権利は各権利者に帰属します。これらのデータにはアプリ本体のMITライセンスを適用しません。
 
-## 同梱するライブラリ
+## 同梱ライブラリとライセンス
 
-次の表はWindows用ビルドの主なライブラリと通知の所在です。S6-A.1の候補に実際に入ったバージョンと第三者コードの確認結果は、候補の同梱物一覧と監査記録に記載します。別の環境でビルドする場合は、その出力に合わせて版と通知を照合してください。onedirの通知は `_internal/licenses/`、onefileの通知は実行時に内部で展開される `licenses/` にあります。
+このアプリケーションはGNU LGPL v3の条件で利用できるQt、PySide6、Shiboken6を使用しています。onedirでは `_internal/licenses/`、onefileでは起動時に内部で展開する `licenses/` に通知とライセンス本文があります。ローカル候補では、この通知をEXEを起動せずに読めるよう別添します。
 
-| 同梱するもの | 通知と参照先 |
+| 同梱するもの | ライセンスと著作権表示 |
 | --- | --- |
-| Qt、PySide6、Shiboken6 | The Qt Company Ltd.とコントリビューターの著作物を含みます。LGPL v3と参照先のGPL v3の本文を `licenses/qt/` に同梱します。Qtのモジュールとプラグインには、各モジュールの第三者コードの条件も適用されます。[Qt for Python 6.11 の通知](https://doc.qt.io/qtforpython-6.11/licenses.html)。個別の版と著作権表示は、該当ソースに含まれる `qt_attribution.json` とライセンス本文を参照してください。 |
-| CPython | Python Software Foundationと各権利者の著作権表示およびライセンス本文は `licenses/python/LICENSE.txt` にあります。[CPythonのソース](https://github.com/python/cpython) |
-| OpenSSL | OpenSSL 3系の `libcrypto-3-x64.dll`。Apache License 2.0の本文は `licenses/openssl/LICENSE.txt` にあります。[OpenSSLの版別ソース](https://github.com/openssl/openssl/tags) |
-| PyInstallerの起動部分 | 起動部分にはPyInstallerの配布用実行ファイルに関する例外が適用されます。[PyInstallerのライセンス](https://pyinstaller.org/en/stable/license.html) |
-| Microsoft Visual C++ランタイムとUCRT | Microsoft Corporationの著作物です。対象DLLの配布元と再配布条件は、Microsoftの適用条項と再配布可能ファイル一覧に照らして確認します。[Microsoftの再配布ガイド](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files) |
+| Qt、PySide6、Shiboken6 | The Qt Company Ltd.とコントリビューターの著作物を含みます。`licenses/qt/` にGNU LGPL v3と同ライセンスが参照するGNU GPL v3の本文があります。Qtモジュールとプラグインの第三者コードには、それぞれのライセンスと著作権表示が適用されます。 [Qt for Python 6.11のライセンス](https://doc.qt.io/qtforpython-6.11/licenses.html) |
+| CPythonと標準ライブラリ | Python Software Foundationと各権利者の著作物です。`licenses/python/LICENSE.txt` に使用したPython配布物のライセンス本文と著作権表示があります。 [Pythonのライセンス](https://docs.python.org/3/license.html) |
+| OpenSSL | OpenSSL Projectと各コントリビューターの著作物を含みます。`licenses/openssl/LICENSE.txt` にApache License 2.0の本文があります。 [OpenSSLのライセンス](https://openssl-library.org/source/license/) |
+| Windows向けソフトウェア描画 | `opengl32sw.dll` はQtのWindows配布物に含まれるMesa llvmpipeです。このDLLと組み込まれた第三者コードの正確な版および帰属本文は確認中です。 [QtのMesa llvmpipe帰属情報](https://doc.qt.io/qt-6.11/qt-attribution-llvmpipe.html) |
+| PyInstallerの起動部分 | PyInstallerのライセンスにある、生成した実行ファイルを配布する場合の例外が適用されます。 [PyInstallerのライセンス](https://pyinstaller.org/en/v6.21.0/license.html) |
+| Microsoft Visual C++ランタイム | Microsoft Corporationの著作物です。対象DLLの版と収集元は候補の同梱物一覧で確認できます。配布には該当するMicrosoftのライセンス条項が適用されます。 [Microsoftの再配布ガイド](https://learn.microsoft.com/ja-jp/cpp/windows/redistributing-visual-cpp-files) |
 
-## Qtのソースと再結合
+## ソースの参照とQtの交換
 
-S6-A.1候補（Qt・PySide6・Shiboken6 6.11.1）の公式参照元は [Qt 6.11.1 ソース](https://download.qt.io/archive/qt/6.11/6.11.1/submodules/) と [PySide6・Shiboken6 6.11.1 ソース](https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.11.1-src/) です。利用者は適用されるライセンスに従い、ライブラリを改変し、互換性のあるライブラリへ交換し、改変を調べるために必要な範囲でリバースエンジニアリングできます。
+v2.3.0のWindowsローカル候補はQt・PySide6・Shiboken6 6.11.1と、AstralのWindows x64向けCPython 3.11.14（ビルド20251202）を使用します。別の環境でビルドした場合は、同梱物一覧で実際の版を確認してください。Qtのコンポーネントごとの著作権表示は、上流の公開ソースにある `qt_attribution.json` と、そこに記載されたライセンス本文を参照してください。 [Qt 6.11.1ソース](https://download.qt.io/archive/qt/6.11/6.11.1/submodules/) · [PySide6・Shiboken6 6.11.1ソース](https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.11.1-src/) · [Astral Python 20251202](https://github.com/astral-sh/python-build-standalone/releases/tag/20251202)
 
-onedirはQtとPythonのバインディングを `_internal/PySide6/` と `_internal/shiboken6/` からロードします。交換はコピー上で終了後に行い、QtとバインディングのABI、Qtプラグインの版および相対位置を揃えます。onefileは同梱したライブラリを起動時に展開するため、隣にDLLを置く方法では交換できません。変更したQtと、それに適合するPySide6・Shiboken6を用意し、対応するアプリのソースとビルドスクリプトでonefileを再構成します。
+利用者は適用されるライセンスに従い、ライブラリのソースを改変し、動作互換のライブラリへ交換できます。ライブラリの改変をデバッグするために必要な範囲でのリバースエンジニアリングも認められます。アプリが動作中の場合は終了し、配布フォルダーのコピーで作業してください。 [GNU LGPL v3 第4節](https://www.gnu.org/licenses/lgpl-3.0.html)
 
-この候補はローカルの開発者検証用です。正式配布前に、受領者が読み出せる場所に第三者通知とライセンス本文を用意し、実バイナリに対応するソース・ビルド資材を提供する方法を確定します。onefileで同じ機能を再構成するためのゲーム由来データの条件も確認が必要です。参照先を掲載した段階では、これらの配布条件は完了していません。
+1. **onedir。** ZIPを展開し、`_internal/PySide6/` と `_internal/shiboken6/` にある対象のDLL、PYDまたはプラグインを互換ビルドに交換します。アーキテクチャ、QtとバインディングのABI、プラグインの相対パスを揃えてからEXEを起動します。
+2. **onefile。** 同梱ライブラリを使用するため、DLLをEXEと同じフォルダーに置いても交換できません。同じコミットのアプリのソースと `uv.lock` を用意して、Windows x64の隔離環境で `uv sync --frozen --extra dev --extra build --python 3.11.14` を実行します。互換Qtをソースからビルドし、そのQtを使って対応するPySide6とShiboken6のwheelを作ります。作成した互換wheel一式を隔離環境の同じ版のパッケージと交換します。PowerShellで `$rebuildPython = (Resolve-Path .\.venv\Scripts\python.exe).Path` を設定し、`.\build.ps1 -Mode onefile -PythonPath $rebuildPython` で試験と再構成を行います。再構成したEXEを起動し、展開されたライブラリのハッシュが交換後のwheelと一致することを確認します。 [QtのWindowsビルド手順](https://doc.qt.io/qt-6.11/windows-building.html) · [Qt for PythonのWindowsビルド手順](https://doc.qt.io/qtforpython-6.11/building_from_source/windows.html)
+
+この候補はローカルの開発者検証用です。正式配布時の対応ソースと再構成資材の提供先は未確定です。公式ソースの案内と、実バイナリに対応するソース・構成・パッチ一式の確認はそれぞれ必要です。ボイス選択を含む同機能のonefile再構成については、ゲーム由来データの利用条件も確認中です。

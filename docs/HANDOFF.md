@@ -469,6 +469,12 @@ The game-derived names and definition data in `data/personality_keywords.csv` an
   screen query passed that prefix with both Qt plugins and the full
   partitioned regression. The historic Qt issue and one-process run
   remain open for release assessment.
+- [S6-A.2 results](audits/v2.3.0-s6-a.2.md) record the original-order
+  reruns, seeded Qt operation sequences and the separate Full PageHeap and
+  Application Verifier trials. The isolated debugging settings were reverted.
+  The historic S6-A failure remains open. The local candidates and updated
+  notices are pending exact Qt correspondence, redistribution terms, U05 and
+  developer Windows/game checks. This stage did not change application code.
 - [S6-A.1 results](audits/v2.3.0-s6-a.1.md) record the removal of the
   unused Qt Virtual Keyboard and Qt PDF plugin chains from both frozen modes.
   The documented local candidates include the ignored voice CSV and upstream

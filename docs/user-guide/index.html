@@ -1,438 +1,335 @@
-<!doctype html>
+<!DOCTYPE html>
+
 <html lang="ja">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
-  <title>Saga &amp; Seeker キャラクターシートエディター 使い方</title>
-  <style>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<meta content="light dark" name="color-scheme"/>
+<title>Saga &amp; Seeker キャラクターシートエディター 使い方</title>
+<style>
     :root {
-      --page: #f5f5f0;
-      --panel: #ffffff;
-      --ink: #17212b;
-      --muted: #4d5a66;
-      --accent: #006f89;
-      --accent-dark: #004f63;
-      --line: #b7c1c9;
-      --soft: #e6f3f6;
-      --warning: #fff4d6;
-      --danger: #fff0f2;
-      --focus: #005fcc;
-      --subtle: #f8fafb;
-      --radius: .75rem;
+      color-scheme: light dark;
+      --page: #f4f6f7; --panel: #fff; --ink: #192b35; --muted: #52636e;
+      --accent: #006f89; --link: #00586c; --line: #d0dbe0; --soft: #e7f3f5;
+      --warning: #fff4d6; --danger: #fff0f2; --warn-line: #9a6700; --danger-line: #a32135;
+      --focus: #005fcc; --subtle: #f4f7f8; --header: #173747;
+      --radius: .5rem;
     }
     * { box-sizing: border-box; }
-    html { scroll-behavior: smooth; }
-    body {
-      margin: 0;
-      background: var(--page);
-      color: var(--ink);
-      font-family: "Yu Gothic UI", "Yu Gothic", Meiryo, sans-serif;
-      font-size: 16px;
-      line-height: 1.75;
-    }
-    a { color: var(--accent-dark); text-underline-offset: .18em; }
-    a:hover { text-decoration-thickness: .16em; }
-    a:focus-visible, summary:focus-visible {
-      outline: 3px solid var(--focus);
-      outline-offset: 3px;
-      border-radius: .2rem;
-    }
-    .skip-link {
-      position: fixed;
-      inset: .5rem auto auto .5rem;
-      z-index: 10;
-      padding: .65rem 1rem;
-      background: var(--ink);
-      color: var(--panel);
-      transform: translateY(-160%);
-    }
+    html { scroll-behavior: smooth; scroll-padding-top: 1.5rem; }
+    body { margin: 0; background: var(--page); color: var(--ink); font-family: "Yu Gothic UI", "Yu Gothic", Meiryo, sans-serif; font-size: 16px; line-height: 1.8; overflow-wrap: anywhere; }
+    a { color: var(--link); text-underline-offset: .2em; }
+    a:hover { text-decoration-thickness: .14em; }
+    :focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; border-radius: .15rem; }
+    .skip-link { position: fixed; inset: .5rem auto auto .5rem; z-index: 10; padding: .65rem 1rem; background: var(--panel); color: var(--ink); transform: translateY(-180%); }
     .skip-link:focus { transform: translateY(0); }
-    header {
-      color: #fff;
-      background: linear-gradient(135deg, #173747, #006f89);
-      padding: 3.5rem 1.25rem 3rem;
-    }
-    header > div, main, footer > div {
-      width: min(72rem, calc(100% - 2rem));
-      margin-inline: auto;
-    }
-    .eyebrow { margin: 0 0 .35rem; font-weight: 700; letter-spacing: .06em; }
-    h1 { margin: 0; font-size: clamp(2rem, 5vw, 3.25rem); line-height: 1.2; }
-    header p { max-width: 48rem; margin: 1rem 0 0; font-size: 1.1rem; }
-    .version {
-      display: inline-block;
-      margin-top: 1rem;
-      padding: .25rem .65rem;
-      border: 1px solid rgba(255,255,255,.65);
-      border-radius: 999px;
-    }
-    main { padding: 1.5rem 0 4rem; }
-    nav, section, .card, figure, details {
-      background: var(--panel);
-      border: 1px solid var(--line);
-      border-radius: var(--radius);
-    }
-    nav { padding: 1.25rem 1.5rem; margin-bottom: 1.5rem; }
-    nav h2 { margin-top: 0; }
-    nav ol { columns: 2 18rem; padding-left: 1.3rem; }
-    section { margin-top: 1.5rem; padding: clamp(1.25rem, 3vw, 2rem); }
-    h2 { margin: 0 0 1rem; font-size: clamp(1.55rem, 3vw, 2rem); line-height: 1.3; }
-    h3 { margin: 2rem 0 .65rem; font-size: 1.25rem; line-height: 1.4; }
-    h4 { margin: 1.25rem 0 .4rem; font-size: 1.05rem; }
-    p, ul, ol { max-width: 52rem; }
-    .lead { font-size: 1.1rem; }
-    .steps { counter-reset: guide-step; display: grid; gap: 1rem; }
-    .step {
-      counter-increment: guide-step;
-      padding: 1rem 1.1rem;
-      background: var(--subtle);
-      border-left: .35rem solid var(--accent);
-      border-radius: .3rem;
-    }
-    .step::before {
-      content: counter(guide-step);
-      display: inline-grid;
-      place-items: center;
-      width: 2rem;
-      height: 2rem;
-      margin-right: .55rem;
-      border-radius: 50%;
-      background: var(--accent);
-      color: #fff;
-      font-weight: 700;
-    }
-    .note, .warning, .limit {
-      margin: 1rem 0;
-      padding: 1rem 1.1rem;
-      border-radius: .4rem;
-      max-width: 52rem;
-    }
-    .note { background: var(--soft); border-left: .35rem solid var(--accent); }
-    .warning { background: var(--warning); border-left: .35rem solid #9a6700; }
-    .limit { background: var(--danger); border-left: .35rem solid #a32135; }
-    figure { margin: 1.25rem 0 2rem; padding: .75rem; overflow: hidden; }
-    figure img {
-      display: block;
-      width: 100%;
-      height: auto;
-      border: 1px solid #7b8994;
-      border-radius: .4rem;
-      background: #e7ebef;
-    }
-    figcaption { padding: .7rem .25rem 0; color: var(--muted); }
-    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
-    .card { padding: 1rem; }
-    .card h3 { margin-top: 0; }
-    .gallery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+    header { background: var(--header); color: #fff; border-bottom: 4px solid #59a5b5; }
+    header > div, .layout, footer > div { width: min(90rem, calc(100% - 4rem)); margin-inline: auto; }
+    header > div { padding: 1.65rem 0 1.5rem; }
+    .eyebrow { margin: 0 0 .3rem; color: #c3e1e7; font-size: .85rem; font-weight: 700; letter-spacing: .06em; }
+    h1 { margin: 0; font-size: clamp(1.45rem, 2.8vw, 2.15rem); line-height: 1.35; font-weight: 700; }
+    header p:not(.eyebrow) { margin: .65rem 0 0; max-width: 58rem; font-size: .95rem; color: #e1edf0; }
+    .version { display: inline-block; margin-top: .6rem; color: #c3e1e7; font-size: .83rem; font-variant-numeric: tabular-nums; }
+    .layout { display: grid; grid-template-columns: minmax(15rem, 17rem) minmax(0, 1fr); gap: 2rem; align-items: start; padding: 1.75rem 0 3rem; }
+    nav { position: sticky; top: 1rem; max-height: calc(100vh - 2rem); overflow-y: auto; padding: .1rem .85rem 1rem .1rem; scrollbar-width: thin; }
+    .toc-panel { margin: 0; padding: 0; border: 0; background: transparent; }
+    .toc-panel > summary { font-size: 1rem; font-weight: 700; padding: .35rem .6rem .65rem; }
+    .toc-group { color: var(--muted); font-size: .76rem; font-weight: 700; letter-spacing: .07em; margin: 1.25rem .6rem .35rem; }
+    nav ul { list-style: none; padding: 0; margin: 0; }
+    nav a { display: block; border-left: 2px solid transparent; border-radius: 0 .3rem .3rem 0; color: var(--ink); padding: .35rem .55rem; font-size: .89rem; line-height: 1.55; text-decoration: none; }
+    nav a:hover, nav a:focus-visible { background: var(--soft); color: var(--link); text-decoration: underline; border-left-color: var(--accent); }
+    nav .toc-sub a { padding-left: 1.45rem; font-size: .84rem; color: var(--muted); }
+    main { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: clamp(1.5rem, 3vw, 3rem); }
+    section + section { border-top: 1px solid var(--line); margin-top: 3rem; padding-top: 2.5rem; }
+    h2 { margin: 0 0 1.1rem; font-size: clamp(1.5rem, 2.4vw, 2rem); line-height: 1.35; letter-spacing: .015em; }
+    h2::before { content: ''; display: block; width: 2rem; height: 3px; background: var(--accent); margin-bottom: .85rem; }
+    h3 { margin: 2rem 0 .65rem; font-size: 1.22rem; line-height: 1.45; }
+    h4 { margin: 1.3rem 0 .4rem; font-size: 1.04rem; }
+    p, ul, ol { max-width: 48rem; }
+    p { margin: .75rem 0 1rem; }
+    .lead { font-size: 1.05rem; color: var(--muted); }
+    main ol, main ul { padding-left: 1.6rem; }
+    main li + li { margin-top: .45rem; }
+    main ol li::marker { color: var(--link); font-weight: 700; }
+    .steps { counter-reset: guide-step; list-style: none; display: grid; gap: 0; padding: 0; margin: 1.25rem 0; }
+    .step { position: relative; counter-increment: guide-step; padding: .2rem 0 1.15rem 3rem; margin: 0 !important; min-height: 4.1rem; }
+    .step:not(:last-child)::after { content: ''; position: absolute; left: .99rem; top: 2.2rem; bottom: .2rem; width: 2px; background: var(--line); }
+    .step::before { content: counter(guide-step); position: absolute; left: 0; top: .15rem; display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 50%; background: var(--accent); color: #fff; font-weight: 700; }
+    .step-title { display: block; font-size: 1.05rem; }
+    .step p { margin: .2rem 0 0; }
+    .note, .warning, .limit { margin: 1.25rem 0; padding: .9rem 1.1rem; border-radius: .25rem; max-width: 48rem; }
+    .note { background: var(--soft); border-left: .25rem solid var(--accent); }
+    .warning { background: var(--warning); border-left: .25rem solid var(--warn-line); }
+    .limit { background: var(--danger); border-left: .25rem solid var(--danger-line); }
+    figure { margin: 1.4rem 0 2rem; min-width: 0; }
+    .image-viewport { overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--subtle); }
+    figure img { display: block; width: 100%; height: auto; }
+    figcaption { margin-top: .55rem; color: var(--muted); font-size: .9rem; line-height: 1.65; }
+    .image-hint { display: none; color: var(--muted); font-size: .88rem; }
+    .gallery { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 1.25rem; }
     .gallery figure { margin: 0; }
-    kbd {
-      padding: .12rem .35rem;
-      border: 1px solid #8c99a3;
-      border-bottom-width: 2px;
-      border-radius: .25rem;
-      background: var(--subtle);
-      font-family: inherit;
-    }
+    kbd { padding: .12rem .35rem; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: .25rem; background: var(--subtle); font-family: inherit; }
     code { overflow-wrap: anywhere; }
-    details { margin-top: .75rem; padding: .8rem 1rem; }
+    section details { border: 1px solid var(--line); border-radius: var(--radius); margin: .75rem 0; padding: .8rem 1rem; }
+    section details[open] { background: var(--subtle); }
     summary { cursor: pointer; font-weight: 700; }
-    footer { background: #17212b; color: #fff; padding: 2rem 1rem; }
+    section details p { margin-bottom: .25rem; }
+    .back-to-toc { display: inline-block; font-size: .88rem; margin-top: .75rem; }
+    footer { border-top: 1px solid var(--line); color: var(--muted); padding: 1.5rem 0; font-size: .85rem; }
     footer p { margin: 0; }
     @media screen and (prefers-color-scheme: dark) {
-      :root {
-        --page: #141b22;
-        --panel: #1d2730;
-        --ink: #eef3f7;
-        --muted: #bac7d2;
-        --accent-dark: #93dded;
-        --line: #697985;
-        --soft: #183541;
-        --warning: #382d19;
-        --danger: #3d242c;
-        --focus: #9ad8ff;
-        --subtle: #25313b;
-      }
+      :root { --page: #111b22; --panel: #1b2730; --ink: #edf3f7; --muted: #bdcbd4; --accent: #006f89; --link: #99deeb; --line: #475b67; --soft: #203e49; --warning: #382d19; --danger: #3d242c; --warn-line: #e6b95a; --danger-line: #e9a1af; --focus: #9ad8ff; --subtle: #24333e; }
     }
-    @media (forced-colors: active) {
-      a:focus-visible, summary:focus-visible { outline-color: Highlight; }
-      .step, .note, .warning, .limit { border-color: CanvasText; }
+    @media (max-width: 64rem) {
+      header > div, .layout, footer > div { width: calc(100% - 2rem); }
+      .layout { grid-template-columns: minmax(0,1fr); gap: 1rem; padding-top: 1rem; }
+      nav { position: static; max-height: none; overflow: visible; padding: .65rem 1rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+      .toc-panel > summary { padding: .4rem 0; }
+      nav a { min-height: 2rem; }
+      main { padding: clamp(1rem, 4vw, 2rem); }
     }
     @media (max-width: 48rem) {
-      .grid, .gallery { grid-template-columns: 1fr; }
-      nav ol { columns: 1; }
-      section { border-radius: .45rem; }
+      .gallery { grid-template-columns: 1fr; }
+      .image-viewport img { min-width: 900px; }
+      .image-hint { display: block; }
+      header > div { padding-block: 1.15rem; }
+      section + section { margin-top: 2rem; padding-top: 1.75rem; }
     }
-    @media (prefers-reduced-motion: reduce) {
-      html { scroll-behavior: auto; }
-      *, *::before, *::after { transition: none !important; animation: none !important; }
+    @media (forced-colors: active) {
+      .step::before { border: 1px solid CanvasText; }
+      .note, .warning, .limit, nav a:hover, nav a:focus-visible { border-color: CanvasText; }
+      :focus-visible { outline-color: Highlight; }
     }
+    @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
     @media print {
+      :root { color-scheme: light; }
       body { background: #fff; color: #000; font-size: 11pt; }
-      header { background: #fff; color: #000; padding: 1rem 0; }
-      nav, section, figure, .card, details { break-inside: avoid; box-shadow: none; }
-      .skip-link { display: none; }
+      header { color: #000; background: #fff; border: 0; }
+      header p:not(.eyebrow), .eyebrow, .version, figcaption, .lead { color: #000; }
+      header > div, .layout, footer > div { width: 100%; }
+      .layout { display: block; padding: 0; }
+      nav, .skip-link, .back-to-toc, .image-hint { display: none; }
+      main { border: 0; padding: 0; }
+      section + section { margin-top: 1.5rem; padding-top: 1rem; }
+      h2, h3 { break-after: avoid; }
+      figure, .note, .warning, .limit, .step { break-inside: avoid; }
+      .image-viewport { overflow: visible; }
+      figure img { min-width: 0 !important; max-height: 17cm; width: auto; max-width: 100%; margin: auto; }
+      .gallery { display: block; }
+      .gallery figure { margin-bottom: 1rem; }
+      .step::before { color: #000; background: #fff; border: 1px solid #000; }
     }
+    .toc-mobile { display: none; }
+    main .steps { padding: 0; }
+    @media (max-width: 64rem) {
+      .toc-desktop { display: none; }
+      .toc-mobile { display: block; }
+    }
+
   </style>
 </head>
 <body>
-  <a class="skip-link" href="#main">本文へ移動</a>
+<a class="skip-link" href="#main">本文へ移動</a>
+<header>
+<div>
+<p class="eyebrow">オフライン利用ガイド</p>
+<h1>Saga &amp; Seeker キャラクターシートエディター</h1>
+<p>Saga &amp; Seekerのキャラクターシートを編集・保存する非公式のWindows向けツールです。シートの編集と、AIとのやり取りに使えるMarkdownの操作を説明します。</p>
+<span class="version">アプリケーションバージョン 2.3.0</span>
+</div>
+</header>
+<div class="layout"><nav aria-label="目次" id="contents"><details class="toc-panel toc-desktop" open=""><summary id="toc-heading">目次</summary><p class="toc-group">はじめに</p><ul><li><a href="#quick-start">まずはこの3手順</a></li><li><a href="#open">シートを開く・新しく作る</a></li></ul><p class="toc-group">編集</p><ul><li><a href="#edit">各項目を編集する</a></li><li class="toc-sub"><a href="#profile">基本情報とプロフィール</a></li><li class="toc-sub"><a href="#character-image">キャラクター画像</a></li><li class="toc-sub"><a href="#profile-compare">プロフィール比較</a></li><li class="toc-sub"><a href="#status">ステータス</a></li><li class="toc-sub"><a href="#skills">スキル</a></li><li class="toc-sub"><a href="#personality">性格キーワード</a></li><li class="toc-sub"><a href="#memories">思い出</a></li><li><a href="#voice-and-icons">ボイス・追加アイコン</a></li><li class="toc-sub"><a href="#voice">ボイスの設定</a></li><li class="toc-sub"><a href="#sub-icons">追加アイコンの編集</a></li></ul><p class="toc-group">保存と活用</p><ul><li><a href="#markdown">AI向けMarkdown形式 v2</a></li><li><a href="#readonly">読み取り専用になったとき</a></li><li><a href="#save">編集したシートを保存する</a></li><li><a href="#compatibility">ゲームで読み込む</a></li></ul><p class="toc-group">サポート</p><ul><li><a href="#security">利用前に確認したいこと</a></li><li><a href="#faq">困ったとき</a></li><li><a href="#gallery">そのほかの画面例</a></li></ul></details><details class="toc-panel toc-mobile"><summary id="toc-mobile-heading">目次</summary><p class="toc-group">はじめに</p><ul><li><a href="#quick-start">まずはこの3手順</a></li><li><a href="#open">シートを開く・新しく作る</a></li></ul><p class="toc-group">編集</p><ul><li><a href="#edit">各項目を編集する</a></li><li class="toc-sub"><a href="#profile">基本情報とプロフィール</a></li><li class="toc-sub"><a href="#character-image">キャラクター画像</a></li><li class="toc-sub"><a href="#profile-compare">プロフィール比較</a></li><li class="toc-sub"><a href="#status">ステータス</a></li><li class="toc-sub"><a href="#skills">スキル</a></li><li class="toc-sub"><a href="#personality">性格キーワード</a></li><li class="toc-sub"><a href="#memories">思い出</a></li><li><a href="#voice-and-icons">ボイス・追加アイコン</a></li><li class="toc-sub"><a href="#voice">ボイスの設定</a></li><li class="toc-sub"><a href="#sub-icons">追加アイコンの編集</a></li></ul><p class="toc-group">保存と活用</p><ul><li><a href="#markdown">AI向けMarkdown形式 v2</a></li><li><a href="#readonly">読み取り専用になったとき</a></li><li><a href="#save">編集したシートを保存する</a></li><li><a href="#compatibility">ゲームで読み込む</a></li></ul><p class="toc-group">サポート</p><ul><li><a href="#security">利用前に確認したいこと</a></li><li><a href="#faq">困ったとき</a></li><li><a href="#gallery">そのほかの画面例</a></li></ul></details></nav><main id="main" tabindex="-1">
 
-  <header>
-    <div>
-      <p class="eyebrow">オフライン利用ガイド</p>
-      <h1>Saga &amp; Seeker<br>キャラクターシートエディター</h1>
-      <p>Saga &amp; Seekerのキャラクターシートを編集・保存する、非公式のWindows向けツールです。このガイドでは、シートの編集と、AIとのやり取りに使えるMarkdownの操作を説明します。</p>
-      <span class="version">アプリケーションバージョン 2.3.0</span>
-    </div>
-  </header>
+<section aria-labelledby="quick-heading" id="quick-start">
+<h2 id="quick-heading">まずはこの3手順</h2>
+<ol class="steps">
+<li class="step"><strong class="step-title">シートを開く</strong><p>「HTMLファイルを開く」から既存のシートを選ぶか、「新規作成」で新しいシートを作ります。</p></li>
+<li class="step"><strong class="step-title">内容を編集する</strong><p>画面上部のタブを切り替えながら、必要な項目を編集します。画面下には未保存の変更件数が表示されます。</p></li>
+<li class="step"><strong class="step-title">別名で保存する</strong><p>編集が終わったら「別名で保存」を選びます。元のHTMLはそのまま残ります。</p></li>
+</ol><p class="image-hint">狭い画面では、画面例を横にスクロールして細部を確認できます。</p>
+<figure>
+<div aria-labelledby="figure-caption-1" class="image-viewport" role="region" tabindex="0"><img alt="起動画面。HTMLを開く、新規作成、Markdownから新規作成のボタンが並んでいる" height="900" src="user-guide-assets/01-start-screen.png" width="1440"/></div>
+<figcaption id="figure-caption-1">起動画面。ここから既存シートの編集、新規作成、Markdownからの作成を始められます。</figcaption>
+</figure>
+<a class="back-to-toc" href="#contents">目次へ戻る</a></section>
+<section aria-labelledby="open-heading" id="open">
+<h2 id="open-heading">シートを開く・新しく作る</h2>
+<h3>既存のキャラクターシートを開く</h3>
+<ol>
+<li>「HTMLファイルを開く」を押します。</li>
+<li>ゲームから出力したキャラクターシートのHTMLを選びます。</li>
+<li>シートが開いたら、編集したいタブを選びます。</li>
+</ol>
+<figure>
+<div aria-labelledby="figure-caption-2" class="image-viewport" role="region" tabindex="0"><img alt="キャラクターシートを読み込んだ編集画面" height="900" loading="lazy" src="user-guide-assets/02-loaded-sheet.png" width="1440"/></div>
+<figcaption id="figure-caption-2">シートを開いた状態。上部で対象を確認し、中央のタブから編集する項目を選びます。</figcaption>
+</figure>
+<h3>新しいシートを作る</h3>
+<p>「新規作成」では空のキャラクターシートから始められます。名前、プロフィール、ステータス、スキル、性格キーワード、思い出などを入力し、完成したら「別名で保存」でHTMLを作成します。</p>
+<a class="back-to-toc" href="#contents">目次へ戻る</a></section>
+<section aria-labelledby="edit-heading" id="edit">
+<h2 id="edit-heading">各項目を編集する</h2>
+<p class="lead">「基本情報」「ステータス」「スキル」「性格キーワード」「思い出」「ボイス・追加アイコン」の6つのタブから、編集したい項目を選びます。</p>
+<h3 id="profile">基本情報とプロフィール</h3>
+<p>キャラクター名やプロフィールを編集します。プロフィールの見出しを押すと、入力欄を開閉できます。</p>
+<figure>
+<div aria-labelledby="figure-caption-3" class="image-viewport" role="region" tabindex="0"><img alt="基本情報タブで名前とプロフィールを編集する画面" height="900" loading="lazy" src="user-guide-assets/03-basic-information.png" width="1440"/></div>
+<figcaption id="figure-caption-3">基本情報タブ。プロフィール内の改行も保存したHTMLへ反映されます。</figcaption>
+</figure>
+<h3 id="character-image">キャラクター画像</h3>
+<p>シートに画像が含まれている場合は、基本情報タブにプレビューが表示されます。画像が表示されなくても、他の項目はそのまま編集できます。「プレビューを再読込」で再表示を試すこともできます。</p>
+<p>画像欄からキャラクター画像を差し替えられます。</p><figure><div aria-labelledby="figure-caption-4" class="image-viewport" role="region" tabindex="0"><img alt="キャラクター画像のプレビューと差し替えボタン" height="900" loading="lazy" src="user-guide-assets/14-image-change.png" width="1440"/></div><figcaption id="figure-caption-4">キャラクター画像の変更</figcaption></figure>
+<h3 id="profile-compare">プロフィールを並べて確認する</h3>
+<p>「プロフィール比較を表示」を使うと、2つのプロフィール項目と性格キーワードを同時に確認できます。別ウィンドウに分けて表示することもできます。</p>
+<figure>
+<div aria-labelledby="figure-caption-5" class="image-viewport" role="region" tabindex="0"><img alt="2つのプロフィール項目を並べて表示した比較画面" height="900" loading="lazy" src="user-guide-assets/04-profile-comparison.png" width="1440"/></div>
+<figcaption id="figure-caption-5">同じシートの内容を並べて見ながら、設定のつながりや重複を確認できます。</figcaption>
+</figure>
+<h3 id="status">ステータス</h3>
+<p>筋力、耐久力、知力、精神力、素早さ、運の各ランクを選択します。</p>
+<figure><div aria-labelledby="figure-caption-6" class="image-viewport" role="region" tabindex="0"><img alt="ステータスのランクを編集する画面" height="900" loading="lazy" src="user-guide-assets/20-status-edit.png" width="1440"/></div><figcaption id="figure-caption-6">ステータス編集</figcaption></figure><h3 id="skills">スキル</h3>
+<p>左側の一覧からスキルを選ぶと、右側で名前と説明を編集できます。既存のデフォルトスキルを別の種類へ変更するときは、画面の案内に沿って変更を確認します。</p>
+<p class="note">「デフォルトスキルを選択…」では同梱されているゲーム内デフォルトスキルから選べます。選んだ直後は名前や説明を調整できます。内容を変更せず保存した場合はデフォルトスキルとして、名前や説明を編集して保存した場合はオリジナルスキルとして扱われます。</p>
+<figure>
+<div aria-labelledby="figure-caption-7" class="image-viewport" role="region" tabindex="0"><img alt="スキル一覧と選択したスキルの編集欄" height="900" loading="lazy" src="user-guide-assets/05-skills.png" width="1440"/></div>
+<figcaption id="figure-caption-7">スキル一覧では現在の種類と変更状況を確認できます。</figcaption>
+</figure>
+<h3 id="personality">性格キーワード</h3>
+<p>設定したい枠を選び、キーワード名や分類から候補を探します。候補一覧からキーワードを選び、最大6件まで設定できます。</p>
+<figure>
+<div aria-labelledby="figure-caption-8" class="image-viewport" role="region" tabindex="0"><img alt="性格キーワードの設定枠と検索結果" height="900" loading="lazy" src="user-guide-assets/06-personality-keywords.png" width="1440"/></div>
+<figcaption id="figure-caption-8">名前や分類で候補を絞り込み、各枠へ設定します。</figcaption>
+</figure>
+<h3 id="memories">思い出</h3>
+<p>思い出を追加したり、並べ替えたり、空き枠に変更したりできます。文章部分は複数行で入力できます。</p>
+<figure>
+<div aria-labelledby="figure-caption-9" class="image-viewport" role="region" tabindex="0"><img alt="思い出の一覧と文章項目の編集画面" height="900" loading="lazy" src="user-guide-assets/07-memories.png" width="1440"/></div>
+<figcaption id="figure-caption-9">思い出の一覧と編集欄</figcaption>
+</figure>
+<a class="back-to-toc" href="#contents">目次へ戻る</a></section>
+<section aria-labelledby="voice-and-icons-heading" id="voice-and-icons">
+<h2 id="voice-and-icons-heading">ボイス・追加アイコン</h2>
+<p>「ボイス・追加アイコン」タブを開きます。</p><figure id="voice-and-icons-example"><div aria-labelledby="figure-caption-10" class="image-viewport" role="region" tabindex="0"><img alt="上部に現在のボイスと設定ボタン、下部に追加アイコンの一覧と選択中の用途がある画面" height="900" loading="lazy" src="user-guide-assets/21-voice-and-icons.png" width="1440"/></div><figcaption id="figure-caption-10">ボイスの設定と追加アイコンの編集</figcaption></figure>
+<h3 id="voice">ボイスを設定・変更・解除する</h3>
+<ol>
+<li>「現在のボイス」で設定を確認します。「ボイスを選ぶ」を押し、名前や声の特徴、識別名で検索します。性別・年齢・雰囲気でも絞り込めます。</li>
+<li>候補を選んで「このボイスに設定」を押します。初めて設定したボイスは、保存前なら「選択を取り消す」で外せます。</li>
+<li>設定済みのボイスを外すときは「ボイス設定を解除」を押します。保存する前なら「解除を取り消す」で戻せます。</li>
+</ol>
+<p>ボイス一覧を読み込めないときは、新しいボイスを選べません。現在の設定は解除しない限り残り、ほかの項目は引き続き編集できます。試聴はゲームで行ってください。</p>
+<h3 id="sub-icons">追加アイコンを登録・編集する</h3>
+<p>追加アイコンはメインアイコンを除いて8件まで登録できます。</p>
+<ol>
+<li>「画像を追加」を押し、PNG・JPEG・WebPから画像を選びます。切り抜く範囲を決めて確定します。画像選択や切り抜きをキャンセルすると、追加されません。</li>
+<li>一覧でアイコンを選び、「用途」に「笑顔」などの名前を入力します。画像だけを変えるときは「画像を差し替える」を押します。</li>
+<li>位置を変えるには「上へ移動」または「下へ移動」を押します。保存済みの画像を外すには「削除」を押し、確認画面で対象を確かめます。保存前の新規登録は「追加を取り消す」で外せます。</li>
+<li>最後の1件を削除しても、メインアイコンは残ります。保存するか新しい画像を追加するまでは、「削除を取り消す」で最後の1件を戻せます。</li>
+</ol>
+<p class="note">用途は20文字分（UTF-16コード単位）までです。たとえば「猫」は1文字分、「🐈」は2文字分です。空欄・空白だけ・上限超過の用途を入力したままでは保存できません。画面下の「追加アイコン○の用途を修正」を押して該当欄へ戻り、入力を直します。複数件あるときは表示に従って順に修正します。</p>
+<p>変更を確定するときは「別名で保存」を押します。<a href="#save">保存の手順</a>を参照してください。</p>
+<a class="back-to-toc" href="#contents">目次へ戻る</a></section>
+<section aria-labelledby="markdown-heading" id="markdown">
+<h2 id="markdown-heading">AI向けMarkdown形式 v2</h2>
+<p>AI向けMarkdown形式 v2はキャラクターシートの内容をAIへ渡したり、AIで編集した内容から新しいシートを作ったりするための中間形式です。形式番号はアプリケーションのバージョンとは別に管理しています。</p>
 
-  <main id="main" tabindex="-1">
-    <nav aria-labelledby="toc-heading">
-      <h2 id="toc-heading">このガイドの内容</h2>
-      <ol>
-        <li><a href="#quick-start">まずはこの3手順</a></li>
-        <li><a href="#open">シートを開く・新しく作る</a></li>
-        <li><a href="#edit">各項目を編集する</a></li>
-        <li><a href="#voice-and-icons">ボイス・追加アイコン</a></li>
-        <li><a href="#markdown">AI向けMarkdown形式 v2</a></li>
-        <li><a href="#readonly">読み取り専用になったとき</a></li>
-        <li><a href="#save">編集したシートを保存する</a></li>
-        <li><a href="#compatibility">ゲームで読み込む</a></li>
-        <li><a href="#security">利用前に確認したいこと</a></li>
-        <li><a href="#faq">困ったとき</a></li>
-      </ol>
-    </nav>
+<h3 id="markdown-export">Markdownを書き出す</h3>
+<p>開いているシートから、プロフィール、ステータス、性格キーワード、スキル、AI参照用の思い出をMarkdownへ書き出します。画像、ボイス、追加アイコン、内部管理用の情報は含まれません。</p>
+<figure><div aria-labelledby="figure-caption-11" class="image-viewport" role="region" tabindex="0"><img alt="AI向けMarkdown形式 v2を書き出した後の編集画面" height="900" loading="lazy" src="user-guide-assets/15-markdown-export.png" width="1440"/></div><figcaption id="figure-caption-11">Markdownを書き出した後も、編集中の内容はそのまま残ります。</figcaption></figure>
+<h3 id="markdown-create">Markdownから新規作成</h3>
+<p>「Markdownから新規作成」でMarkdownファイルを選び、確認画面で内容を確認してから新しいシートを作成します。編集中のHTMLに内容を反映したい場合は、必要な項目を手動で編集してください。</p>
 
-    <section id="quick-start" aria-labelledby="quick-heading">
-      <h2 id="quick-heading">まずはこの3手順</h2>
-      <div class="steps">
-        <div class="step"><strong>シートを開く</strong> — 「HTMLファイルを開く」から既存のシートを選ぶか、「新規作成」で新しいシートを作ります。</div>
-        <div class="step"><strong>内容を編集する</strong> — 画面上部のタブを切り替えながら、必要な項目を編集します。画面下には未保存の変更件数が表示されます。</div>
-        <div class="step"><strong>別名で保存する</strong> — 編集が終わったら「別名で保存」を選びます。元のHTMLはそのまま残ります。</div>
-      </div>
-      <figure>
-        <img src="user-guide-assets/01-start-screen.png" width="1440" height="900" alt="起動画面。HTMLを開く、新規作成、Markdownから新規作成のボタンが並んでいる">
-        <figcaption>起動画面。ここから既存シートの編集、新規作成、Markdownからの作成を始められます。</figcaption>
-      </figure>
-    </section>
+<figure>
+<div aria-labelledby="figure-caption-12" class="image-viewport" role="region" tabindex="0"><img alt="AI向けMarkdown形式 v2を読み込んだ確認画面" height="900" loading="lazy" src="user-guide-assets/08-markdown-import-preview.png" width="1440"/></div>
+<figcaption id="figure-caption-12">作成前に、読み込まれる内容と引き継がれない項目を確認できます。</figcaption>
+</figure>
+<p class="limit"><strong>引き継がれない項目:</strong> 思い出、画像、ボイス、追加アイコンは新しいシートに引き継がれません。スキルはオリジナルスキルとして作成されます。元の設定を残したい場合は、HTMLを開いて編集してください。</p>
+<h3 id="markdown-legacy">以前のMarkdown形式を使う場合</h3>
+<p>以前の形式を読み込んだ場合は、まず旧形式として扱うか確認します。「旧形式として解析する」を選ぶと内容の確認画面へ進みます。必要な項目が足りない場合は警告が表示され、形式を一意に解釈できない場合は読み込みを中止します。</p>
+<a class="back-to-toc" href="#contents">目次へ戻る</a></section>
+<section aria-labelledby="readonly-heading" id="readonly">
+<h2 id="readonly-heading">読み取り専用になったとき</h2>
+<p>シートの形式に問題がある場合は、全体または該当する項目が読み取り専用になります。画面に表示される理由を確認してください。</p>
+<figure>
+<div aria-labelledby="figure-caption-13" class="image-viewport" role="region" tabindex="0"><img alt="読み取り専用の表示と理由が示された画面" height="900" loading="lazy" src="user-guide-assets/09-read-only.png" width="1440"/></div>
+<figcaption id="figure-caption-13">読み取り専用の表示とその理由</figcaption>
+</figure>
+<ul>
+<li>画面の案内に従って対処します。</li>
+<li>ゲームからHTMLをもう一度出力し、開き直してみます。</li>
+<li>元ファイルへ手作業で変更を加える場合は、先にコピーを残しておくと安心です。</li>
+</ul>
+<a class="back-to-toc" href="#contents">目次へ戻る</a></section>
+<section aria-labelledby="save-heading" id="save">
+<h2 id="save-heading">編集したシートを保存する</h2>
+<ol>
+<li>画面下の状態表示を見て、意図した変更になっているか確認します。</li>
+<li>「別名で保存」を押します。</li>
+<li>原本とは別の保存先を指定します。原本以外の既存ファイルを選ぶと、上書き確認が表示されます。</li>
+<li>「保存中」の表示が消えたら、保存結果を確認します。保存できなかった場合も入力した内容は残ります。エラーの案内に従い、別の保存先を選ぶなどして再試行できます。</li>
+</ol>
+<figure>
+<div aria-labelledby="figure-caption-14" class="image-viewport" role="region" tabindex="0"><img alt="別名での保存が完了した画面" height="900" loading="lazy" src="user-guide-assets/10-save-complete.png" width="1440"/></div>
+<figcaption id="figure-caption-14">保存後は、新しく作成したHTMLが現在の編集対象になります。</figcaption>
+</figure>
+<p>保存先の選択をキャンセルするか、上書き確認で「いいえ」を選ぶと、保存は行われず、編集中の内容は残ります。別のシートを開く、作る、終了するなどの操作で未保存の変更を確認されたときは、「キャンセル」で編集に戻れます。「変更を破棄」を選ぶと、その変更を保存せずに次の操作へ進みます。</p>
+<p class="warning">編集後のシートをゲームで確認するまでは、元のHTMLも残しておくことをおすすめします。</p>
+<a class="back-to-toc" href="#contents">目次へ戻る</a></section>
+<section aria-labelledby="compatibility-heading" id="compatibility">
+<h2 id="compatibility-heading">ゲームで読み込む</h2>
+<ol>
+<li>ゲームで、エディターの「別名で保存」で作成したHTMLを読み込みます。</li>
+<li>キャラクターの設定や画像が反映されていることを確認します。</li>
+</ol>
+<p>ボイスと追加アイコンを使う場合は、これらの機能に対応しているブラウザ版を利用してください。</p>
+<p>ゲームから出力し直すと画像が再圧縮されたり、管理情報が変わったりすることがあります。エディターで保存したHTMLはバックアップとして残しておきましょう。</p>
+<a class="back-to-toc" href="#contents">目次へ戻る</a></section>
+<section aria-labelledby="security-heading" id="security">
+<h2 id="security-heading">利用前に確認したいこと</h2>
+<h3>Windows SmartScreenが表示された場合</h3>
+<p>配布する実行ファイルにはコード署名がないため、Windows SmartScreenの警告が表示されることがあります。本ツールのGitHubリポジトリから入手したファイルか確認し、必要に応じてウイルス対策ソフトで検査してください。</p>
+<h3>MarkdownをAIへ渡す前に</h3>
+<p>書き出したMarkdownにはキャラクターのプロフィールや思い出などが含まれます。外部のAIサービスへ送る場合は、共有したくない内容が含まれていないか先に確認してください。</p>
+<a class="back-to-toc" href="#contents">目次へ戻る</a></section>
+<section aria-labelledby="faq-heading" id="faq">
+<h2 id="faq-heading">困ったとき</h2>
+<details>
+<summary>保存ボタンを押せません</summary>
+<p>画面下の状態表示を確認してください。読み取り専用になっている場合、入力内容にエラーがある場合、スキル変更の確認が完了していない場合などは保存できません。</p>
+</details>
+<details>
+<summary>プロフィールの改行が消えました</summary>
+<p>アプリケーションバージョン 2.1.0以降ではプロフィールHTMLの <code>&lt;br&gt;</code> を改行として扱います。古い実行ファイルを使っていないか確認してください。</p>
+</details>
+<details>
+<summary>Markdownで編集した思い出が戻りません</summary>
+<p>AI向けMarkdown形式 v2では、思い出はAIが内容を参照するために書き出されますが、Markdownから新規作成したシートへは復元されません。</p>
+</details>
+<details>
+<summary>画面が見づらいです</summary>
+<p>メニューの「表示」→「外観」でライト、ダーク、ハイコントラストを選べます。「表示」→「背景」で背景画像の有無を選べます。ハイコントラストでは、設定が「背景あり」でも画像は表示されません。</p>
+</details>
+<a class="back-to-toc" href="#contents">目次へ戻る</a></section>
+<section aria-labelledby="gallery-heading" id="gallery">
+<h2 id="gallery-heading">そのほかの画面例</h2>
+<div class="gallery">
+<figure><div aria-labelledby="figure-caption-15" class="image-viewport" role="region" tabindex="0"><img alt="複数のプロフィール編集欄を展開した画面" height="900" loading="lazy" src="user-guide-assets/11-multiple-profiles.png" width="1440"/></div><figcaption id="figure-caption-15">複数のプロフィールを同時に開いた状態</figcaption></figure>
+<figure><div aria-labelledby="figure-caption-16" class="image-viewport" role="region" tabindex="0"><img alt="プロフィール比較を別ウィンドウで開いた画面" height="900" loading="lazy" src="user-guide-assets/12-comparison-window.png" width="1440"/></div><figcaption id="figure-caption-16">プロフィール比較を別ウィンドウで表示</figcaption></figure>
+<figure><div aria-labelledby="figure-caption-17" class="image-viewport" role="region" tabindex="0"><img alt="未使用のスキル枠へスキルを追加する画面" height="900" loading="lazy" src="user-guide-assets/13-vacant-skill.png" width="1440"/></div><figcaption id="figure-caption-17">空いているスキル枠へ追加</figcaption></figure>
 
-    <section id="open" aria-labelledby="open-heading">
-      <h2 id="open-heading">シートを開く・新しく作る</h2>
 
-      <h3>既存のキャラクターシートを開く</h3>
-      <ol>
-        <li>「HTMLファイルを開く」を押します。</li>
-        <li>ゲームから出力したキャラクターシートのHTMLを選びます。</li>
-        <li>シートが開いたら、キャラクター名と各タブの内容を確認します。</li>
-      </ol>
-      <p class="note">Windowsのファイル選択画面は環境によって見た目が異なります。</p>
-      <figure>
-        <img src="user-guide-assets/02-loaded-sheet.png" width="1440" height="900" loading="lazy" alt="キャラクターシートを読み込んだ編集画面">
-        <figcaption>シートを開いた状態。上部で対象を確認し、中央のタブから編集する項目を選びます。</figcaption>
-      </figure>
+<figure><div aria-labelledby="figure-caption-18" class="image-viewport" role="region" tabindex="0"><img alt="入力内容にエラーがある画面" height="900" loading="lazy" src="user-guide-assets/16-input-error.png" width="1440"/></div><figcaption id="figure-caption-18">入力内容に修正が必要な状態</figcaption></figure>
+<figure><div aria-labelledby="figure-caption-19" class="image-viewport" role="region" tabindex="0"><img alt="ライトテーマの編集画面" height="900" loading="lazy" src="user-guide-assets/17-light-theme.png" width="1440"/></div><figcaption id="figure-caption-19">ライト</figcaption></figure>
+<figure><div aria-labelledby="figure-caption-20" class="image-viewport" role="region" tabindex="0"><img alt="ダークテーマの編集画面" height="900" loading="lazy" src="user-guide-assets/18-dark-theme.png" width="1440"/></div><figcaption id="figure-caption-20">ダーク</figcaption></figure>
+<figure><div aria-labelledby="figure-caption-21" class="image-viewport" role="region" tabindex="0"><img alt="ハイコントラストテーマの編集画面" height="900" loading="lazy" src="user-guide-assets/19-high-contrast-theme.png" width="1440"/></div><figcaption id="figure-caption-21">ハイコントラスト</figcaption></figure>
 
-      <h3>新しいシートを作る</h3>
-      <p>「新規作成」では、空のキャラクターシートから始められます。名前、プロフィール、ステータス、スキル、性格キーワード、思い出などを入力し、完成したら「別名で保存」でHTMLを作成します。</p>
-    </section>
 
-    <section id="edit" aria-labelledby="edit-heading">
-      <h2 id="edit-heading">各項目を編集する</h2>
-      <p class="lead">「基本情報」「ステータス」「スキル」「性格キーワード」「思い出」「ボイス・追加アイコン」の6つのタブから、編集したい項目を選びます。</p>
-
-      <h3>基本情報とプロフィール</h3>
-      <p>キャラクター名は1行で入力します。プロフィールの各項目は複数行に対応しており、長い項目は見出しを押して開閉できます。</p>
-      <figure>
-        <img src="user-guide-assets/03-basic-information.png" width="1440" height="900" loading="lazy" alt="基本情報タブで名前とプロフィールを編集する画面">
-        <figcaption>基本情報タブ。プロフィール内の改行も保存したHTMLへ反映されます。</figcaption>
-      </figure>
-
-      <h3>キャラクター画像</h3>
-      <p>シートに画像が含まれている場合は、基本情報タブにプレビューが表示されます。表示できなかった場合でも他の項目はそのまま編集できます。「プレビューを再読込」で、もう一度表示を試すこともできます。</p>
-      <p>画像を変更できるシートでは、画像欄から差し替えができます。読み取り専用の場合は、現在の画像を確認することだけができます。</p>
-
-      <h3>プロフィールを並べて確認する</h3>
-      <p>「プロフィール比較を表示」を使うと、2つのプロフィール項目と性格キーワードを同時に確認できます。別ウィンドウに分けて表示することもできます。</p>
-      <figure>
-        <img src="user-guide-assets/04-profile-comparison.png" width="1440" height="900" loading="lazy" alt="2つのプロフィール項目を並べて表示した比較画面">
-        <figcaption>同じシートの内容を並べて見ながら、設定のつながりや重複を確認できます。</figcaption>
-      </figure>
-
-      <h3>スキル</h3>
-      <p>左側の一覧からスキルを選ぶと、右側で名前と説明を編集できます。既存のデフォルトスキルを別の種類へ変更するときは、画面の案内に沿って確認操作を行います。</p>
-      <p class="note">「デフォルトスキルを選択…」では、同梱されているゲーム内デフォルトスキルから選べます。選んだ直後は名前や説明を調整できます。内容を変更せず保存した場合はデフォルトスキルとして、名前や説明を編集して保存した場合はオリジナルスキルとして扱われます。</p>
-      <figure>
-        <img src="user-guide-assets/05-skills.png" width="1440" height="900" loading="lazy" alt="スキル一覧と選択したスキルの編集欄">
-        <figcaption>スキル一覧では、現在の種類と変更状況を確認できます。</figcaption>
-      </figure>
-
-      <h3>性格キーワード</h3>
-      <p>設定したい枠を選び、キーワード名や分類から候補を探します。候補から選ぶ方式なので、公式カタログにない名前を直接入力することはできません。</p>
-      <figure>
-        <img src="user-guide-assets/06-personality-keywords.png" width="1440" height="900" loading="lazy" alt="性格キーワードの設定枠と検索結果">
-        <figcaption>名前や分類で候補を絞り込み、各枠へ設定します。</figcaption>
-      </figure>
-
-      <h3>思い出</h3>
-      <p>思い出は追加、並べ替え、空き枠への変更ができます。文章部分は複数行で入力できます。</p>
-      <figure>
-        <img src="user-guide-assets/07-memories.png" width="1440" height="900" loading="lazy" alt="思い出の一覧と文章項目の編集画面">
-        <figcaption>HTMLを直接開いて編集している場合は、思い出も編集できます。</figcaption>
-      </figure>
-    </section>
-
-    <section id="voice-and-icons" aria-labelledby="voice-and-icons-heading">
-      <h2 id="voice-and-icons-heading">ボイス・追加アイコン</h2>
-      <p>シートを開くか新規作成し、「ボイス・追加アイコン」タブを開きます。<a href="#voice-and-icons-example">タブの画面例</a>も参照できます。</p>
-
-      <h3>ボイスを設定・変更・解除する</h3>
-      <ol>
-        <li>「現在のボイス」で設定を確認します。「ボイスを選ぶ」を押し、名前や声の特徴、識別名で検索します。性別・年齢・雰囲気でも絞り込めます。</li>
-        <li>候補を選んで「このボイスに設定」を押します。検索や絞り込みだけでは設定は変わりません。選択画面を閉じるときは「キャンセル」を押します。初めて設定したボイスは、保存前なら「選択を取り消す」で外せます。</li>
-        <li>設定済みのボイスを外すときは「ボイス設定を解除」を押します。保存する前なら「解除を取り消す」で戻せます。</li>
-      </ol>
-      <p>ボイス一覧を読み込めないときは、新しいボイスを選べません。現在の設定は解除しない限り残り、ほかの項目は引き続き編集できます。試聴はゲームで行ってください。</p>
-
-      <h3>追加アイコンを登録・編集する</h3>
-      <p>追加アイコンは、メインアイコンを除いて8件まで登録できます。</p>
-      <ol>
-        <li>「画像を追加」を押し、PNG・JPEG・WebPから画像を選びます。切り抜く範囲を決めて確定します。画像選択や切り抜きをキャンセルすると、追加されません。</li>
-        <li>一覧でアイコンを選び、「用途」に「笑顔」などの名前を入力します。画像だけを変えるときは「画像を差し替える」を押します。</li>
-        <li>位置を変えるには「上へ移動」または「下へ移動」を押します。保存済みの画像を外すには「削除」を押し、確認画面で対象を確かめます。保存前の新規登録は「追加を取り消す」で外せます。</li>
-        <li>最後の1件を削除すると、保存後は追加アイコンが0件になります。メインアイコンは残ります。保存するか新しい画像を追加するまでは、「削除を取り消す」で最後の1件を戻せます。</li>
-      </ol>
-      <p class="note">用途は20文字分（UTF-16コード単位）までです。たとえば「猫」は1文字分、「🐈」は2文字分です。空欄・空白だけ・上限超過の用途を入力したままでは保存できません。上限を超えた入力はそのまま表示されます。画面下の「追加アイコン○の用途を修正」を押して該当欄へ戻り、入力を直します。複数件あるときは、表示に従って順に修正します。</p>
-      <p>変更を確定するときは「別名で保存」を押します。<a href="#save">保存の手順</a>を参照してください。</p>
-    </section>
-
-    <section id="markdown" aria-labelledby="markdown-heading">
-      <h2 id="markdown-heading">AI向けMarkdown形式 v2</h2>
-      <p>AI向けMarkdown形式 v2は、キャラクターシートの内容をAIへ渡したり、AIで編集した内容から新しいシートを作ったりするための中間形式です。アプリケーションとは別に形式番号を管理しています。</p>
-
-      <div class="grid">
-        <div class="card">
-          <h3>Markdownを書き出す</h3>
-          <p>開いているシートから、プロフィール、ステータス、性格キーワード、スキル、AI参照用の思い出をMarkdownへ書き出します。画像、ボイス、追加アイコン、内部管理用の情報は含まれません。</p>
-        </div>
-        <div class="card">
-          <h3>Markdownから新規作成</h3>
-          <p>Markdownの内容を確認したうえで、新しいキャラクターシートを作成します。すでに開いているHTMLを直接変更する機能ではありません。</p>
-        </div>
-      </div>
-
-      <figure>
-        <img src="user-guide-assets/08-markdown-import-preview.png" width="1440" height="900" loading="lazy" alt="AI向けMarkdown形式 v2を読み込んだ確認画面">
-        <figcaption>作成前に、読み込まれる内容と引き継がれない項目を確認できます。</figcaption>
-      </figure>
-
-      <p class="limit"><strong>引き継がれない項目:</strong> 思い出は内容を確認できますが、Markdownから新規作成したシートへは復元されません。画像も引き継がれません。また、Markdown上のスキルは新しいオリジナルスキルとして作成されます。</p>
-
-      <h3>以前のMarkdown形式を使う場合</h3>
-      <p>以前の形式を読み込んだ場合は、まず旧形式として扱うか確認します。「旧形式として解析する」を選ぶと内容の確認画面へ進みます。必要な項目が足りない場合は警告が表示され、形式を一意に解釈できない場合は読み込みを中止します。</p>
-    </section>
-
-    <section id="readonly" aria-labelledby="readonly-heading">
-      <h2 id="readonly-heading">読み取り専用になったとき</h2>
-      <p>シートの形式をこのバージョンのエディターで正しく編集できない場合は、内容を表示したまま読み取り専用になります。現在の内容を確認しながら、画面に表示される理由と対処方法を確認してください。</p>
-
-      <figure>
-        <img src="user-guide-assets/09-read-only.png" width="1440" height="900" loading="lazy" alt="読み取り専用の表示と理由が示された画面">
-        <figcaption>読み取り専用では内容の確認はできますが、保存を伴う編集は行いません。</figcaption>
-      </figure>
-
-      <ul>
-        <li>元のゲームからHTMLをもう一度出力し、開き直してみます。</li>
-        <li>画面に表示されている理由と対処方法を確認します。</li>
-        <li>元ファイルへ手作業で変更を加える場合は、先にコピーを残しておくと安心です。</li>
-      </ul>
-    </section>
-
-    <section id="save" aria-labelledby="save-heading">
-      <h2 id="save-heading">編集したシートを保存する</h2>
-      <ol>
-        <li>画面下の状態表示を見て、意図した変更になっているか確認します。</li>
-        <li>「別名で保存」を押します。</li>
-        <li>原本とは別の保存先を指定します。原本を指定すると保存できません。原本以外の既存ファイルを指定した場合は、上書きするか確認してから保存します。</li>
-        <li>「保存中」の表示が消えたら、保存結果を確認します。保存できなかった場合も入力した内容は残ります。エラーの案内に従い、別の保存先を選ぶなどして再試行できます。</li>
-      </ol>
-
-      <figure>
-        <img src="user-guide-assets/10-save-complete.png" width="1440" height="900" loading="lazy" alt="別名での保存が完了した画面">
-        <figcaption>保存後は、新しく作成したHTMLが現在の編集対象になります。</figcaption>
-      </figure>
-
-      <p>保存先の選択をキャンセルするか、上書き確認で「いいえ」を選ぶと、保存は行われず、編集中の内容は残ります。別のシートを開く、作る、終了するなどの操作で未保存の変更を確認されたときは、「キャンセル」で編集に戻れます。「変更を破棄」を選ぶと、その変更を保存せずに次の操作へ進みます。</p>
-      <p class="warning">編集後のシートをゲームで確認するまでは、元のHTMLも残しておくことをおすすめします。</p>
-    </section>
-
-    <section id="compatibility" aria-labelledby="compatibility-heading">
-      <h2 id="compatibility-heading">ゲームで読み込む</h2>
-      <p>ブラウザ版で、旧シートとエディターで作成したシートの取り込み、ボイスの試聴と解除、追加アイコン8件とその順序、全削除、用途の文字数上限での再出力を確認しました。検証に使ったSteam版ではシートの取り込み・出力を確認しました。その版にはボイスと追加アイコンの機能がありませんでした。Steam版の現行ビルドでの動作や、再出力したシートでこれらの設定が残るかは未確認です。</p>
-      <p>ゲームから出力し直すと、画像が再圧縮されたり、シートの管理情報が変わったりすることがあります。比較用に、エディターで保存したHTMLも残してください。</p>
-    </section>
-
-    <section id="security" aria-labelledby="security-heading">
-      <h2 id="security-heading">利用前に確認したいこと</h2>
-
-      <h3>Windows SmartScreenが表示された場合</h3>
-      <p>実行ファイルの配布元とファイル名を確認し、自分が入手した配布物であることを確かめてから起動してください。入手経路に心当たりがない場合は、そのファイルを使用しないでください。</p>
-
-      <div class="note" role="note">
-        配布元を確認し、必要に応じてウイルス対策ソフトでも検査してから起動します。
-      </div>
-
-      <h3>MarkdownをAIへ渡す前に</h3>
-      <p>書き出したMarkdownには、キャラクターのプロフィールや思い出などが含まれます。外部のAIサービスへ送る場合は、共有したくない内容が含まれていないか先に確認してください。</p>
-    </section>
-
-    <section id="faq" aria-labelledby="faq-heading">
-      <h2 id="faq-heading">困ったとき</h2>
-
-      <details>
-        <summary>保存ボタンを押せません</summary>
-        <p>画面下の状態表示を確認してください。読み取り専用になっている場合、入力内容にエラーがある場合、スキル変更の確認が完了していない場合などは保存できません。</p>
-      </details>
-
-      <details>
-        <summary>プロフィールの改行が消えました</summary>
-        <p>アプリケーションバージョン 2.1.0以降では、プロフィールHTMLの <code>&lt;br&gt;</code> を改行として扱います。古い実行ファイルを使っていないか確認してください。</p>
-      </details>
-
-      <details>
-        <summary>Markdownで編集した思い出が戻りません</summary>
-        <p>AI向けMarkdown形式 v2では、思い出はAIが内容を参照するために書き出されますが、Markdownから新規作成したシートへは復元されません。</p>
-      </details>
-
-      <details>
-        <summary>画面が見づらいです</summary>
-        <p>メニューの「表示」→「外観」でライト、ダーク、ハイコントラストを選べます。「表示」→「背景」で背景画像の有無を選べます。ハイコントラストでは、設定が「背景あり」でも画像は表示されません。</p>
-      </details>
-    </section>
-
-    <section id="gallery" aria-labelledby="gallery-heading">
-      <h2 id="gallery-heading">そのほかの画面例</h2>
-      <p>各機能を使ったときの画面例です。必要な項目だけ参照してください。</p>
-
-      <div class="gallery">
-        <figure><img src="user-guide-assets/11-multiple-profiles.png" width="1440" height="900" loading="lazy" alt="複数のプロフィール編集欄を展開した画面"><figcaption>複数のプロフィールを同時に開いた状態</figcaption></figure>
-        <figure><img src="user-guide-assets/12-comparison-window.png" width="1440" height="900" loading="lazy" alt="プロフィール比較を別ウィンドウで開いた画面"><figcaption>プロフィール比較を別ウィンドウで表示</figcaption></figure>
-        <figure><img src="user-guide-assets/13-vacant-skill.png" width="1440" height="900" loading="lazy" alt="未使用のスキル枠へスキルを追加する画面"><figcaption>空いているスキル枠へ追加</figcaption></figure>
-        <figure><img src="user-guide-assets/14-image-change.png" width="1440" height="900" loading="lazy" alt="キャラクター画像のプレビューと差し替えボタン"><figcaption>キャラクター画像の変更</figcaption></figure>
-        <figure><img src="user-guide-assets/15-markdown-export.png" width="1440" height="900" loading="lazy" alt="AI向けMarkdown形式 v2を書き出した後の編集画面"><figcaption>Markdownを書き出した後も、編集中の内容はそのまま残ります。</figcaption></figure>
-        <figure><img src="user-guide-assets/16-input-error.png" width="1440" height="900" loading="lazy" alt="入力内容にエラーがある画面"><figcaption>入力内容に修正が必要な状態</figcaption></figure>
-        <figure><img src="user-guide-assets/17-light-theme.png" width="1440" height="900" loading="lazy" alt="ライトテーマの編集画面"><figcaption>ライト</figcaption></figure>
-        <figure><img src="user-guide-assets/18-dark-theme.png" width="1440" height="900" loading="lazy" alt="ダークテーマの編集画面"><figcaption>ダーク</figcaption></figure>
-        <figure><img src="user-guide-assets/19-high-contrast-theme.png" width="1440" height="900" loading="lazy" alt="ハイコントラストテーマの編集画面"><figcaption>ハイコントラスト</figcaption></figure>
-        <figure><img src="user-guide-assets/20-status-edit.png" width="1440" height="900" loading="lazy" alt="ステータスのランクを編集する画面"><figcaption>ステータス編集</figcaption></figure>
-        <figure id="voice-and-icons-example"><img src="user-guide-assets/21-voice-and-icons.png" width="1440" height="900" loading="lazy" alt="上部に現在のボイスと設定ボタン、下部に追加アイコンの一覧と選択中の用途がある画面"><figcaption>ボイスの設定と追加アイコンの編集</figcaption></figure>
-      </div>
-    </section>
-  </main>
-
-  <footer>
-    <div>
-      <p>Saga &amp; Seeker キャラクターシートエディター — オフライン利用ガイド</p>
-    </div>
-  </footer>
+</div>
+<a class="back-to-toc" href="#contents">目次へ戻る</a></section>
+</main></div>
+<footer>
+<div>
+<p>Saga &amp; Seeker キャラクターシートエディター オフライン利用ガイド</p>
+</div>
+</footer>
 </body>
 </html>

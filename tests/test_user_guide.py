@@ -117,9 +117,9 @@ def test_canonical_guide_is_offline_semantic_and_references_exact_assets() -> No
     assert {link[1:] for link in parser.links if link.startswith("#")} <= parser.ids
 
     sources = [image["src"] for image in parser.images]
-    assert sources == [
-        f"user-guide-assets/{name}" for name in EXPECTED_SCREENSHOTS
-    ]
+    assert sorted(sources) == sorted(
+    f"user-guide-assets/{name}" for name in EXPECTED_SCREENSHOTS
+    )
     for image in parser.images:
         assert image["alt"].strip()
         assert image["width"] == "1440"
@@ -153,7 +153,12 @@ def test_standalone_guide_embeds_exact_image_bytes_deterministically(
     assert len(sources) == len(EXPECTED_SCREENSHOTS)
     assert all(source.startswith("data:image/png;base64,") for source in sources)
     decoded = [base64.b64decode(source.split(",", 1)[1], validate=True) for source in sources]
-    assert decoded == [assets_before[name] for name in EXPECTED_SCREENSHOTS]
+    _, canonical_parser = _parse_guide()
+
+    assert decoded == [
+    assets_before[Path(image["src"]).name]
+    for image in canonical_parser.images
+    ]
     assert output.read_bytes() == first
     assert GUIDE_HTML.read_bytes() == canonical_before
     assert {

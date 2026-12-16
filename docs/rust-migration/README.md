@@ -1,0 +1,62 @@
+# Rust移行実験 R0 引き継ぎ
+
+2026-12-16。対象は [Draft PR #13](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/pull/13) の `experimental/rust-gpui`。基点は `ff927caeff93ed57b794e986a3af67e9686595c7`。v2.3.0タグの `27b38bf9e85b216e183fd66ac2367c9b1ce6e4cd` との差は文書3件。現行Python版の引き継ぎと分けて管理する。
+
+再開時はAGENTS.mdに従い、既存worktree、ブランチ、未追跡ファイル、PRと検査結果を確認する。R0の結果を開発者がレビューするまでR1には進まない。GUI採用、全面移植、配布方式の変更、署名鍵の管理、更新機能の実装、統合、版確定、リリースは個別判断とする。
+
+- [GUI比較](gui.md)と[コア選定](core.md)は採用前の判断資料。GPUI Kitを先に検証し、必須操作や配布条件に不足があれば同じ試験を別候補で行う。
+- [移行・受け入れ計画](plan.md)と[追加要件](delivery.md)でR1～R7の対象と停止条件を確認する。特に全候補でVCランタイム依存があり、単一EXEでの動作は未確定。アイコン原画はローカルの指定場所に置く。
+- [開発支援ツール](tools.md)と[依存検査](supply.md)に取得元、検査条件、通知補完、警告を記載した。
+
+## 再構築
+
+2026-12-15の実機はWindows 11 Home x64 build 26300、Core i7-13700F（24論理CPU）、メモリ約32 GiB、RTX 3060 Ti（32.0.16.1692）。Visual Studio Build Tools 2026 18.6.11822.322、MSVC 14.51.36231、Windows SDK 10.0.26100.0と10.0.28000.0を検出。12月16日の `vcvars64.bat` で既定のSDK 10.0.28000.0、MSVC 14.51.36231を確認した。12月15日のビルドログから個々のビルドで使ったSDKは特定できない。以後の比較では有効化した開発環境の `WindowsSDKVersion` と `VCToolsVersion` をビルドごとに記録する。Git 2.49.0.windows.1。CDB、WinDbg、GFlags、Application Verifierは既設。WSLディストリビューションの登録は確認できず、CMake、独立Clang、Ninjaの追加も不要だった。
+
+rustupの公式インストーラー管理下で1.29.0から1.29.3へ更新。既存の既定stable（Rust/Cargo 1.96.0、rustfmt 1.9.0、Clippy 0.1.96）を維持した。実験用に[公式配布](https://static.rust-lang.org/dist/channel-rust-stable.toml)の1.100.1を追加した。Cargo 1.100.1、rustfmt 1.11.0、Clippy 0.1.100、rust-analyzer 1.100.1、rust-srcを使用する。RustのプロキシはユーザーCargo binの1系統。グローバル設定、PATH、ドライバーは変更していない。Cargo registryは共有し、実験用ツールと一時物はworkに、ビルドは候補別targetに置く。
+
+PowerShell 7.3以降でリポジトリ直下から実行する。cargoは各試作ディレクトリで起動し、親のrust-toolchain.tomlを使う。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt,clippy,rust-src,rust-analyzer
+$env:CARGO_PROFILE_DEV_DEBUG = '0'
+$env:CARGO_BUILD_JOBS = '7'
+foreach ($name in 'gpui','iced','egui','slint') {
+    Push-Location "experiments/$name"
+    try {
+        rustc -Vv
+        cargo fetch --locked --target x86_64-pc-windows-msvc
+        cargo fmt --all -- --check
+        cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+        cargo test --locked
+        cargo build --locked
+        1..3 | ForEach-Object { ../smoke.ps1 -Candidate $name }
+    } finally { Pop-Location }
+}
+```
+
+## 検証結果
+
+4候補で整形、Clippy、テスト用コンパイル、ビルドが成功。cargo testのRustテストは各0件。動作の判定には合成文字列だけのウィンドウを使い、30秒以内の応答、2秒後の応答、閉じる操作から10秒以内の終了コード0を確認した。各3回の保存ログから集計した。GPUIは追加の試行もあり、ここでは最後の保存分を示す。
+
+| 試作 | 応答までの3回（ms） | WS / private中央値（十進MB） | EXE（十進MB） |
+|---|---|---:|---:|
+| GPUI 0.3.0 + Kit / Component 1.0.0 | 583、511、777 | 67.7 / 75.1 | 54.88 |
+| iced 0.14.0 | 4751、713、272 | 25.0 / 8.9 | 9.51 |
+| eframe 0.38.0 | 2037、681、557 | 75.8 / 64.7 | 28.75 |
+| Slint 1.19.1 | 695、270、265 | 25.0 / 3.4 | 20.05 |
+
+初回のロック生成・取得・ビルドはiced 37.93秒、egui 42.19秒。GPUIは閉窓コールバックの引数不足で136.36秒後に失敗し、WindowIdを受け取る修正後の増分ビルドは47.20秒。Slintはマクロのunsafe指定とforbidが衝突し92.48秒後に失敗。言語版1.19を指定し、生成部分をdeny、手書きmainをforbidとした後の増分は2.11秒。並行ビルドとキャッシュの影響があり、性能の順位付けには使わない。Windows 10、IME、画面内容、支援技術、配布環境、Python版との同等性は未検証。
+
+変更前のPythonテスト12件、配布条件変更後の関連22件が隔離環境で成功。作業領域の制約で一時ディレクトリを利用できなかった試行は集計から除外し、同じ対象を専用worktreeで確認した。実験PR・同ブランチ手動実行で配布停止、通常PR・main・他ブランチ手動実行で従来どおりの5例を照合した。
+
+## 履歴と再開位置
+
+[コミット一覧](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/pull/13/commits)と[検査一覧](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/pull/13/checks)で更新後の状態を照合する。文書だけのpushではRust検査を重複実行しない。
+
+- 59126fa、b930023で配布停止と4試作を追加。[初回](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/49437843964)と[試作追加後](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/49438858593)のPythonテストは成功し、配布はスキップされた。
+- 5eef3d6の初回Rust CIでは4候補ともchannel内のターゲット指定をrustupが拒否した。5121183で版指定とホスト確認を分離し、再検証で4候補が成功した。[初回実行](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/49683017570)・[再検証](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/49683313926)
+- 9305a81のPython 3.11・3.13の公開テストは成功し、配布ジョブはスキップされた。[検査結果](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/49683842906)
+- edc65f5で依存検査とツール調査を記録した。追加要件は既存の実験計画に統合し、Superpowersの分離確認・計画実行・検証手順を併用した。既存の規約と開発者の承認範囲を優先する。
+- 9305a81からの作業を含め、基点からの差分とローカルの検証記録を規約・仕様の2軸で独立レビューした。未知データの保持、MSRVの比較、再構築時の失敗検出、監査JSONの出典を修正し、両軸の再レビューを通過した。R0は開発者レビューに提出する。R1の作業開始は別途承認を待つ。

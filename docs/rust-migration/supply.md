@@ -21,6 +21,7 @@ PowerShell 7.3以降でリポジトリ直下から、同じプロセスのPATH�
 $env:PATH = "$(Resolve-Path work/tools/bin);$env:PATH"
 Push-Location experiments/gpui
 try {
+    $ErrorActionPreference = 'Stop'
     $PSNativeCommandUseErrorActionPreference = $true
     cargo audit
     cargo deny --locked --config ../deny.toml check licenses bans sources
@@ -30,7 +31,7 @@ try {
 
 4候補ともdenyのライセンス、重複、取得元の検査に合格。重複警告と他候補だけに適用される例外の未使用警告がある。初回の設定誤りは完全一致の表記を `@=版` から `@版` に修正した。inventory.ps1は依存ツリー、重複、通知とEXE・SBOM・通知・lockのSHA-256対応表をwork下に保存する。各候補直下のSBOMとこれらの出力はGit管理外。4件でルート名と構成要素、通知の存在、4ファイル分のハッシュを確認した。CIに配布物や検査出力をアップロードしない。
 
-[RustSec](https://github.com/RustSec/advisory-db/tree/e38d1f9528843c0beafa140dfd9f646e74728dec)でcargo-auditの既知脆弱性は各0件。保守終了警告は別に扱う。GPUIでpasteとttf-parser、icedでttf-parser、Slintでchronoとpin-utilsのコンパイルを確認した。Slintのbincode、ttf-parserや複数候補のzbus_names、zvariant、zvariant_deriveはロック上の警告とWindowsでの利用を区別する。製品候補の決定前に逆依存と更新先を再確認する。例外で警告を消さない。
+[RustSec](https://github.com/RustSec/advisory-db/tree/e38d1f9528843c0beafa140dfd9f646e74728dec)を使った初回の `cargo audit --json` の保存結果（ローカルの `work/<候補>-audit.json`）で、脆弱性件数が各0件であることを確認した。保守終了警告は別に扱う。GPUIでpasteとttf-parser、icedでttf-parser、Slintでchronoとpin-utilsのコンパイルを確認した。Slintのbincode、ttf-parserや複数候補のzbus_names、zvariant、zvariant_deriveはロック上の警告とWindowsでの利用を区別する。製品候補の決定前に逆依存と更新先を再確認する。例外で警告を消さない。
 
 ## 通知に必要な追加確認
 

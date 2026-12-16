@@ -54,7 +54,13 @@ jobs:
             if ($bin.Count -ne 1) { throw 'Unexpected tool layout' }
             $bin[0].DirectoryName >> $env:GITHUB_PATH
           }
-      - run: rustc -Vv
+      - name: Verify compiler and host
+        run: |
+          $version = rustc -Vv
+          $version
+          if ($version -notcontains 'host: x86_64-pc-windows-msvc' -or $version -notcontains 'release: 1.100.1') {
+            throw 'Unexpected Rust host or release'
+          }
       - run: cargo fmt --all -- --check
       - run: cargo fetch --locked --target x86_64-pc-windows-msvc
       - run: cargo audit

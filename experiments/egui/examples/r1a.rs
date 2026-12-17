@@ -5,8 +5,15 @@ use eframe::egui;
 
 fn windows_fonts() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
-    let dir =
-        std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("Windows")).join("Fonts");
+    let Some(root) = std::env::var_os("SystemRoot") else {
+        eprintln!("SystemRoot missing. Using default fonts.");
+        return fonts;
+    };
+    let dir = std::path::PathBuf::from(root).join("Fonts");
+    if !dir.is_absolute() {
+        eprintln!("Invalid Windows fonts directory. Using default fonts.");
+        return fonts;
+    }
     for name in ["meiryo.ttc", "simsunb.ttf", "seguiemj.ttf"] {
         if let Ok(bytes) = std::fs::read(dir.join(name)) {
             fonts

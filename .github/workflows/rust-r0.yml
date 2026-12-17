@@ -67,6 +67,21 @@ jobs:
       - run: cargo deny --locked --config ../deny.toml check licenses bans sources
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --locked
+      - name: Check R1-A example and static CRT imports
+        if: matrix.gui == 'gpui' || matrix.gui == 'egui'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo test --locked --example r1a
+          $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
+          $env:CARGO_PROFILE_RELEASE_LTO = 'thin'
+          $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'
+          $env:CARGO_PROFILE_RELEASE_STRIP = 'symbols'
+          $target = 'x86_64-pc-windows-msvc'
+          $log = Join-Path $env:RUNNER_TEMP 'r1a-link.log'
+          cargo rustc --locked --release --target $target --example r1a -- --print link-args > $log
+          ../r1a/check-pe.ps1 -Exe "target/$target/release/examples/r1a.exe" -LinkLog $log
       - run: cargo build --locked
       - run: ../inventory.ps1
       - run: git diff --exit-code -- Cargo.lock

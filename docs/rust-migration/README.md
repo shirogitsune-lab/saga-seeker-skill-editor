@@ -2,9 +2,9 @@
 
 2026-12-16。対象は [Draft PR #13](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/pull/13) の `experimental/rust-gpui`。基点は `ff927caeff93ed57b794e986a3af67e9686595c7`。v2.3.0タグの `27b38bf9e85b216e183fd66ac2367c9b1ce6e4cd` との差は文書3件。現行Python版の引き継ぎと分けて管理する。
 
-再開時はAGENTS.mdに従い、既存worktree、ブランチ、未追跡ファイル、PRと検査結果を確認する。R0の結果を開発者がレビューするまでR1には進まない。GUI採用、全面移植、配布方式の変更、署名鍵の管理、更新機能の実装、統合、版確定、リリースは個別判断とする。
+**R0は受理済み。R1-Aは未承認・未着手。** 2026-12-17の補完案は[判断基準と実測値](decision.md)、[短期試験票と選定方法](trial.md)、[見積りと未解決事項](effort.md)の順に確認する。再開時はAGENTS.md、ブランチ、未追跡ファイル、PRと検査結果を確認する。
 
-- [GUI比較](gui.md)と[コア選定](core.md)は採用前の判断資料。GPUI Kitを先に検証し、必須操作や配布条件に不足があれば同じ試験を別候補で行う。
+- [GUI比較](gui.md)と[コア選定](core.md)はR0時点の調査。[部品と設定](widgets.md)、[代替案と対応OS](platform.md)を追加した。GPUI Kitとeguiを同じ条件で評価する。
 - [移行・受け入れ計画](plan.md)と[追加要件](delivery.md)でR1～R7の対象と停止条件を確認する。特に全候補でVCランタイム依存があり、単一EXEでの動作は未確定。アイコン原画はローカルの指定場所に置く。
 - [開発支援ツール](tools.md)と[依存検査](supply.md)に取得元、検査条件、通知補完、警告を記載した。
 
@@ -59,4 +59,4 @@ foreach ($name in 'gpui','iced','egui','slint') {
 - 5eef3d6の初回Rust CIでは4候補ともchannel内のターゲット指定をrustupが拒否した。5121183で版指定とホスト確認を分離し、再検証で4候補が成功した。[初回実行](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/49683017570)・[再検証](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/49683313926)
 - 9305a81のPython 3.11・3.13の公開テストは成功し、配布ジョブはスキップされた。[検査結果](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/49683842906)
 - edc65f5で依存検査とツール調査を記録した。追加要件は既存の実験計画に統合し、Superpowersの分離確認・計画実行・検証手順を併用した。既存の規約と開発者の承認範囲を優先する。
-- 9305a81からの作業を含め、基点からの差分とローカルの検証記録を規約・仕様の2軸で独立レビューした。未知データの保持、MSRVの比較、再構築時の失敗検出、監査JSONの出典を修正し、両軸の再レビューを通過した。R0は開発者レビューに提出する。R1の作業開始は別途承認を待つ。
+- 9305a81からの作業を含め、基点からの差分とローカルの検証記録を規約・仕様の2軸で独立レビューした。未知データの保持、MSRVの比較、再構築時の失敗検出、監査JSONの出典を修正し、両軸の再レビューを通過した。R0の成果は受理済み。R1-Aは補完案のレビューと別途承認を待つ。

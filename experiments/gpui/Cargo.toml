@@ -7,3 +7,6 @@ license = "MIT"
 
 [dependencies]
 gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component"] }
+
+[dev-dependencies]
+rfd = { version = "=0.18.0", default-features = false }

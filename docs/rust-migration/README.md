@@ -1,8 +1,17 @@
-# Rust移行実験 R0 引き継ぎ
+# Rust移行実験の再開案内
 
 2026-12-16。対象は [Draft PR #13](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/pull/13) の `experimental/rust-gpui`。基点は `ff927caeff93ed57b794e986a3af67e9686595c7`。v2.3.0タグの `27b38bf9e85b216e183fd66ac2367c9b1ce6e4cd` との差は文書3件。現行Python版の引き継ぎと分けて管理する。
 
-**R0は受理済み。R1-Aは未承認・未着手。** 2026-12-17の補完案は[判断基準と実測値](decision.md)、[短期試験票と選定方法](trial.md)、[見積りと未解決事項](effort.md)の順に確認する。再開時はAGENTS.md、ブランチ、未追跡ファイル、PRと検査結果を確認する。
+**R1-A実施中。** R0と[判断基準](decision.md)、[試験票](trial.md)、[工数と未解決事項](effort.md)は受理・承認済み。開始基準は `c5a56c532f2eeea37b15f5bb0a8c142e409a43d4`。今回の承認範囲は2候補の短期検証、共通規約、引き継ぎ、実験ブランチへのコミットとpush、Draft PR #13の継続。R1-B、比較候補追加、正式採用、製品移植、対応OS変更、鍵管理、更新実装、main統合、タグ、公開は未承認。記録だけを次のセッションの実行許可にしない。
+
+## 作業を引き継ぐとき
+
+1. 現担当が書き込みと実行中の処理を止め、変更・未追跡物・ローカル証跡を確認してから次の担当に渡す。別のツールでも `git worktree list --porcelain` の対象ブランチが指す既存ディレクトリを直接開く。同時編集、別checkoutの作成、自動整理、強制切替をしない。
+2. `git status --short --branch --ignored`、`git rev-parse HEAD`、`git ls-remote origin refs/heads/experimental/rust-gpui`、`git log -5 --oneline`、`git diff` と `git diff --cached` を照合する。記録以降の差や不明な作業があれば、上書き前に担当と範囲を確認する。最新の文書を含むSHAはGitから取得し、試験対象のSHAとは区別する。
+3. 下の再構築欄で既設環境を照合する。インストールやR0の再実行は通常の再開に不要。各候補内で `rustup show active-toolchain`、`rustc -Vv`、`cargo -V`、x64開発シェルで `$env:VCToolsVersion` と `$env:WindowsSDKVersion` を確認する。設定はプロセス内に限定する。実験の一時物は `work/`、検査ツールは `work/tools/bin/`、R1-A証跡は `work/r1a/`。未追跡の原画は[配布計画](delivery.md)、非公開試料は[既存規約](../../AGENTS.md)に従い今回使用しない。
+4. ツールの管理領域を離れる必要があれば、まず承認済みの変更だけをcommit・pushしてSHAを照合し、未コミット差分・未追跡物・無視対象の必要な証跡を個別に非公開で保全する。場所の変更は別途承認後に全担当を止め、既存worktreeを `git worktree move` で移す。移動後に上記の状態とローカル資材のハッシュを照合する。不一致なら削除・再作成せず停止する。通常のツール切替では移動不要。
+
+## R0の参照資料
 
 - [GUI比較](gui.md)と[コア選定](core.md)はR0時点の調査。[部品と設定](widgets.md)、[代替案と対応OS](platform.md)を追加した。GPUI Kitとeguiを同じ条件で評価する。
 - [移行・受け入れ計画](plan.md)と[追加要件](delivery.md)でR1～R7の対象と停止条件を確認する。特に全候補でVCランタイム依存があり、単一EXEでの動作は未確定。アイコン原画はローカルの指定場所に置く。
@@ -59,4 +68,4 @@ foreach ($name in 'gpui','iced','egui','slint') {
 - 5eef3d6の初回Rust CIでは4候補ともchannel内のターゲット指定をrustupが拒否した。5121183で版指定とホスト確認を分離し、再検証で4候補が成功した。[初回実行](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/49683017570)・[再検証](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/49683313926)
 - 9305a81のPython 3.11・3.13の公開テストは成功し、配布ジョブはスキップされた。[検査結果](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/49683842906)
 - edc65f5で依存検査とツール調査を記録した。追加要件は既存の実験計画に統合し、Superpowersの分離確認・計画実行・検証手順を併用した。既存の規約と開発者の承認範囲を優先する。
-- 9305a81からの作業を含め、基点からの差分とローカルの検証記録を規約・仕様の2軸で独立レビューした。未知データの保持、MSRVの比較、再構築時の失敗検出、監査JSONの出典を修正し、両軸の再レビューを通過した。R0の成果は受理済み。R1-Aは補完案のレビューと別途承認を待つ。
+- 9305a81からの作業を含め、基点からの差分とローカルの検証記録を規約・仕様の2軸で独立レビューした。未知データの保持、MSRVの比較、再構築時の失敗検出、監査JSONの出典を修正し、両軸の再レビューを通過した。R0の成果は受理済み。

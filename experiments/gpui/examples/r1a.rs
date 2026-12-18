@@ -14,6 +14,7 @@ use gpui_kit::{
 struct Probe {
     field: Entity<TextareaState>,
     result: &'static str,
+    dialog_open: bool,
 }
 
 impl Render for Probe {
@@ -40,12 +41,31 @@ impl Render for Probe {
                     .label(label)
                     .tab_index(i as isize + 2)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.result = if i == 0 {
-                            trial::check(&this.field.read(cx).value())
-                        } else {
-                            trial::choose(rfd::FileDialog::new().set_parent(window), i == 2)
-                        };
-                        cx.notify();
+                        if this.dialog_open {
+                            return;
+                        }
+                        if i == 0 {
+                            this.result = trial::check(&this.field.read(cx).value());
+                            cx.notify();
+                            return;
+                        }
+
+                        // The native modal loop dispatches cursor timers. Let the input
+                        // callback release its App borrow before entering that loop.
+                        let dialog = rfd::FileDialog::new().set_parent(window);
+                        this.dialog_open = true;
+                        cx.spawn(async move |view, cx| {
+                            if view.upgrade().is_none() {
+                                return;
+                            }
+                            let result = trial::choose(dialog, i == 2);
+                            let _ = view.update(cx, |this, cx| {
+                                this.dialog_open = false;
+                                this.result = result;
+                                cx.notify();
+                            });
+                        })
+                        .detach();
                     })),
             );
         }
@@ -71,6 +91,7 @@ fn main() {
             cx.new(|_| Probe {
                 field,
                 result: "未確認",
+                dialog_open: false,
             })
         })
         .detach_and_log_err(cx);

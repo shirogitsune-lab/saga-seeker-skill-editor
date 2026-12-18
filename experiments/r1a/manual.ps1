@@ -31,7 +31,12 @@ $launcher = $dest
 $arguments = @{}
 if ($Trace) {
     $launcher = (Get-Item "${env:ProgramFiles(x86)}/Windows Kits/10/Debuggers/x64/cdb.exe").FullName
-    $arguments.ArgumentList = "-sins -y `"$case`" -logo `"$case/modules.log`" -g -G `"$dest`""
+    # Continue past the initial breakpoint. At any later debugger stop, record
+    # the exception and stacks before quitting this debug session only.
+    'g', '.echo R1A_DEBUG_STOP', '.exr -1', '~* k 65', 'q' |
+        Set-Content -LiteralPath "$case/debug.txt" -Encoding ascii
+    $arguments.ArgumentList = "-sins -y `"$case`" -logo `"$case/modules.log`" -cf `"$case/debug.txt`" -G `"$dest`""
+    $arguments.RedirectStandardOutput = "$case/debug-output.txt"
 }
 $path = Join-Path $case.FullName 'results.csv'
 $rows = foreach ($item in '描画・選択・コピー・貼付','IME','Narrator・キーボード','DPI・表示・焦点','標準ダイアログ','単体動作') {
@@ -47,17 +52,30 @@ $rows | Export-Csv -LiteralPath $path -Encoding utf8BOM
 $oldTmp = $env:TMP
 $oldTemp = $env:TEMP
 try {
+    $p = $null
     $env:TMP = $env:TEMP = $temp.FullName
-    $p = Start-Process -FilePath $launcher -WorkingDirectory $cwd.FullName -PassThru @arguments
-    $answer = Read-Host '保存先の選択を確認したら open と入力してEnter。空の「日本語.txt」を用意します。不要ならEnter'
+    $p = Start-Process -FilePath $launcher -WorkingDirectory $cwd.FullName -PassThru -RedirectStandardError "$case/stderr.txt" @arguments
+    [void]$p.Handle
+    $answer = Read-Host '保存先の確認後は open で「日本語.txt」を用意。中止は stop。Enterのみなら画面を閉じるまで待ちます'
     if ($answer -eq 'open' -and !$p.HasExited) {
         [IO.File]::Open($sample, [IO.FileMode]::CreateNew).Dispose()
         '「開く」で日本語.txtを選択してください。'
     }
-    $p.WaitForExit()
+    if (!$p.HasExited -and ($answer -eq 'stop' -or !$p.WaitForExit(600000))) {
+        "Interrupted or timed out" | Set-Content -LiteralPath "$case/exit.txt"
+        throw 'Trial interrupted or timed out.'
+    }
     "Launcher exit $($p.ExitCode)" | Set-Content -LiteralPath "$case/exit.txt"
+    if ($Trace -and (Select-String -LiteralPath "$case/modules.log" -Pattern '^R1A_DEBUG_STOP\s*$' -Quiet)) {
+        'Debugger stopped' | Add-Content -LiteralPath "$case/exit.txt"
+        throw 'Debugger stopped. Check modules.log and stderr.txt.'
+    }
     if ($p.ExitCode -ne 0) { throw "Launcher exit $($p.ExitCode)" }
 } finally {
     $env:TMP = $oldTmp
     $env:TEMP = $oldTemp
+    if ($p) {
+        if (!$p.HasExited) { $p.Kill() }
+        $p.Dispose()
+    }
 }

@@ -35,3 +35,13 @@ assets/kanaria.ico
 *.temp
 *.bak
 *.zip
+
+# Rust prototypes. Keep Cargo.lock under version control.
+target/
+/experiments/**/local/
+/experiments/**/private_fixtures/
+/experiments/**/voice_presets.csv
+/experiments/**/*.cdx.json
+/experiments/**/*.dmp
+/experiments/**/*.log
+/experiments/**/.cargo/

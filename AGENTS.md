@@ -11,6 +11,7 @@ Before changing code, read these files in order:
 2. `docs/HANDOFF.md` for the current product and implementation state.
 3. Relevant decisions under `docs/adr/`.
 4. `README.md` for user-facing behavior and commands.
+5. For the Rust migration experiment, read [the restart guide](docs/rust-migration/README.md) before touching the worktree. Follow its links to the approved phase, trial limits and outstanding evidence.
 
 Treat the implementation and tests as the final authority when documentation disagrees.
 Surface the disagreement before changing behavior.
@@ -45,7 +46,13 @@ Surface the disagreement before changing behavior.
 
 Do not move HTML editing semantics into GUI widgets. GUI code should collect intent and delegate rendering to `core`.
 
-## Development Workflow
+## Rust experiment workflow
+
+Use the existing `experimental/rust-gpui` worktree and Draft PR #13. Coordinate a single writer before editing. Verify branch, local and remote revisions, pending files, toolchain and current authorization using the restart guide. A recorded decision does not grant permission to execute a later phase. Stop at the approved boundary or an applicable trial stop condition. Keep the Python product, private inputs and distribution workflows separate from the synthetic experiments.
+
+At each major handoff, verify that Git and the guide alone identify completed work, remaining checks, risks, approval boundaries and the next action. Document reproducible commands and evidence without private paths. Keep shared rules here. Tool-specific entry points should link here. If optional skills are unavailable, perform equivalent planning, focused tests, verification and independent review under these same rules.
+
+## Python product development workflow
 
 Install the project environment:
 

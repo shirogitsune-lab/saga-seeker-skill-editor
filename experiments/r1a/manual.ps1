@@ -48,7 +48,7 @@ $rows = foreach ($item in '描画・選択・コピー・貼付','IME','Narrator
 }
 $rows | Export-Csv -LiteralPath $path -Encoding utf8BOM
 "結果票 $path"
-"保存先選択 → 取消 → 再表示を先に確認してください。実際の保存はありません。"
+"今回は案内された項目だけを確認してください。結果はチャットで報告できます。"
 $oldTmp = $env:TMP
 $oldTemp = $env:TEMP
 try {
@@ -56,7 +56,7 @@ try {
     $env:TMP = $env:TEMP = $temp.FullName
     $p = Start-Process -FilePath $launcher -WorkingDirectory $cwd.FullName -PassThru -RedirectStandardError "$case/stderr.txt" @arguments
     [void]$p.Handle
-    $answer = Read-Host '保存先の確認後は open で「日本語.txt」を用意。中止は stop。Enterのみなら画面を閉じるまで待ちます'
+    $answer = Read-Host '通常は試験窓を閉じてEnter。中止は stop。「開く」の試験時だけ保存先確認後に open を入力'
     if ($answer -eq 'open' -and !$p.HasExited) {
         [IO.File]::Open($sample, [IO.FileMode]::CreateNew).Dispose()
         '「開く」で日本語.txtを選択してください。'

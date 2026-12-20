@@ -2,6 +2,8 @@
 
 2026-12-20、受理済みの基準は `e25bedc`。[GPU起動失敗の追試](gpu-startup.md)は診断版に限定した。実機版は据え置き、次は両者の100%・通常テーマ・Trial 1でキーボードとナレーターを確認する。
 
+[MITNC移行準備](mitnc.md)と[適用開始のADR案](../adr/0014-propose-mitnc-for-new-v3-work.md)は未承認の提案。現行のMIT、実際のパッケージ表示、第三者の検査条件は維持する。
+
 2026-12-16。対象は [Draft PR #13](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/pull/13) の `experimental/rust-gpui`。基点は `ff927caeff93ed57b794e986a3af67e9686595c7`。v2.3.0タグの `27b38bf9e85b216e183fd66ac2367c9b1ce6e4cd` との差は文書3件。現行Python版の引き継ぎと分けて管理する。
 
 **R1-Aは両候補とも総合未判定。推薦とR1-B開始は保留中。** 2026-12-17承認の[選定基準](decision.md)・[採点表](scoring.md)と、[改訂後の再評価](r1a.md)を参照する。12月18日15:18の異常はGPUI Kitの試行。GPUI Kitの試験EXEと手動ランチャーは `e19cb2c`、eguiのEXEは `ca6ecc3` が基準。GPUI Kitの修正後は100%・通常・Trial 1のTraceあり／なしで再発なし。絵文字の外観は採点せず、Unicode保全は必須とする。[実機手順](reproduce.md)に従い、両候補の100%・通常・Trial 1でIME、描画・編集、標準ダイアログは正常との報告を受けた。eguiのダイアログは以前の起動で確認済みで、ログとの対応は未確定。次はキーボードとNarratorを確認する。チャットの回答を担当AIが転記する。[追加検査](r1a-diagnostics.md)のGPU対処案は診断用コピーに限る。オフライン、障害時の安全性、追加ソフトの影響も残る。クリーン環境だけを理由に止めず、[隔離確認の要否](delivery.md)を候補ごとに判断する。

@@ -39,7 +39,7 @@ if ($Trace) {
     $arguments.RedirectStandardOutput = "$case/debug-output.txt"
 }
 $path = Join-Path $case.FullName 'results.csv'
-$rows = foreach ($item in '描画・選択・コピー・貼付','IME','Narrator・キーボード','DPI・表示・焦点','標準ダイアログ','単体動作') {
+$rows = foreach ($item in '描画・選択・コピー・貼付','IME','キーボード','DPI・表示・焦点','標準ダイアログ','単体動作') {
     [pscustomobject]@{
         Candidate=$Candidate; SHA256=$hash; RequestedScale=$Scale; RequestedTheme=$Theme
         Trial=$Trial; Trace=$Trace.IsPresent; Item=$item; ActualEnvironment=''

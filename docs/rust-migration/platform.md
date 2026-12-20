@@ -27,7 +27,7 @@ Qt 系で LGPLv3 を選ぶ場合は、対象モジュール、通知、対応ソ
 |---|---|---|
 | GPUI Kit 1.0.0 | [GPUI](https://gpui.rs/docs/platforms/windows/) は Win32、DirectWrite、Direct3D 11 を使い、最古の対象 OS での試験を求める。SDK 版から最低 OS は決まらない。 | 実 GPU とドライバーで描画、IME、支援技術を確認。 |
 | egui / eframe 0.38.0 | [eframe](https://github.com/emilk/egui) は Windows 対応。実験は glow。 | WGL/OpenGL が使えるか、旧 GPU とリモート環境で初期化と表示を確認。 |
-| iced 0.14.0 | [iced](https://github.com/iced-rs/iced) は Windows 対応。実験は tiny-skia。 | CPU 描画で高 DPI 時の応答と読み上げ対応を確認。 |
+| iced 0.14.0 | [iced](https://github.com/iced-rs/iced) は Windows 対応。実験は tiny-skia。 | CPU 描画で高 DPI 時の応答と焦点の視認性を確認。 |
 | Slint 1.19.1 | [Winit バックエンド](https://docs.slint.dev/latest/docs/slint/guide/backends-and-renderers/backend_winit/) は Windows 対応。実験はソフトウェア描画。 | 日本語フォント、IME、拡大率変更、AccessKit を確認。 |
 
 上記資料から4構成すべてに共通する Windows 10 の最低ビルド保証は確認できない。[既存の起動記録](README.md)は Windows 11 開発機での最小窓に限る。Windows 10 は全候補未検証。

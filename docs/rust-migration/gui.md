@@ -1,5 +1,7 @@
 # Rust 移行 R0：GUI 候補比較
 
+この文書はR0当時の調査記録。2026-12-20以降は[現行の判断基準](decision.md)を優先し、以下のNarrator関連の記述は参考情報として扱う。
+
 調査日：2026-12-16（JST）。R0 は採用決定ではなく、R1 の実機試験へ渡す判断資料である。対象は `experiments/gpui`、`experiments/iced`、`experiments/egui`、`experiments/slint` の独立 Cargo プロジェクトと、それぞれの `Cargo.lock` である。資料作成ではビルド・インストール・実機試験も追加実施していない。
 
 ## 読み方と証拠の範囲

@@ -1,5 +1,7 @@
 # R1-Aの試験票とR1-B以降の比較手順
 
+2026-12-21　eguiの残りの反復試験と並行比較は終了。以下の旧試験票は既存証跡の照合に使う。GPUI Kitの未判定は維持し、[R1-B計画案](r1b-plan.md)の承認前にTab診断や反復を開始しない。
+
 **2026-12-17改訂。** [選定基準](decision.md)と[単体動作の検査](delivery.md)を適用する。[旧試験票](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/blob/488215b/docs/rust-migration/trial.md)の時間枠は維持する。R1-B以降は別途承認を待つ。
 
 ## R1-A　各候補16人時まで

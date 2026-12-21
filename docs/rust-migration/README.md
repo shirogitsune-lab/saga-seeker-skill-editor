@@ -1,16 +1,25 @@
 # Rust移行実験の再開案内
 
-2026-12-21　**R1-B計画作成中。R1-B開始は未承認。** [計画案](r1b-plan.md)の承認だけが次の判断。対象はGPUI Kitに限定し、eguiの並行比較と残りの反復試験を終了した。下記の旧手順から試験を再開しない。実機版の変更・正式採用は未承認。
+## 2026-12-21　R1-B計画案を提出済み。開始は未承認
 
-2026-12-20、受理済みの基準は `e25bedc`。[GPU起動失敗の追試](gpu-startup.md)は診断版に限定した。実機版は据え置き、[GPUI Kitの編集欄でTabが空白入力になる](r1a.md)ため、同じ問題が予想される反復を保留する。次は対処案の検証範囲を決める。eguiの同条件の操作は正常。
+**次の判断は[計画案](r1b-plan.md)の承認・縮小・差戻し・中止だけ。** 計画の基準は `082e79f`、提出コミットは [252d316](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/252d316690d4248d68f6e5625e15c44526c82c15)。計画冒頭の「作成中」は提出時の表記。現在の先端と承認は再開時に確認する。今回の許可は引き継ぎまでで、過去の実行許可を引き継がない。
 
-[MITNC移行準備](mitnc.md)と[適用開始のADR案](../adr/0014-propose-mitnc-for-new-v3-work.md)は未承認の提案。現行のMIT、実際のパッケージ表示、第三者の検査条件は維持する。
+目的はSaga & Seeker用エディターをRustで完成させ、[成功条件](decision.md)を満たした場合にv3.0.0として統合すること。参照実装と継続案はPython/PySide6 [v2.3.0](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/tree/v2.3.0)。[共通規約](../../AGENTS.md)の参照順と[移行計画](plan.md)を守る。原本へ上書きせず、入力をバイト列として検証し、未編集部分を保つ。対応関係が不明なら読み取り専用にし、別名保存に失敗しても編集を保持する。
 
-2026-12-16。対象は [Draft PR #13](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/pull/13) の `experimental/rust-gpui`。基点は `ff927caeff93ed57b794e986a3af67e9686595c7`。v2.3.0タグの `27b38bf9e85b216e183fd66ac2367c9b1ce6e4cd` との差は文書3件。現行Python版の引き継ぎと分けて管理する。
+### 現在の判断と証跡
 
-**R1-Aは両候補とも総合未判定。推薦とR1-B開始は保留中。** 2026-12-17承認の[選定基準](decision.md)・[採点表](scoring.md)と、[改訂後の再評価](r1a.md)を参照する。12月18日15:18の異常はGPUI Kitの試行。GPUI Kitの試験EXEは `e19cb2c`、eguiのEXEは `ca6ecc3` が基準。GPUI Kitの修正後は100%・通常・Trial 1のTraceあり／なしで再発なし。絵文字の外観は採点せず、Unicode保全は必須とする。[実機手順](reproduce.md)に従い、両候補の100%・通常・Trial 1でIME、描画・編集、標準ダイアログは正常との報告を受けた。eguiのダイアログは以前の起動で確認済みで、ログとの対応は未確定。両候補のボタン間のTab移動と選択位置は[確認済み](r1a.md)。ナレーターは[任意・採点外](decision.md)。チャットの回答を担当AIが転記する。[追加検査](r1a-diagnostics.md)のGPU対処案は診断用コピーに限る。オフライン、障害時の安全性、追加ソフトの影響も残る。クリーン環境だけを理由に止めず、[隔離確認の要否](delivery.md)を候補ごとに判断する。
+- R0は受理済み。[R1-Aの結果と工数](r1a.md)は両候補とも総合未判定。100%・通常・Trial 1のIME、描画・編集、標準ダイアログは正常との報告。倍率・テーマ・反復、オフラインと追加ソフトへの依存などの未確認分は合格に数えない。12月18日の保存ダイアログ停止はGPUI Kitで発生し、修正後の同条件で再発なし。
+- 12月21日の開発者決定で次の検証対象をGPUI Kitだけに絞った。[採点](scoring.md)での勝利や正式採用を意味しない。eguiとの並行比較と残りの反復は終了。旧資料の両候補試験、ナレーター必須、絵文字の装飾評価、現行版以下のEXE容量という条件は適用しない。Unicode保全、キーボード、焦点、訂正、DPI、ハイコントラスト、[容量審査](decision.md)は維持する。
+- GPUI Kitはボタン間の移動が可能だが、空欄の複数行欄でTabを押すと空白が入る。[実機手順4](reproduce.md)と[原因・対処候補](r1a.md)を参照する。反復は保留。IME優先でTab・Shift+Tabを順逆移動に使い、字下げを分離する方針。計画承認後にも、診断コピーの作成・実行、実機EXEへの反映、代表画面・合成シートの試作には個別承認が必要。
+- [GPU起動失敗の通知](gpu-startup.md)と明示的な画面接続は診断版だけで確認。実機版は未変更で、編集中のデバイス喪失と未保存データの保護は未検証。[MITNC移行準備](mitnc.md)と[ADR 0014案](../adr/0014-propose-mitnc-for-new-v3-work.md)は未承認。現行MITを維持する。外部ツールへの資料送信やスキル導入を許可するものではない。
+- [試験票](trial.md)、[見積り](effort.md)、[段階別の承認条件](r1b-plan.md)を参照する。Aの残件を残して段階2へ進むには個別承認が要る。依存変更、R2正式採用、全面移行、main統合、タグ、公開も未承認。製品実装は未着手。
 
-R0と[判断基準](decision.md)、[試験票](trial.md)、[工数と未解決事項](effort.md)は受理・承認済み。開始基準は `c5a56c532f2eeea37b15f5bb0a8c142e409a43d4`。改訂時の承認範囲は2候補のR1-A再評価、必要な試験コード・スクリプト・CI、再ビルド・回帰検査、実機確認の準備と記録、実験ブランチへのコミットとpush、Draft PR #13の継続。R1-B、比較候補追加、正式採用、製品移植、対応OS変更、鍵管理、更新実装、main統合、タグ、公開は未承認。記録だけを次のセッションの実行許可にしない。
+### 作業場所とローカル記録
+
+[Draft PR #13](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/pull/13) の `experimental/rust-gpui` 専用worktreeを使う。以下はGitに含まれない。欠落時は再生成や削除の前に保全元を確認する。
+
+- [再現手順](reproduce.md)に実機版のビルド・静的解析・試験の手順がある。実機版は `work/r1a/{gpui,egui}-static/` 以下。試験票とEXEのSHAを照合し、診断版で代用しない。固定版は `experiments/rust-toolchain.toml`、各候補のCargo.tomlとCargo.lockで確認する。
+- `work/r1a/` 内の `manual-*/` は原票、`incident/` は停止時の証跡、`revision/modules.csv` はロード台帳、`continuation/` は初回実機報告と機械検査、`phase2/` はキーボードCSV・GPU診断・隔離ライセンス試験。生ログ、試験用EXE、未追跡の指示書や画像は公開しない。
 
 ## 作業を引き継ぐとき
 
@@ -21,11 +30,11 @@ R0と[判断基準](decision.md)、[試験票](trial.md)、[工数と未解決�
 
 ## R0の参照資料
 
-- [GUI比較](gui.md)と[コア選定](core.md)はR0時点の調査。[部品と設定](widgets.md)、[代替案と対応OS](platform.md)を追加した。GPUI Kitとeguiを同じ条件で評価する。
-- [移行・受け入れ計画](plan.md)と[追加要件](delivery.md)でR1～R7の対象と停止条件を確認する。特に全候補でVCランタイム依存があり、単一EXEでの動作は未確定。アイコン原画はローカルの指定場所に置く。
+- [GUI比較](gui.md)と[コア選定](core.md)はR0時点の調査。[部品と設定](widgets.md)、[代替案と対応OS](platform.md)を追加した。当時の候補比較は履歴として残す。
+- [移行・受け入れ計画](plan.md)と[追加要件](delivery.md)でR1～R7の対象と停止条件を確認する。R0の通常ビルドのVCランタイム依存と、R1-Aの静的CRT検査を区別する。アイコン原画はローカルの指定場所に置く。
 - [開発支援ツール](tools.md)と[依存検査](supply.md)に取得元、検査条件、通知補完、警告を記載した。
 
-## 再構築
+## R0の再構築（通常の引き継ぎでは実行不要）
 
 2026-12-15の実機はWindows 11 Home x64 build 26300、Core i7-13700F（24論理CPU）、メモリ約32 GiB、RTX 3060 Ti（32.0.16.1692）。Visual Studio Build Tools 2026 18.6.11822.322、MSVC 14.51.36231、Windows SDK 10.0.26100.0と10.0.28000.0を検出。12月16日の `vcvars64.bat` で既定のSDK 10.0.28000.0、MSVC 14.51.36231を確認した。12月15日のビルドログから個々のビルドで使ったSDKは特定できない。以後の比較では有効化した開発環境の `WindowsSDKVersion` と `VCToolsVersion` をビルドごとに記録する。Git 2.49.0.windows.1。CDB、WinDbg、GFlags、Application Verifierは既設。WSLディストリビューションの登録は確認できず、CMake、独立Clang、Ninjaの追加も不要だった。
 
@@ -53,7 +62,7 @@ foreach ($name in 'gpui','iced','egui','slint') {
 }
 ```
 
-## 検証結果
+## R0の検証結果
 
 4候補で整形、Clippy、テスト用コンパイル、ビルドが成功。cargo testのRustテストは各0件。動作の判定には合成文字列だけのウィンドウを使い、30秒以内の応答、2秒後の応答、閉じる操作から10秒以内の終了コード0を確認した。各3回の保存ログから集計した。GPUIは追加の試行もあり、ここでは最後の保存分を示す。
 
@@ -68,7 +77,9 @@ foreach ($name in 'gpui','iced','egui','slint') {
 
 変更前のPythonテスト12件、配布条件変更後の関連22件が隔離環境で成功。作業領域の制約で一時ディレクトリを利用できなかった試行は集計から除外し、同じ対象を専用worktreeで確認した。実験PR・同ブランチ手動実行で配布停止、通常PR・main・他ブランチ手動実行で従来どおりの5例を照合した。
 
-## 履歴と再開位置
+## 検証履歴
+
+実験の基点は `ff927ca`。実機版の基準はGPUI Kitが `e19cb2c`、eguiが `ca6ecc3`。R1-Aの記録は `e25bedc` まで受理済みで、`082e79f` にTab問題と残件を記録した。現行の再開位置は冒頭を参照する。
 
 [コミット一覧](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/pull/13/commits)と[検査一覧](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/pull/13/checks)で更新後の状態を照合する。文書だけのpushではRust検査を重複実行しない。
 

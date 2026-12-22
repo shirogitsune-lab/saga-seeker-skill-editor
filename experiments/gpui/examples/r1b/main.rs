@@ -9,6 +9,7 @@
 )]
 mod trial;
 
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     component::{
         ActiveTheme, Disableable, Theme, ThemeMode,
@@ -35,6 +36,8 @@ struct Probe {
     dialog: dialog::Dialog,
     _field_events: Subscription,
     other_open: bool,
+    backup_failed: bool,
+    font_warning: bool,
     run: Option<save::Run>,
     search: Entity<InputState>,
     order: order::Order,
@@ -196,6 +199,8 @@ impl Render for Probe {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = div()
             .id("form")
+            .max_w(px(840.))
+            .mx_auto()
             .overflow_y_scroll()
             .size_full()
             .bg(cx.theme().background)
@@ -204,7 +209,13 @@ impl Render for Probe {
             .flex_col()
             .p_4()
             .gap_3()
-            .child(Label::new("基本情報　基本設定（合成シート）"))
+            .child(Label::new("基本設定　合成データ専用・確定した入力は試験用フォルダーに残ります"))
+             .when(self.font_warning, |panel| {
+                panel.child(Label::new("Check Japanese fonts in Windows. 日本語の表示を確認してください。"))
+            })
+            .when(self.backup_failed, |panel| {
+                panel.child(Label::new("入力の控えを残せません。画面を閉じる前に本文をコピーし、空き容量と入力の長さを確認してください。"))
+            })
             .child(profile_input(&self.field));
         let mut actions = div().flex().flex_wrap().gap_2();
         for (i, label) in ["文字を確認", "原本を確認…", "別名で保存…"]
@@ -329,7 +340,13 @@ impl Render for Probe {
 
 fn open(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<Probe>)>> {
     gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-        let run = save::Run::new().ok();
+        let (run, result) = match save::Run::new() {
+            Ok(run) => (
+                Some(run),
+                "試験用フォルダーに edited.html または edited-数字.html で保存できます。",
+            ),
+            Err(error) => (None, save::setup_message(error.kind())),
+        };
         let field = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(4)
@@ -347,20 +364,25 @@ fn open(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<Probe>)>> {
                 cx.subscribe(&field, |this: &mut Probe, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
                         this.dialog.changed();
+                        let field = this.field.read(cx);
+                        if !field.is_composing() {
+                            this.backup_failed = this
+                                .run
+                                .as_mut()
+                                .is_none_or(|run| run.checkpoint(&field.value()).is_err());
+                        }
                         cx.notify();
                     }
                 });
             Probe {
                 field,
-                result: if run.is_some() {
-                    "試験用フォルダーに edited.html または edited-数字.html で保存できます。"
-                } else {
-                    "試験用の原本を作成できません。保存先の権限を確認してください。"
-                },
+                result,
                 run,
                 dialog: dialog::Dialog::default(),
                 _field_events: field_events,
                 other_open: false,
+                backup_failed: false,
+                font_warning: !has_japanese_font(&cx.text_system().all_font_names()),
                 search,
                 order: order::Order::default(),
                 _search_events: events,
@@ -384,15 +406,94 @@ fn open(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<Probe>)>> {
     })
 }
 
-fn main() {
-    gpui_kit::application().run(|cx| {
-        gpui_kit::init(cx);
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
+fn has_japanese_font(names: &[String]) -> bool {
+    names.iter().any(|name| {
+        matches!(
+            name.as_str(),
+            "Yu Gothic UI"
+                | "Yu Gothic"
+                | "Meiryo"
+                | "Meiryo UI"
+                | "MS Gothic"
+                | "游ゴシック"
+                | "メイリオ"
+                | "Noto Sans CJK JP"
+                | "Noto Sans JP"
+        )
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Startup {
+    Graphics,
+    Window,
+}
+impl Startup {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Graphics => {
+                "描画を開始できませんでした。再起動しても続く場合はグラフィックスの動作環境を確認してください。"
             }
-        })
-        .detach();
-        open(cx).detach_and_log_err(cx);
-    });
+            Self::Window => {
+                "編集画面を開けませんでした。他のアプリを閉じてから、もう一度起動してください。"
+            }
+        }
+    }
+}
+fn launch(#[cfg(test)] simulate: Option<Startup>) -> Option<Startup> {
+    let failure = std::rc::Rc::new(std::cell::Cell::new(Some(Startup::Graphics)));
+    let report = failure.clone();
+    gpui_kit::application()
+        .with_windowing(WindowingRequest::Headless)
+        .run(move |cx| {
+            let init =
+                cx.request_windowing(WindowingRequest::Windowed(GraphicalEnvironment::detect()));
+            cx.spawn(async move |cx| {
+                let connected = init.await.is_ok();
+                #[cfg(test)]
+                let connected = connected && simulate != Some(Startup::Graphics);
+                if !connected {
+                    cx.update(|cx| cx.quit());
+                    return;
+                }
+                report.set(Some(Startup::Window));
+                #[cfg(test)]
+                if simulate == Some(Startup::Window) {
+                    cx.update(|cx| cx.quit());
+                    return;
+                }
+                let opening = cx.update(|cx| {
+                    gpui_kit::init(cx);
+                    cx.on_window_closed(|cx, _| {
+                        if cx.windows().is_empty() {
+                            cx.quit();
+                        }
+                    })
+                    .detach();
+                    open(cx)
+                });
+                if opening.await.is_err() {
+                    cx.update(|cx| cx.quit());
+                    return;
+                }
+                report.set(None);
+            })
+            .detach();
+        });
+    failure.get()
+}
+fn main() -> std::process::ExitCode {
+    if let Some(error) = launch(
+        #[cfg(test)]
+        None,
+    ) {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("R1-B 起動エラー")
+            .set_description(error.message())
+            .show();
+        std::process::ExitCode::FAILURE
+    } else {
+        std::process::ExitCode::SUCCESS
+    }
 }

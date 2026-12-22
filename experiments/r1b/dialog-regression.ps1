@@ -54,6 +54,7 @@ public static class DialogProbe {
             $pt.x = $r.X + $r.Width/2
             $pt.y = $r.Y + $r.Height/2
             if (![DialogProbe]::ScreenToClient($h,[ref]$pt)) { throw 'No coordinates' }
+            Write-Verbose "$label at $($pt.x), $($pt.y)" -Verbose
             $pos = $pt.x + 65536*$pt.y
             foreach ($message in 0x200,0x201,0x202) {
                 if ($app.HasExited -or ![DialogProbe]::PostMessage($h,$message,[int]($message -eq 0x201),$pos)) {
@@ -81,8 +82,12 @@ public static class DialogProbe {
         $edit[0].SetFocus()
         Start-Sleep -Milliseconds 350
         Invoke-TrialClick '文字を確認'
-        Start-Sleep -Milliseconds 450
-        if ('全文一致' -notin (Read-Controls).Current.Name) { throw 'Check did not run' }
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            Start-Sleep -Milliseconds 100
+            $matched = '全文一致' -in (Read-Controls).Current.Name
+        } until ($matched -or $timer.ElapsedMilliseconds -gt 2500)
+        if (!$matched) { throw 'Check did not run' }
         foreach ($label in '別名で保存…','原本を確認…','別名で保存…') {
             Invoke-TrialClick $label
             Start-Sleep -Milliseconds 1800

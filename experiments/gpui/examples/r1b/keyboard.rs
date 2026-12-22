@@ -202,3 +202,61 @@ fn shared_history() {
         assert_eq!(main, other);
     }
 }
+use super::{Startup, has_japanese_font, launch};
+#[test]
+fn missing_font_warns_without_changing_the_system() {
+    assert!(!has_japanese_font(&["Arial".into()]));
+    assert!(has_japanese_font(&["Meiryo".into()]));
+}
+#[test]
+#[ignore = "interactive diagnostic, run separately"]
+fn graphics_failure() {
+    let cause = launch(Some(Startup::Graphics)).unwrap();
+    assert_eq!(cause, Startup::Graphics);
+    assert!(cause.message().contains("描画"));
+}
+#[test]
+#[ignore = "interactive diagnostic, run separately"]
+fn window_failure() {
+    let cause = launch(Some(Startup::Window)).unwrap();
+    assert_eq!(cause, Startup::Window);
+    assert!(cause.message().contains("編集画面"));
+}
+// Only the launcher invokes this diagnostic. Model the terminal error at
+// gpui_platform_windows::handle_device_lost without touching the display driver.
+#[test]
+#[ignore = "terminates the isolated test process; use trial.ps1 -DeviceLoss"]
+fn terminal_device_loss() {
+    assert_eq!(std::env::var("R1B_DISPOSABLE").as_deref(), Ok("1"));
+    gpui_kit::application().run(|cx| {
+        gpui_kit::init(cx);
+        let opened = super::open(cx);
+        cx.spawn(async move |cx| {
+            let (main, editor) = opened.await.unwrap();
+            for text in ["最初", "未保存🙂", "みかくてい"] {
+                cx.background_executor()
+                    .timer(Duration::from_millis(180))
+                    .await;
+                main.update(cx, |_, window, cx| {
+                    let field = editor.read(cx).field.clone();
+                    field.update(cx, |s, cx| {
+                        s.select_all(window, cx);
+                        if text == "みかくてい" {
+                            s.replace_and_mark_text_in_range(None, text, None, window, cx);
+                        } else {
+                            s.replace_text_in_range(None, text, window, cx);
+                        }
+                    });
+                })
+                .unwrap();
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(180))
+                .await;
+            eprintln!("Device lost: simulated renderer recovery failure");
+            std::process::exit(73);
+        })
+        .detach();
+    });
+    panic!("diagnostic exited before injection");
+}

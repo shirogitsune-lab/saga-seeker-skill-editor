@@ -103,8 +103,10 @@ pub(super) fn reload(raw: &str) -> Result<String, ReadOnly> {
     Ok(value)
 }
 
+pub(super) const MAX_BYTES: usize = 1024 * 1024;
+
 pub(super) fn patch(original: &str, value: &str) -> Result<String, ReadOnly> {
-    if reload(original)? != SAMPLE || value.len() > 1024 * 1024 {
+    if reload(original)? != SAMPLE || value.len() > MAX_BYTES {
         return Err(ReadOnly);
     }
     let mut edited = original.to_owned();

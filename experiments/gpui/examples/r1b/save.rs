@@ -2,14 +2,24 @@
 use super::sheet;
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Write},
+    io::{self, Seek, Write},
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
 static RUN: AtomicU64 = AtomicU64::new(0);
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq)]
+enum Fault {
+    Full,
+    Before,
+    After,
+}
+
 pub(super) struct Run {
+    #[cfg(test)]
+    fault: Option<Fault>,
     dir: PathBuf,
     // Sharing read access only pins the original against writes and renames
     // through aliases. Keep the previous output pinned through the next dialog.
@@ -17,6 +27,8 @@ pub(super) struct Run {
     _directory: File,
     last: Option<(PathBuf, File)>,
     uncertain: bool,
+    drafts: [File; 2],
+    revision: u64,
 }
 
 #[derive(Debug)]
@@ -48,8 +60,23 @@ impl Failure {
             Self::Io(e) if matches!(e.raw_os_error(), Some(32 | 33)) => {
                 "保存先が使用中です。閉じてから edited-2.html などの別名で保存してください。"
             }
+            Self::Io(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                "保存先が使用中か、書き込む権限がありません。閉じてから未使用の別名を選んでください。"
+            }
             Self::Io(_) => "保存できません。保存先の権限と空き容量を確認してください。",
         }
+    }
+}
+
+pub(super) fn setup_message(cause: io::ErrorKind) -> &'static str {
+    match cause {
+        io::ErrorKind::StorageFull => {
+            "試験用ファイルの空き容量が不足しています。容量を確保してから起動し直してください。"
+        }
+        io::ErrorKind::PermissionDenied => {
+            "試験用フォルダーに書き込めません。権限を確認してから起動し直してください。"
+        }
+        _ => "試験用ファイルを確認できません。試験用フォルダーを確認してから起動し直してください。",
     }
 }
 
@@ -85,13 +112,46 @@ impl Run {
         if fs::read_to_string(&path)? != sheet::sample() {
             return Err(io::ErrorKind::InvalidData.into());
         }
+        let draft = |name: &str| {
+            File::options()
+                .create_new(true)
+                .write(true)
+                .share_mode(1)
+                .open(dir.join(name))
+        };
+        let drafts = [draft("draft-a.txt")?, draft("draft-b.txt")?];
         Ok(Self {
+            drafts,
+            revision: 0,
             dir,
             _directory: directory,
             _original: original,
+            #[cfg(test)]
+            fault: None,
             last: None,
             uncertain: false,
         })
+    }
+
+    // An interrupted write must leave the previous confirmed edit readable.
+    // The launcher checks the declared byte length before recommending a slot.
+    pub(super) fn checkpoint(&mut self, value: &str) -> io::Result<()> {
+        if value.len() > sheet::MAX_BYTES {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let next = self
+            .revision
+            .checked_add(1)
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let file = &mut self.drafts[(self.revision % 2) as usize];
+        file.rewind()?;
+        file.set_len(0)?;
+        writeln!(file, "{next} {}", value.len())?;
+        file.write_all(value.as_bytes())?;
+        file.flush()?;
+        file.sync_all()?;
+        self.revision = next;
+        Ok(())
     }
 
     pub(super) fn directory(&self) -> &Path {
@@ -138,6 +198,10 @@ impl Run {
             .share_mode(1)
             .open(&tmp)?;
         let prepare = (|| -> Result<(), Failure> {
+            #[cfg(test)]
+            if self.fault == Some(Fault::Full) {
+                return Err(io::Error::from(io::ErrorKind::StorageFull).into());
+            }
             file.write_all(bytes.as_bytes())?;
             file.flush()?;
             file.sync_all()?;
@@ -152,6 +216,10 @@ impl Run {
         })();
         drop(file);
         let publish = prepare.and_then(|()| {
+            #[cfg(test)]
+            if self.fault == Some(Fault::Before) {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+            }
             if replace {
                 drop(self.last.take());
                 if let Err(e) = fs::rename(&tmp, &dest) {
@@ -170,6 +238,10 @@ impl Run {
         }
         publish?;
         self.uncertain = true;
+        #[cfg(test)]
+        if self.fault == Some(Fault::After) {
+            return Err(Failure::Unconfirmed);
+        }
         let saved = pinned(&dest).map_err(|_| Failure::Unconfirmed)?;
         let check = fs::read_to_string(&dest).map_err(|_| Failure::Unconfirmed)?;
         if check != bytes || sheet::reload(&check).as_deref().ok() != Some(value) {
@@ -244,5 +316,87 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(original).unwrap(), sheet::sample());
         assert_eq!(fs::read_to_string(source).unwrap(), sheet::sample());
+    }
+}
+#[cfg(test)]
+mod faults {
+    use super::*;
+    #[test]
+    fn initialization_failure_explains_how_to_retry() {
+        use io::ErrorKind::*;
+        for (cause, detail) in [
+            (StorageFull, "空き容量"),
+            (PermissionDenied, "権限"),
+            (InvalidData, "確認できません"),
+        ] {
+            let message = setup_message(cause);
+            assert!(message.contains(detail) && message.contains("起動"));
+        }
+    }
+    #[test]
+    fn incomplete_or_oversized_snapshot_keeps_previous_text() {
+        let mut run = Run::new().unwrap();
+        run.checkpoint("最初").unwrap();
+        run.checkpoint("未保存🙂").unwrap();
+        assert!(run.checkpoint(&"x".repeat(sheet::MAX_BYTES + 1)).is_err());
+        run.drafts[0].set_len(0).unwrap();
+        let path = run.dir.join("draft-b.txt");
+        drop(run);
+        assert_eq!(fs::read_to_string(path).unwrap(), "2 13\n未保存🙂");
+    }
+    #[test]
+    fn before_and_after_publication_have_different_retry_rules() {
+        for fault in [Fault::Full, Fault::Before, Fault::After] {
+            let mut run = Run::new().unwrap();
+            let dest = run.destination();
+            run.save(&dest, "前").unwrap();
+            run.fault = Some(fault);
+            let failed = run.save(&dest, "後").unwrap_err();
+            if fault == Fault::Full {
+                assert!(failed.message().contains("空き容量"));
+            }
+            assert!(!run.dir.join("writing.tmp").exists());
+            assert_eq!(
+                fs::read_to_string(run.dir.join("original.html")).unwrap(),
+                sheet::sample()
+            );
+            let got = sheet::reload(&fs::read_to_string(&dest).unwrap()).unwrap();
+            run.fault = None;
+            if fault == Fault::After {
+                assert_eq!(got, "後");
+                assert!(matches!(failed, Failure::Unconfirmed));
+                assert!(matches!(
+                    run.save(&dest, "再試行"),
+                    Err(Failure::Unconfirmed)
+                ));
+            } else {
+                assert_eq!(got, "前");
+                run.save(&dest, "後").unwrap();
+            }
+        }
+    }
+    #[test]
+    fn locked_output_survives_then_retry_with_a_new_name() {
+        let mut run = Run::new().unwrap();
+        let dest = run.destination();
+        run.save(&dest, "前").unwrap();
+        let lock = pinned(&dest).unwrap();
+        let error = run.save(&dest, "後").unwrap_err();
+        assert!(error.message().contains("使用中"), "{error:?}");
+        drop(lock);
+        assert_eq!(
+            sheet::reload(&fs::read_to_string(dest).unwrap()).unwrap(),
+            "前"
+        );
+        let retry = run.dir.join("edited-2.html");
+        run.save(&retry, "後").unwrap();
+        assert_eq!(
+            sheet::reload(&fs::read_to_string(retry).unwrap()).unwrap(),
+            "後"
+        );
+        assert_eq!(
+            fs::read_to_string(run.dir.join("original.html")).unwrap(),
+            sheet::sample()
+        );
     }
 }

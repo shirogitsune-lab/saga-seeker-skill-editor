@@ -11,7 +11,7 @@ mod trial;
 
 use gpui_kit::{
     component::{
-        ActiveTheme, Disableable,
+        ActiveTheme, Disableable, Theme, ThemeMode,
         button::Button,
         input::{
             IndentInline, Input, InputEvent, InputState, OutdentInline, Textarea, TextareaState,
@@ -21,16 +21,20 @@ use gpui_kit::{
     *,
 };
 
+mod dialog;
 #[cfg(test)]
 mod keyboard;
 mod order;
+mod picture;
 mod save;
 mod sheet;
 
 struct Probe {
     field: Entity<TextareaState>,
     result: &'static str,
-    dialog_open: bool,
+    dialog: dialog::Dialog,
+    _field_events: Subscription,
+    other_open: bool,
     run: Option<save::Run>,
     search: Entity<InputState>,
     order: order::Order,
@@ -120,9 +124,79 @@ impl Probe {
     }
 }
 
+struct Other {
+    field: Entity<TextareaState>,
+    picture: Option<Entity<picture::Picture>>,
+}
+
+impl Render for Other {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .p_4()
+            .gap_2()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(Label::new("基本設定（元の画面と共有）"))
+            .child(profile_input(&self.field))
+            .child(div().flex_1().min_h_0().children(self.picture.clone()))
+    }
+}
+
+fn open_other(
+    field: Entity<TextareaState>,
+    cx: &mut App,
+) -> Task<Result<(AnyWindowHandle, Entity<Other>)>> {
+    gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+        window.focus(&field.focus_handle(cx), cx);
+        let guard = field.clone();
+        window.on_window_should_close(cx, move |_, cx| !guard.read(cx).is_composing());
+        let picture = picture::Picture::new().map(|p| cx.new(|_| p));
+        cx.new(|_| Other { field, picture })
+    })
+}
+
+impl Probe {
+    fn compare(&mut self, cx: &mut Context<Self>) {
+        if self.other_open || self.dialog.busy() {
+            return;
+        }
+        if self.field.read(cx).is_composing() {
+            self.result = "変換を確定または取り消してください。";
+            cx.notify();
+            return;
+        }
+        self.other_open = true;
+        cx.notify();
+        let task = open_other(self.field.clone(), cx);
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |this, cx| match result {
+                Ok((_, other)) => {
+                    cx.observe_release(&other, |this, _, cx| {
+                        this.other_open = false;
+                        cx.notify();
+                    })
+                    .detach();
+                }
+                Err(_) => {
+                    this.other_open = false;
+                    this.result = "別の画面を開けません。元の画面で編集を続けられます。";
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+}
+
 impl Render for Probe {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = div()
+            .id("form")
+            .overflow_y_scroll()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
@@ -140,9 +214,9 @@ impl Render for Probe {
             actions = actions.child(
                 Button::new(label)
                     .label(label)
-                    .disabled(i != 0 && (self.dialog_open || self.run.is_none()))
+                    .disabled(i != 0 && (self.dialog.busy() || self.run.is_none()))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.dialog_open {
+                        if this.dialog.busy() {
                             return;
                         }
                         if i == 0 {
@@ -172,7 +246,11 @@ impl Render for Probe {
                             .set_directory(&dir)
                             .set_file_name(name)
                             .add_filter("合成シート", &["html"]);
-                        this.dialog_open = true;
+                        let Some(ticket) = this.dialog.begin() else {
+                            return;
+                        };
+                        let owner = window.window_handle();
+                        let focus = window.focused(cx);
                         cx.notify();
                         cx.spawn(async move |view, cx| {
                             if view.upgrade().is_none() {
@@ -184,14 +262,15 @@ impl Render for Probe {
                                 dialog.pick_file()
                             };
                             let _ = view.update(cx, |this, cx| {
-                                this.dialog_open = false;
+                                let current = this.dialog.finish(ticket);
                                 this.result = match (choice, this.run.as_mut()) {
                                     (None, _) => "取り消しました",
                                     (Some(path), _) if i == 1 => {
                                         trial::selected(Some(&path), &dir.join(name))
                                     }
                                     (Some(_), _)
-                                        if this.field.read(cx).is_composing()
+                                        if !current
+                                            || this.field.read(cx).is_composing()
                                             || this.field.read(cx).value() != value =>
                                     {
                                         "入力が変わりました。内容を確認して再度保存してください。"
@@ -204,6 +283,9 @@ impl Render for Probe {
                                 };
                                 cx.notify();
                             });
+                            if let Some(focus) = focus {
+                                let _ = owner.update(cx, |_, window, cx| window.focus(&focus, cx));
+                            }
                         })
                         .detach();
                     })),
@@ -213,6 +295,35 @@ impl Render for Probe {
             .child(actions)
             .child(Label::new(self.result))
             .child(self.places(cx))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        Button::new("other")
+                            .label("別窓で編集・画像を試す…")
+                            .disabled(self.other_open || self.dialog.busy())
+                            .on_click(cx.listener(|this, _, _, cx| this.compare(cx))),
+                    )
+                    .child(
+                        Button::new("theme")
+                            .label(if cx.theme().is_dark() {
+                                "ライト表示"
+                            } else {
+                                "ダーク表示"
+                            })
+                            .on_click(|_, window, cx| {
+                                let mode = if cx.theme().is_dark() {
+                                    ThemeMode::Light
+                                } else {
+                                    ThemeMode::Dark
+                                };
+                                Theme::change(mode, Some(window), cx);
+                                cx.refresh_windows();
+                            }),
+                    ),
+            )
     }
 }
 
@@ -226,12 +337,19 @@ fn open(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<Probe>)>> {
         });
         window.focus(&field.focus_handle(cx), cx);
         let search = cx.new(|cx| InputState::new(window, cx));
-        cx.new(|cx| {
+        let view = cx.new(|cx| {
             let events = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify()
                 }
             });
+            let field_events =
+                cx.subscribe(&field, |this: &mut Probe, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.dialog.changed();
+                        cx.notify();
+                    }
+                });
             Probe {
                 field,
                 result: if run.is_some() {
@@ -240,12 +358,29 @@ fn open(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<Probe>)>> {
                     "試験用の原本を作成できません。保存先の権限を確認してください。"
                 },
                 run,
-                dialog_open: false,
+                dialog: dialog::Dialog::default(),
+                _field_events: field_events,
+                other_open: false,
                 search,
                 order: order::Order::default(),
                 _search_events: events,
             }
-        })
+        });
+        let owner = view.downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            owner
+                .update(cx, |this, cx| {
+                    if this.dialog.busy() || this.other_open || this.field.read(cx).is_composing() {
+                        this.result = "変換を終了し、ダイアログと別窓を閉じてください。";
+                        cx.notify();
+                        false
+                    } else {
+                        true
+                    }
+                })
+                .unwrap_or(true)
+        });
+        view
     })
 }
 

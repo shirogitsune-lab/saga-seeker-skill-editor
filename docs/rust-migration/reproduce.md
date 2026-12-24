@@ -1,13 +1,26 @@
 # 実験の再現手順
 
-## 2026-12-24　現行の段階6～8検証対象EXEの起動・照合手順
+## 2026-12-24　現行の基本情報代表画面（版C `34760756…`）の起動・照合手順
 
-段階5正式合格およびAUD-08・09反映後（コミット `4e43940f21f4b6aa632cbcb1295db449c6229d65`）の現行release版は `work/r1b/target/x86_64-pc-windows-msvc/release/examples/r1b.exe` である。起動前に以下のSHA-256を照合し、過去版（`42658AD9…` や `899B3D16…`）と取り違えないこと。
+外観調整後の代表画面（版C、コミット `ccc29f8e39aab96cf7b17d15b94b4db9db98e721`）は `work/r1b/profile-c/r1b.exe`（または最新の `work/r1b/target/x86_64-pc-windows-msvc/release/examples/r1b.exe`）である。起動前に以下のSHA-256を照合する。版A（`EF17CD06…`）と版B（`91119459…`）は比較用として別保管している。
 
 ```powershell
-$exe = 'work/r1b/target/x86_64-pc-windows-msvc/release/examples/r1b.exe'
-if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -ne 'EF17CD061FCBC66AAB041BC7F2905217707FB36FD982ADE66E5E6F639E901890') { throw '現行の段階6～8検証対象EXEではありません' }
+$exe = 'work/r1b/profile-c/r1b.exe'
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -ne '34760756C3425649336004844F5477F26A6E3F6173A79B0D532747840B8F1965') { throw '現行の版C EXEではありません' }
 pwsh -NoProfile -File ./experiments/r1b/trial.ps1
+```
+
+交互測定および自己試験の再現コマンド（既存CSVの上書きを防ぐため毎回新しい `-OutputCsv` を指定する）:
+
+```powershell
+pwsh -NoProfile -File ./experiments/r1b/test-bench-stage8.ps1
+pwsh -NoProfile -File ./experiments/r1b/compare-profile-perf.ps1 `
+    -BeforeExe 'work/r1b/profile-after/r1b.exe' `
+    -BeforeSha256 '91119459B89444FF5F535C21F5506D63CFAE4DE075B819D93D67723064B03FAB' `
+    -AfterExe 'work/r1b/profile-c/r1b.exe' `
+    -AfterSha256 '34760756C3425649336004844F5477F26A6E3F6173A79B0D532747840B8F1965' `
+    -BeforeLabel 'B' -AfterLabel 'C' `
+    -OutputCsv "work/r1b/stage8/bc-$(Get-Date -Format 'yyyyMMdd-HHmmss').csv" -Runs 30
 ```
 
 段階8の予備測定スクリプトおよび自己試験は以下を使用する。`R1B_STAGE8_RUST_CSV` は毎回新しい出力先を指定し、実行後に元の値へ戻す。
@@ -98,8 +111,10 @@ R1-Bは[試験票](trial.md)の代表条件と手動回数を使う。後半のR
 | 2026-12-24 監査修正版（`3f5aedb`） | 診断用テストEXE | `D31C881BEBF954CF519AE478FE9F89A6DAC0AB857F348C581D1D33A9ECB00E45` | AUD-02～05修正後 |
 | 段階6～8 検証対象（`4e43940` / 変更前基準） | release版（静的CRT） | `EF17CD061FCBC66AAB041BC7F2905217707FB36FD982ADE66E5E6F639E901890` | 24,884,736 B。`work/r1b/profile-before/r1b.exe` に保全 |
 | 段階6～8 検証対象（`4e43940` / AUD-09反映後） | 診断用テストEXE | `E02C6CA2614C5AEA4E4AB758E8EF11E2B8DC8C95F6CF3B79B8E6A8B813DE0436` | 通常16件＋個別8件＋模擬終了73を確認 |
-| 基本情報 代表画面（`3a458e2` / 変更後） | release版（静的CRT） | `91119459B89444FF5F535C21F5506D63CFAE4DE075B819D93D67723064B03FAB` | 25,006,080 B。`work/r1b/profile-after/r1b.exe` に保全 |
-| 基本情報 代表画面（`3a458e2` / 変更後） | 診断用テストEXE | `A856A55C176B7505D96594E3222AE73485E6FB9EA835210ED2784E88CEB46982` | 通常18件＋個別8件＋模擬終了73を確認 |
+| 基本情報 代表画面（`3a458e2` / 版B・調整前） | release版（静的CRT） | `91119459B89444FF5F535C21F5506D63CFAE4DE075B819D93D67723064B03FAB` | 25,006,080 B。`work/r1b/profile-after/r1b.exe` に保全 |
+| 基本情報 代表画面（`3a458e2` / 版B・調整前） | 診断用テストEXE | `A856A55C176B7505D96594E3222AE73485E6FB9EA835210ED2784E88CEB46982` | 通常18件＋個別8件＋模擬終了73を確認 |
+| 基本情報 代表画面（`ccc29f8` / 版C・調整後） | release版（静的CRT） | `34760756C3425649336004844F5477F26A6E3F6173A79B0D532747840B8F1965` | 25,042,944 B。`work/r1b/profile-c/r1b.exe` に保全 |
+| 基本情報 代表画面（`ccc29f8` / 版C・調整後） | 診断用テストEXE | `6DD92CB5EF9DDF5F47F1359F35E894CB00CBA6C85A29C098B4FCFFB8BD0CFF23` | 通常18件＋個別8件＋模擬終了73を確認 |
 
 再構築前に既存のEXE、試験記録、test-path.txtを保全する。今回の自動試験は下記のうち依存監査を除く。既存の監査記録は段階7の監査と区別する。
 

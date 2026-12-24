@@ -5,8 +5,8 @@
 [Draft PR #13](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/pull/13) の `experimental/rust-gpui` について、開発者の判断により段階6～8の残件を後続工程へ正式移管し、**段階6・7・8を試作範囲で正式合格**とした（再監査基点 `e3e0d632d5748f76d4d76cc9321da451301a70fa`）。製品の配布可否やR5の性能目標達成を意味するものではない。
 
 1. **AUD-18～20補完**: `save::faults::bench_checkpoint_and_save` の試行ごとCSV追記・フラッシュ化、`bench-stage8.ps1` の対象EXE・期待SHA-256必須照合と無編集終了30回対応、変更前EXE（`EF17CD06…`）の別ディレクトリ保全を実施した。
-2. **基本情報 代表画面の試作（実装・回帰・交互比較完了、独立監査待ち）**: v2.3.0の画面例（`04-profile-comparison.png`）を基準に、上部概要・6タブ・左側（読取専用名前・プロフィール比較・別窓・性格キーワード参照）・右側（合成キャラクター画像）・下部固定ステータスバーと別名保存・3テーマ切替を既存のGPUI Component部品で実装した（`3a458e2b`、EXE `91119459…`、通常18件＋個別8件＋模擬終了73＋`dialog-regression.ps1`・`close.ps1`全件合格）。
-3. **変更前後の交互比較**: [compare-profile-perf.ps1](../../experiments/r1b/compare-profile-perf.ps1) で変更前EXE（`EF17CD06…`）と変更後EXE（`91119459…`）を交互に各30回測定し、全標本を [r1b-profile-comparison.csv](data/r1b-profile-comparison.csv) に公開した（本文欄特定 +2.97 ms、WS +2.32 MiB、Private +5.80 MiB、終了時間・I/O・ハンドル差はほぼなし）。本格的な最適化とR2以降は未承認のため着手しない。
+2. **基本情報 代表画面（版C `ccc29f8e`、回帰・交互比較・AUD-21～25完了、独立監査待ち）**: v2.3.0の画面例（`04-profile-comparison.png`）を継承し、狭幅折返し・内側枠コントラスト・ハイコントラスト枠・`[警告]`表示を調整した（EXE `34760756…`、25,042,944 B、通常18件＋個別8件＋模擬終了73＋`dialog-regression.ps1`・`close.ps1`全件合格、合成画像 [r1b-profile-c-light-100.png](assets/r1b-profile-c-light-100.png)）。
+3. **AUD-21～25補完と交互比較**: 測定器の既存CSV保護・詳細時刻記録・引数分離を修正し（`bf5edcd`）、前回の約2秒差が測定器側のUIA `SetFocus()` 待機でありアプリ／I/O起因ではないこと（`KEY_TO_DRAFT_MS` 中央値3.5～3.9 ms）を実証した。A対B・B対C各30回交互比較の全標本（[A対B CSV](data/r1b-ab-comparison.csv)・[B対C CSV](data/r1b-bc-comparison.csv)・[版C Rust実測CSV](data/r1b-c-rust-bench.csv)）と最適化候補2件を[試験票](trial.md)に記録した。本格的な最適化とR2以降は未承認のため着手しない。
 4. [ADR 0015](../adr/0015-v3-gpui-agpl.md)のRust・GPUI Kit・Windows 11 x64・v2.3.0デザイン継承・単一EXE・新規自作部分への[AGPL適用準備](agpl.md)および[旧版の将来手順](legacy-releases.md)を維持する。現行MITと公開状態は変更しない。
 
 ### レビュー・変更管理と承認の境界

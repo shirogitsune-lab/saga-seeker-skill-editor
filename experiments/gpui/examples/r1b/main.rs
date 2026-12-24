@@ -31,6 +31,39 @@ mod picture;
 mod save;
 mod sheet;
 
+const V230_TABS: [&str; 6] = [
+    "基本情報",
+    "ステータス",
+    "スキル",
+    "性格キーワード",
+    "思い出",
+    "ボイス・追加アイコン",
+];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Appearance {
+    Light,
+    Dark,
+    HighContrast,
+}
+
+impl Appearance {
+    fn next(self) -> Self {
+        match self {
+            Self::Light => Self::Dark,
+            Self::Dark => Self::HighContrast,
+            Self::HighContrast => Self::Light,
+        }
+    }
+    fn button_label(self) -> &'static str {
+        match self {
+            Self::Light => "テーマ: ライト",
+            Self::Dark => "テーマ: ダーク",
+            Self::HighContrast => "テーマ: ハイコントラスト",
+        }
+    }
+}
+
 struct Probe {
     field: Entity<TextareaState>,
     result: &'static str,
@@ -43,6 +76,8 @@ struct Probe {
     search: Entity<InputState>,
     order: order::Order,
     _search_events: Subscription,
+    preview_image: Option<std::sync::Arc<Image>>,
+    appearance: Appearance,
 }
 
 fn profile_input(field: &Entity<TextareaState>) -> impl IntoElement {
@@ -407,87 +442,339 @@ impl Probe {
 
 impl Render for Probe {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let panel = div()
-            .id("form")
-            .max_w(px(840.))
-            .mx_auto()
-            .overflow_y_scroll()
-            .size_full()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .flex()
-            .flex_col()
-            .p_4()
-            .gap_3()
-            .child(Label::new("基本設定　合成データ専用・確定した入力は試験用フォルダーに残ります"))
-             .when(self.font_warning, |panel| {
-                panel.child(Label::new("Check Japanese fonts in Windows. 日本語の表示を確認してください。"))
-            })
-            .when(self.backup_failed, |panel| {
-                panel.child(Label::new("入力の控えを残せません。画面を閉じる前に本文をコピーし、空き容量と入力の長さを確認してください。"))
-            })
-            .when(self.save_uncertain(), |panel| {
-                panel.child(Label::new("保存先が更新された可能性があります。保存先の内容を確認してください。この実行中は再保存できません。必要な編集内容は閉じる前にコピーしてください。"))
-            })
-            .child(profile_input(&self.field));
-        let mut actions = div().flex().flex_wrap().gap_2();
-        for (i, label) in ["文字を確認", "原本を確認…", "別名で保存…"]
-            .into_iter()
-            .enumerate()
-        {
-            let disabled = match i {
-                0 => false,
-                1 => self.dialog.busy() || self.run.is_none(),
-                _ => !self.can_start_save(),
-            };
-            actions = actions.child(Button::new(label).label(label).disabled(disabled).on_click(
-                cx.listener(move |this, _, window, cx| {
-                    if this.dialog.busy() {
-                        return;
-                    }
-                    if i == 0 {
-                        this.result = trial::check(&this.field.read(cx).value());
-                        cx.notify();
-                        return;
-                    }
+        let dirty = {
+            let baseline = self.run.as_ref().map_or(trial::SAMPLE, save::Run::baseline);
+            self.field.read(cx).value().as_ref() != baseline
+        };
+        let status_badge = if self.run.is_none() {
+            "● 保存不可（初期化失敗）"
+        } else if self.save_uncertain() {
+            "● 保存結果不明（再保存不可）"
+        } else if dirty {
+            "● 未保存の変更あり"
+        } else {
+            "● 正常（変更なし）"
+        };
+        let hc = self.appearance == Appearance::HighContrast;
+        let card_bg = if hc {
+            cx.theme().background
+        } else {
+            cx.theme().secondary
+        };
+        let border_col = if hc {
+            cx.theme().foreground
+        } else {
+            cx.theme().border
+        };
 
-                    this.pick(if i == 1 { Pick::Inspect } else { Pick::Save }, window, cx);
-                }),
-            ));
-        }
-        panel
-            .child(actions)
-            .child(Label::new(self.result))
-            .child(self.places(cx))
+        // Top summary & file-operations bar (v2.3.0 hierarchy)
+        let top_bar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .p_3()
+            .rounded_md()
+            .border_1()
+            .border_color(border_col)
+            .bg(card_bg)
             .child(
                 div()
                     .flex()
-                    .gap_2()
+                    .flex_col()
+                    .gap_1()
+                    .child(Label::new("合成キャラクター（R1-B 代表画面試作）"))
+                    .child(Label::new(
+                        "合成シート（基本設定1項目のみ保存対象） | スキル枠: 1/6（読み取り専用） | 性格キーワード: 0/6 件",
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
                     .flex_wrap()
+                    .gap_2()
+                    .child(Button::new("open-html").label("HTMLファイルを開く").disabled(true))
+                    .child(Button::new("new-sheet").label("新規作成").disabled(true))
+                    .child(Button::new("import-md").label("Markdownから新規作成").disabled(true))
+                    .child(Button::new("export-md").label("Markdownを書き出す").disabled(true)),
+            );
+
+        // 6-tab bar in exact v2.3.0 order (only 基本情報 is active)
+        let mut tabs = div().flex().flex_wrap().gap_2();
+        for (idx, tab_name) in V230_TABS.into_iter().enumerate() {
+            if idx == 0 {
+                tabs = tabs.child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .border_2()
+                        .border_color(cx.theme().primary)
+                        .bg(card_bg)
+                        .child(Label::new(tab_name)),
+                );
+            } else {
+                tabs = tabs.child(Button::new(tab_name).label(tab_name).disabled(true));
+            }
+        }
+
+        // Left column: read-only character name + profile comparison + trial search/reorder
+        let name_card = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_3()
+            .rounded_md()
+            .border_1()
+            .border_color(border_col)
+            .bg(card_bg)
+            .child(Label::new("キャラクター"))
+            .child(Label::new(
+                "名前（読み取り専用・試作対象外）: 合成キャラクター",
+            ));
+
+        let profile_card = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_3()
+            .rounded_md()
+            .border_1()
+            .border_color(border_col)
+            .bg(card_bg)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(Label::new("プロフィール比較（基本設定のみ編集・保存可能）")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_3()
                     .child(
-                        Button::new("other")
-                            .label("別窓で編集・画像を試す…")
-                            .disabled(self.other_open || self.dialog.busy())
-                            .on_click(cx.listener(|this, _, _, cx| this.compare(cx))),
+                        div()
+                            .flex_1()
+                            .min_w(px(280.))
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(Label::new("基本設定（編集対象）"))
+                            .child(profile_input(&self.field))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .child(Button::new("文字を確認").label("文字を確認").on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            if this.dialog.busy() {
+                                                return;
+                                            }
+                                            this.result =
+                                                trial::check(&this.field.read(cx).value());
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(
+                                        Button::new("other")
+                                            .label("別窓で編集・画像を試す…")
+                                            .disabled(self.other_open || self.dialog.busy())
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| this.compare(cx)),
+                                            ),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(190.))
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .p_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(border_col)
+                            .child(Label::new("右側の項目: 性格"))
+                            .child(Label::new("（読み取り専用・R1-B対象外）")),
+                    )
+                    .child(
+                        div()
+                            .w(px(190.))
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .p_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(border_col)
+                            .child(Label::new("選択中の性格キーワード"))
+                            .child(Label::new("（参照表示・未選択 0/6）")),
+                    ),
+            )
+            .child(self.places(cx));
+
+        // Right column: character image card (synthetic preview only; replacement disabled)
+        let mut image_card = div()
+            .w(px(230.))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded_md()
+            .border_1()
+            .border_color(border_col)
+            .bg(card_bg)
+            .child(Label::new("キャラクター画像"));
+        if let Some(image) = self.preview_image.clone() {
+            image_card = image_card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(border_col)
+                    .child(img(image).w(px(144.)).h(px(96.))),
+            );
+        }
+        image_card = image_card
+            .child(Label::new("合成画像（読み取り専用・保存対象外）"))
+            .child(
+                Button::new("replace-img")
+                    .label("画像を差し替える")
+                    .disabled(true),
+            )
+            .child(
+                Button::new("reload-img")
+                    .label("プレビューを再読込")
+                    .disabled(true),
+            );
+
+        let main_body = div()
+            .id("form")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .p_3()
+            .gap_3()
+            .child(top_bar)
+            .child(tabs)
+            .when(self.font_warning, |panel| {
+                panel.child(Label::new(
+                    "Check Japanese fonts in Windows. 日本語の表示を確認してください。",
+                ))
+            })
+            .when(self.backup_failed, |panel| {
+                panel.child(Label::new(
+                    "入力の控えを残せません。画面を閉じる前に本文をコピーし、空き容量と入力の長さを確認してください。",
+                ))
+            })
+            .when(self.save_uncertain(), |panel| {
+                panel.child(Label::new(
+                    "保存先が更新された可能性があります。保存先の内容を確認してください。この実行中は再保存できません。必要な編集内容は閉じる前にコピーしてください。",
+                ))
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_start()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(480.))
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(name_card)
+                            .child(profile_card),
+                    )
+                    .child(image_card),
+            );
+
+        // Fixed bottom status bar with Save As on the right (v2.3.0 layout)
+        let status_bar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .border_t_1()
+            .border_color(border_col)
+            .bg(card_bg)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
+                    .child(Label::new(status_badge))
+                    .child(Label::new(self.result)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        Button::new("原本を確認…")
+                            .label("原本を確認…")
+                            .disabled(self.dialog.busy() || self.run.is_none())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.dialog.busy() {
+                                    return;
+                                }
+                                this.pick(Pick::Inspect, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("別名で保存…")
+                            .label("別名で保存…")
+                            .disabled(!self.can_start_save())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.dialog.busy() {
+                                    return;
+                                }
+                                this.pick(Pick::Save, window, cx);
+                            })),
                     )
                     .child(
                         Button::new("theme")
-                            .label(if cx.theme().is_dark() {
-                                "ライト表示"
-                            } else {
-                                "ダーク表示"
-                            })
-                            .on_click(|_, window, cx| {
-                                let mode = if cx.theme().is_dark() {
-                                    ThemeMode::Light
-                                } else {
-                                    ThemeMode::Dark
+                            .label(self.appearance.button_label())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.appearance = this.appearance.next();
+                                let mode = match this.appearance {
+                                    Appearance::Light => ThemeMode::Light,
+                                    Appearance::Dark | Appearance::HighContrast => ThemeMode::Dark,
                                 };
                                 Theme::change(mode, Some(window), cx);
                                 cx.refresh_windows();
-                            }),
+                                cx.notify();
+                            })),
                     ),
-            )
+            );
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(main_body)
+            .child(status_bar)
     }
 }
 
@@ -539,6 +826,8 @@ fn open(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<Probe>)>> {
                 search,
                 order: order::Order::default(),
                 _search_events: events,
+                preview_image: picture::Picture::sample_image(),
+                appearance: Appearance::Light,
             }
         });
         let owner = view.downgrade();

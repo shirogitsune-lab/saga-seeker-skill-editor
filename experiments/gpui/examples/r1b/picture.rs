@@ -18,6 +18,11 @@ impl Picture {
     pub(super) fn preview(&self) -> (u8, bool) {
         (self.zoom, self.cropped)
     }
+    pub(super) fn sample_image() -> Option<Arc<Image>> {
+        bitmap(false)
+            .ok()
+            .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Bmp, bytes)))
+    }
     pub(super) fn new() -> Option<Self> {
         let raster = |crop| {
             bitmap(crop)

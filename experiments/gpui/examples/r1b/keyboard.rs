@@ -61,7 +61,6 @@ fn keyboard_round_trip() {
                 "space",
                 "tab",
                 "tab",
-                "tab",
                 "filter",
                 "tab",
                 "space",
@@ -119,7 +118,7 @@ fn keyboard_round_trip() {
     for row in rows.iter() {
         eprintln!("{row:?}");
     }
-    assert_eq!(rows.len(), 27);
+    assert_eq!(rows.len(), 26);
     for (ix, expected) in [
         (1, ""),
         (2, ""),
@@ -139,8 +138,8 @@ fn keyboard_round_trip() {
     }
     assert_eq!(rows[3].3, "入力してください");
     assert_eq!(rows[20].3, "日本語のみ一致");
-    assert!(rows[23].4);
-    assert_eq!(rows[26].5, ["森の泉", "港町", "森の道"]);
+    assert!(rows[22].4);
+    assert_eq!(rows[25].5, ["森の泉", "港町", "森の道"]);
 }
 #[test]
 #[ignore = "requires an interactive Windows desktop"]
@@ -245,11 +244,28 @@ fn shared_history() {
         assert_eq!(main, other);
     }
 }
-use super::{Startup, close_prompt, has_japanese_font, launch};
+use super::{Appearance, Startup, V230_TABS, close_prompt, has_japanese_font, launch};
 #[test]
 fn missing_font_warns_without_changing_the_system() {
     assert!(!has_japanese_font(&["Arial".into()]));
     assert!(has_japanese_font(&["Meiryo".into()]));
+}
+#[test]
+fn v230_basic_screen_keeps_tab_order_and_theme_cycle() {
+    assert_eq!(
+        V230_TABS,
+        [
+            "基本情報",
+            "ステータス",
+            "スキル",
+            "性格キーワード",
+            "思い出",
+            "ボイス・追加アイコン",
+        ]
+    );
+    assert_eq!(Appearance::Light.next(), Appearance::Dark);
+    assert_eq!(Appearance::Dark.next(), Appearance::HighContrast);
+    assert_eq!(Appearance::HighContrast.next(), Appearance::Light);
 }
 #[test]
 fn close_prompt_matches_save_availability() {

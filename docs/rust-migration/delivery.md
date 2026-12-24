@@ -4,15 +4,15 @@
 
 2026-12-16。R0の調査結果と後続の受け入れ条件。[移行案](plan.md)の各工程に追加する。仕様の確定、鍵の作成、製品への組み込みは行っていない。
 
-## 2026-12-24　段階6（R1-B単一EXE独立動作検証）の結果
+## 2026-12-24　段階6（R1-B単一EXE独立動作検証）の結果と訂正
 
-段階5正式合格およびAUD-08・09反映後の固定コミット `4e43940f21f4b6aa632cbcb1295db449c6229d65`（Rustコード `d86f59233c498bda8735e425afd90b05e44b9d26`）から、主系列release構成（Rust 1.100.1、`x86_64-pc-windows-msvc`、MSVC `14.51.36231`、Windows SDK `10.0.28000.0`、`Cargo.lock` SHA-256 `3BDBFCA33397B3003CAFD2A1DD5628ADAD2B75DB0F4C75D5C4EBC400C5D096A6`、`opt-level=3`、`lto=thin`、`codegen-units=1`、`strip=symbols`、`debug=0`、`incremental=false`、`panic=unwind`、`-C target-feature=+crt-static`）で `r1b.exe` を構築し検証した。
+**判定案: 一部未判定のため段階6の正式合格は保留（機械検査・単体起動・操作回帰は確認済み、オフライン・通信隔離は未判定）。** 段階5正式合格およびAUD-08・09反映後の固定コミット `4e43940f21f4b6aa632cbcb1295db449c6229d65`（Rustコード `d86f59233c498bda8735e425afd90b05e44b9d26`）から、主系列release構成（Rust 1.100.1、`x86_64-pc-windows-msvc`、MSVC `14.51.36231`、Windows SDK `10.0.28000.0`、`Cargo.lock` SHA-256 `3BDBFCA33397B3003CAFD2A1DD5628ADAD2B75DB0F4C75D5C4EBC400C5D096A6`、`opt-level=3`、`lto=thin`、`codegen-units=1`、`strip=symbols`、`debug=0`、`incremental=false`、`panic=unwind`、`-C target-feature=+crt-static`）で `r1b.exe` を構築し検証した。
 
 - **検証対象EXE**: SHA-256 `EF17CD061FCBC66AAB041BC7F2905217707FB36FD982ADE66E5E6F639E901890`、サイズ `24,884,736` B（約24.88 MB）。
-- **PE・静的CRT検査（`check-pe.ps1`）**: **合格**。通常インポート26件（すべてWindows標準DLL）、遅延インポート0件、リンク引数で `/defaultlib:libcmt` を確認し `msvcrt`・`VCRUNTIME140*`・`MSVCP140*`・`CONCRT140`・Python・Qtへの依存なし。
-- **単体起動と動的ロード**: 空ディレクトリへ `r1b.exe` 単体のみを配置し、最小PATH（`C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem`）・標準権限で「配置ディレクトリ起動」と「別作業ディレクトリ起動」の両方を確認（いずれも終了値0、全78モジュールが `C:\Windows\` 配下かつ有効署名）。`msvcp_win.dll`・`icu.DLL`・`icuuc.dll`・`Microsoft.Internal.WarpPal.dll` はOS標準部品、`nvgpucomp64.dll` 等5件は正規NVIDIAドライバー（`32.0.16.1692`）、`nvspcap64.dll`（`11.0.9.251`）はPC固有の常駐ソフトによる注入であり必須依存ではない。
+- **PE・静的CRT検査（`check-pe.ps1`）**: **合格**。`dumpbin /imports` で通常インポート26件（すべてWindows標準DLL）、`dumpbin /headers` で遅延インポート0件、リンク引数（`work/r1b/stage6/r1b-link.log`）で `/defaultlib:libcmt` を確認し `msvcrt`・`VCRUNTIME140*`・`MSVCP140*`・`CONCRT140`・Python・Qtへの依存なし。
+- **単体起動と時点別ロードDLL台帳**: 空ディレクトリへ `r1b.exe` 単体のみを配置し、最小PATH（`C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem`）・標準権限で「配置ディレクトリ起動」と「別作業ディレクトリ起動」の両方を確認（いずれも終了値0）。起動後約800 ms時点のプロセス一覧（`$p.Modules`、時点別スナップショットであり起動から終了までの連続ModLoad記録ではない）で全78モジュールが `C:\Windows\` 配下かつ有効署名であることを確認した（ローカル台帳 `work/r1b/stage6/loaded-modules.csv`）。内訳はWindows標準部品（`msvcp_win.dll`・`icu.DLL`・`icuuc.dll`・`Microsoft.Internal.WarpPal.dll` 等）72件、正規NVIDIAドライバー（`32.0.16.1692`）5件、PC固有の常駐ソフト注入（`nvspcap64.dll` `11.0.9.251`、必須性未確認・任意注入扱い）1件である。操作中に一時ロード・アンロードされるDLLの連続観測は未実施（未判定）。
 - **操作回帰**: 同じ固定EXEで `dialog-regression.ps1`（保存・原本確認・保存の取消と復帰）および `close.ps1`（無編集保存、編集後取消、上書き拒否・承諾、破棄、原本不変）がすべて成功した。
-- **通信・オフライン**: 単体起動中の対象プロセスでTCP/UDPソケットは0件だった。ただし、PC全体のネットワーク遮断やファイアウォール変更は禁止条件のため、完全隔離ネットワーク下でのオフライン完遂とパケット単位のDNS観測は**未判定**とする。
+- **通信・オフライン（未判定）**: 時点別チェック（`Get-NetTCPConnection` / `Get-NetUDPEndpoint`）で対象プロセスのTCP/UDPソケットは0件だったが、短時間の外部接続やDNS照会を取りこぼし得るため、これだけで「通信なし」とは判定しない。本機はWindows 11 Homeのため `WindowsSandbox.exe` が未導入であり、PC全体の通信遮断やファイアウォール変更も禁止されている。完全隔離ネットワーク下でのオフライン完遂とパケット単位のDNS観測は**未判定**とし、R5～R6の隔離検証環境への移管候補とする（詳細は[試験票の移管候補表](trial.md#stage6-8-transfers)）。
 
 ## R0で確認した原画像とストレージ
 

@@ -1,10 +1,22 @@
 # 実験の再現手順
 
+## 2026-12-24　現行の段階6～8検証対象EXEの起動・照合手順
+
+段階5正式合格およびAUD-08・09反映後（コミット `4e43940f21f4b6aa632cbcb1295db449c6229d65`）の現行release版は `work/r1b/target/x86_64-pc-windows-msvc/release/examples/r1b.exe` である。起動前に以下のSHA-256を照合し、過去版（`42658AD9…` や `899B3D16…`）と取り違えないこと。
+
+```powershell
+$exe = 'work/r1b/target/x86_64-pc-windows-msvc/release/examples/r1b.exe'
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -ne 'EF17CD061FCBC66AAB041BC7F2905217707FB36FD982ADE66E5E6F639E901890') { throw '現行の段階6～8検証対象EXEではありません' }
+pwsh -NoProfile -File ./experiments/r1b/trial.ps1
+```
+
+段階8の予備測定スクリプトおよび自己試験は `pwsh -NoProfile -File ./experiments/r1b/test-bench-stage8.ps1`、`pwsh -NoProfile -File ./experiments/r1b/bench-stage8.ps1`、およびRustの `cargo test --locked --offline --example r1b -- --ignored --exact save::faults::bench_checkpoint_and_save --nocapture` を使用する。
+
 <a id="manual-ad"></a>
 
-## 2026-12-23　先行残件の実機確認票
+## 2026-12-23　過去の実機確認用（A修正版 `42658AD9…` の履歴）
 
-[今回の試験結果](trial.md#current-ad)を参照する。Windows 11 x64・標準権限・PowerShell 7.3以降で専用worktree直下から開始する。対象は `work/r1b/target/x86_64-pc-windows-msvc/release/examples/r1b.exe`。下のSHA-256と一致しない場合は起動せず対象を照合する。
+**注意**: 以下は2026-12-23のA修正版（コミット `0cbb32e`、SHA-256 `42658AD9…`）による12月24日実機確認の記録をたどるための履歴手順であり、現行の段階6～8検証には上節の `EF17CD06…` を使用する。[試験結果](trial.md#current-ad)を参照する。Windows 11 x64・標準権限・PowerShell 7.3以降で専用worktree直下から開始した。対象は旧 `r1b.exe`（`work/r1b/stage5-release/r1b.exe` へ退避済み）。
 
 ```powershell
 $exe = 'work/r1b/target/x86_64-pc-windows-msvc/release/examples/r1b.exe'

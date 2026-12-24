@@ -11,14 +11,21 @@
 
 ロック全体の外部パッケージでcrates.io取得元とSHA-256欄を確認した。最後の列はWindows向けmetadataのtargetsから数えた。任意依存も含み、実行数とは異なる。例としてSlintのmetadataにはskia-bindingsがあるが、今回のソフトウェア描画構成のコンパイル記録にはない。GPUIのD3D11、Slintの生成コード、eguiのフォント、各候補のOS連携をR1の実機検証とR6の同梱物照合で追跡する。マクロとビルドスクリプトはビルド中に実行され得るため、CIは読み取り権限、認証情報を残さないcheckout、公開可能な入力だけを使う。
 
-## 2026-12-24　段階7（GPUI固定構成の依存・権利・実リンク監査）の結果
+## 2026-12-24　段階7（GPUI固定構成の依存・権利・実リンク監査）の結果と訂正
 
-段階6の対象構成（`experiments/gpui/Cargo.lock` SHA-256 `3BDBFCA33397B3003CAFD2A1DD5628ADAD2B75DB0F4C75D5C4EBC400C5D096A6`、`gpui-kit =1.0.0` `gpui-pre`＋`component`、dev依存 `rfd =0.18.0`）をWindows x64向けに棚卸しした。依存の追加・更新・削除は行っていない。
+**判定案: 調査作業は完了、正式合格は保留（段階6のオフライン検証が未判定であり、実バイナリ含有の全クレート個別証明と上流NOTICE本文精査はR3/R6で継続）。** 段階6の対象構成（`experiments/gpui/Cargo.lock` SHA-256 `3BDBFCA33397B3003CAFD2A1DD5628ADAD2B75DB0F4C75D5C4EBC400C5D096A6`、`gpui-kit =1.0.0` `gpui-pre`＋`component`、dev依存 `rfd =0.18.0`）をWindows x64向けに棚卸しした。依存の追加・更新・削除は行っていない。
 
-- **依存構成の分類**: `Cargo.lock` 全738パッケージ（本体込み）のうち、`x86_64-pc-windows-msvc` で解決されるのは **440パッケージ**（残る298件はmacOS/Linux等向けでWindowsビルドに含まれない）。Windows解決分のうちビルドスクリプト持ち53件、proc-macro 42件、`links` 指定4件（`gpui-fast`、`gpui-kit-assets`、`rayon-core`、`wasm-bindgen-shared`）。
-- **セキュリティ・保守性**: `cargo deny`（licenses・bans・sources）は合格。ローカルRustSec DB（1,650件、オフライン実行）の `cargo audit` で脆弱性 **0件**、保守停止警告5件。うちWindowsビルドに到達するのは `paste@1.0.15`（proc-macro、ビルド時のみ、`gpui-component` 経由）と `ttf-parser@0.25.1`（実行時、`gpui` 経由）の2件で、`zbus_names`・`zvariant`・`zvariant_derive` の3件はLinux専用のためWindows対象外と確定した。
-- **ライセンスとAGPL整合**: Windows解決440件はすべて寛容型SPDXライセンス（`MIT OR Apache-2.0` 207件、`MIT` 71件、`Apache-2.0 OR MIT` 39件、`Apache-2.0` 26件、`Unicode-3.0` 22件、`Unlicense OR MIT` 17件、`BSD-2/3-Clause`・`Zlib`・`0BSD`・`CC0-1.0`・`BSL-1.0` 等）で、コピーレフト・不明ライセンスは0件。将来のv3新規自作部分への `AGPL-3.0-only` 適用と矛盾しない（各上流の著作権表示・Apache-2.0 NOTICEの保持は必要）。
-- **SBOM・通知・実リンク照合**: ローカル `work/r1b/stage7/` に CycloneDX 1.5 SBOM（438コンポーネント、SHA-256 `22CCE6BECA03CA30502AD9FCAB0995F39A7BCA046CC4B93EF9A9CF721A91156D`）および `cargo-about` 通知（260,882 B、SHA-256 `22F9212C08560CCA70AB2217719145ED9901EED40A13D7EC8D43025D8ABEBA`）を生成し、段階6のPEインポート26件・動的ロード78件と照合した。ゲーム由来データ・ボイスカタログ・未確認原画（`assets/app_icon_v3.png`）は本試作EXEに含まれない。R3本格実装・R6正式配布前の権利確認残件は[権利台帳](agpl.md)で管理する。
+- **成果物ハッシュ照合（AUD-14 訂正）**: 前回記載した `notices.txt` のSHA-256は転記時に `7B` の2桁が欠落し62桁になっていたため、元ファイルから `Get-FileHash -Algorithm SHA256` で再計算し64桁へ訂正した（2026-12-24）。
+  - `r1b.exe`（24,884,736 B）: `EF17CD061FCBC66AAB041BC7F2905217707FB36FD982ADE66E5E6F639E901890`
+  - `Cargo.lock`（195,502 B）: `3BDBFCA33397B3003CAFD2A1DD5628ADAD2B75DB0F4C75D5C4EBC400C5D096A6`
+  - `notices.txt`（260,882 B）: `22F9212C08560CCA70AB22177B719145ED9901EED40A13D7EC8D43025D8ABEBA`
+  - `r0-gpui.cdx.json`（528,544 B）: `22CCE6BECA03CA30502AD9FCAB0995F39A7BCA046CC4B93EF9A9CF721A91156D`
+- **Windows解決440件とSBOM438件の双方向差分（AUD-13）**: `cargo metadata --locked --filter-platform x86_64-pc-windows-msvc` の解決結果（440件）と CycloneDX 1.5 SBOM の `components`（438件）を `name@version` で双方向比較した結果、SBOM側にのみ存在する項目は0件、`metadata` 側にのみ存在する項目は以下の2件と確定した。
+  1. `r0-gpui@0.0.0`（ルート本体パッケージ。SBOMでは `metadata.component` に格納され `components` 配列には含まれない）
+  2. `rfd@0.18.0`（`Cargo.toml` の `[dev-dependencies]`。`cargo cyclonedx` の既定動作ではdev依存を除外するが、`examples/r1b/main.rs` ではリンク対象であるため、製品版では通常依存へ移しSBOMへ明示収録する必要がある）
+- **依存解決・コンパイル・リンク入力・実行時ロードの区別**: `Cargo.lock` 738件のうちWindows解決は440件（非Windows 298件除外、ビルドスクリプト53件、proc-macro 42件、`links` 4件: `gpui-fast`・`gpui-kit-assets`・`rayon-core`・`wasm-bindgen-shared`）。`r1b-link.log` のリンカー入力では標準ライブラリ等の `.rlib` 19件とネイティブ `.lib` 7件（`dbghelp.lib`・`gpui.lib`・`kernel32.lib`・`ntdll.lib`・`synchronization.lib`・`userenv.lib`・`ws2_32.lib`）を確認した。thin LTO で中間オブジェクト（`*.rcgu.o`）へ結合されるため、PEインポート26件や実行時DLL 78件の一覧だけでは静的に含まれた全Rustクレートを個別証明できない（根拠の限界として明記）。
+- **セキュリティ・保守性**: `cargo deny`（licenses・bans・sources）合格。ローカルRustSec DB（1,650件、オフライン実行のため最新脆弱性の網羅は未保証）の `cargo audit` で脆弱性 **0件**、保守停止警告5件。Windows到達は `paste@1.0.15`（proc-macro、ビルド時のみ、`gpui-component` 経由）と `ttf-parser@0.25.1`（実行時、`gpui` 経由）の2件、`zbus_names`・`zvariant`・`zvariant_derive` の3件はLinux専用でWindows対象外と確定。
+- **ライセンスと権利の限界**: Windows解決440件のSPDX識別子はすべて寛容型（`MIT OR Apache-2.0` 207件、`MIT` 71件、`Apache-2.0 OR MIT` 39件、`Apache-2.0` 26件、`Unicode-3.0` 22件、`Unlicense OR MIT` 17件等、コピーレフト・不明0件）。ただしSPDX集計だけではAGPL-3.0-onlyとの整合や再配布可否を確定できないため、各上流の著作権表示・Apache-2.0 NOTICE本文・ゲーム由来データ・ボイスカタログ・未確認原画（`assets/app_icon_v3.png`）の最終精査は[権利台帳](agpl.md)およびR3/R6で継続する。
 
 ## 検査の再現
 

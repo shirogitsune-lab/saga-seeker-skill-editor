@@ -1,5 +1,7 @@
 # Rust 移行 R0：GUI 候補比較
 
+**2026-12-23　GPUI Kitを正式採用し、他候補との比較を終了した。** [ADR 0015](../adr/0015-v3-gpui-agpl.md)と[改訂計画](r1b-plan.md#revision)を優先する。以下は当時の記録であり、旧条件は適用しない。
+
 この文書はR0当時の調査記録。2026-12-20以降は[現行の判断基準](decision.md)を優先し、以下のNarrator関連の記述は参考情報として扱う。
 
 調査日：2026-12-16（JST）。R0 は採用決定ではなく、R1 の実機試験へ渡す判断資料である。対象は `experiments/gpui`、`experiments/iced`、`experiments/egui`、`experiments/slint` の独立 Cargo プロジェクトと、それぞれの `Cargo.lock` である。資料作成ではビルド・インストール・実機試験も追加実施していない。

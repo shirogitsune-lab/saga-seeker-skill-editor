@@ -169,6 +169,33 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Mode onefile
 
 ## ライセンスと権利表記
 
-本プロジェクトの自作ソースコードは [MIT License](LICENSE) で公開しています。同梱する第三者ライブラリには、それぞれのライセンスが適用されます。ゲーム由来の名称、説明、定義、ボイスカタログなどのデータはMIT Licenseの対象に含まれません。
+現行のPython版（v2.3.0まで）と公開済みのRust試作の自作ソースコードは [MIT License](LICENSE) で公開しています。同梱する第三者ライブラリには、それぞれのライセンスが適用されます。ゲーム由来の名称、説明、定義、ボイスカタログなどのデータはMIT Licenseの対象に含まれません。
 
 Saga & Seekerおよび関連するコンテンツの権利は各権利者に帰属します。本プロジェクトは相互運用を目的とした非公式ツールであり、ゲームの開発元・販売元との提携や公認を示すものではありません。
+
+v3.0.0では、権利を確認した新規の自作部分に GNU Affero General Public License version 3 only（`AGPL-3.0-only`）を採用します。本格実装の開始時に対象を明示して適用する予定です。既にMITで公開した部分の許諾は維持します。[移行の範囲と手順](docs/rust-migration/agpl.md)を参照してください。
+
+## AIによる学習利用について
+
+本プロジェクトの作者は、自らが権利を持つソースコード、文書、その他の制作物を、
+作者の明示的な同意なく生成AIの学習、追加学習、蒸留、評価用データセットの作成に
+使用しないようお願いします。
+
+特に、Anthropic, PBCおよびその関連組織がこれらの目的で本プロジェクトの
+制作物を利用することに反対します。
+
+この声明は作者の意思と要望を示すものです。各バージョンに適用される
+ライセンスに追加の条件を課すものではなく、MITまたはAGPL-3.0-onlyに
+基づく利用者の権利を制限しません。
+
+## Statement on AI Training
+
+Please do not use the author’s source code, documentation, or other original
+materials in this project for generative AI training, fine-tuning, distillation,
+or the creation of evaluation datasets without the author’s explicit consent.
+
+In particular, the author objects to such use by Anthropic, PBC and its affiliates.
+
+This statement expresses the author’s wishes. It adds no conditions to the
+license applicable to any version and does not restrict rights granted under
+the MIT License or AGPL-3.0-only.

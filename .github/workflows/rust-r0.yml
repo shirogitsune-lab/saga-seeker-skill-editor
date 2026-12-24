@@ -82,6 +82,18 @@ jobs:
           $log = Join-Path $env:RUNNER_TEMP 'r1a-link.log'
           cargo rustc --locked --release --target $target --example r1a -- --print link-args > $log
           ../r1a/check-pe.ps1 -Exe "target/$target/release/examples/r1a.exe" -LinkLog $log
+      - name: Run R1-B regression tests
+        if: matrix.gui == 'gpui'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $stdout = cargo test --locked --example r1b
+          $stdout
+          $matched = @($stdout | Select-String -Pattern '^test result: ok\. (\d+) passed; 0 failed;')
+          if ($matched.Count -ne 1 -or [int]$matched[0].Matches[0].Groups[1].Value -le 0) {
+            throw 'Expected at least 1 passing R1-B regression test'
+          }
       - run: cargo build --locked
       - run: ../inventory.ps1
       - run: git diff --exit-code -- Cargo.lock

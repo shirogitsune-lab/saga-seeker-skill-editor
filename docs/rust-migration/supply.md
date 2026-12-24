@@ -11,6 +11,15 @@
 
 ロック全体の外部パッケージでcrates.io取得元とSHA-256欄を確認した。最後の列はWindows向けmetadataのtargetsから数えた。任意依存も含み、実行数とは異なる。例としてSlintのmetadataにはskia-bindingsがあるが、今回のソフトウェア描画構成のコンパイル記録にはない。GPUIのD3D11、Slintの生成コード、eguiのフォント、各候補のOS連携をR1の実機検証とR6の同梱物照合で追跡する。マクロとビルドスクリプトはビルド中に実行され得るため、CIは読み取り権限、認証情報を残さないcheckout、公開可能な入力だけを使う。
 
+## 2026-12-24　段階7（GPUI固定構成の依存・権利・実リンク監査）の結果
+
+段階6の対象構成（`experiments/gpui/Cargo.lock` SHA-256 `3BDBFCA33397B3003CAFD2A1DD5628ADAD2B75DB0F4C75D5C4EBC400C5D096A6`、`gpui-kit =1.0.0` `gpui-pre`＋`component`、dev依存 `rfd =0.18.0`）をWindows x64向けに棚卸しした。依存の追加・更新・削除は行っていない。
+
+- **依存構成の分類**: `Cargo.lock` 全738パッケージ（本体込み）のうち、`x86_64-pc-windows-msvc` で解決されるのは **440パッケージ**（残る298件はmacOS/Linux等向けでWindowsビルドに含まれない）。Windows解決分のうちビルドスクリプト持ち53件、proc-macro 42件、`links` 指定4件（`gpui-fast`、`gpui-kit-assets`、`rayon-core`、`wasm-bindgen-shared`）。
+- **セキュリティ・保守性**: `cargo deny`（licenses・bans・sources）は合格。ローカルRustSec DB（1,650件、オフライン実行）の `cargo audit` で脆弱性 **0件**、保守停止警告5件。うちWindowsビルドに到達するのは `paste@1.0.15`（proc-macro、ビルド時のみ、`gpui-component` 経由）と `ttf-parser@0.25.1`（実行時、`gpui` 経由）の2件で、`zbus_names`・`zvariant`・`zvariant_derive` の3件はLinux専用のためWindows対象外と確定した。
+- **ライセンスとAGPL整合**: Windows解決440件はすべて寛容型SPDXライセンス（`MIT OR Apache-2.0` 207件、`MIT` 71件、`Apache-2.0 OR MIT` 39件、`Apache-2.0` 26件、`Unicode-3.0` 22件、`Unlicense OR MIT` 17件、`BSD-2/3-Clause`・`Zlib`・`0BSD`・`CC0-1.0`・`BSL-1.0` 等）で、コピーレフト・不明ライセンスは0件。将来のv3新規自作部分への `AGPL-3.0-only` 適用と矛盾しない（各上流の著作権表示・Apache-2.0 NOTICEの保持は必要）。
+- **SBOM・通知・実リンク照合**: ローカル `work/r1b/stage7/` に CycloneDX 1.5 SBOM（438コンポーネント、SHA-256 `22CCE6BECA03CA30502AD9FCAB0995F39A7BCA046CC4B93EF9A9CF721A91156D`）および `cargo-about` 通知（260,882 B、SHA-256 `22F9212C08560CCA70AB2217719145ED9901EED40A13D7EC8D43025D8ABEBA`）を生成し、段階6のPEインポート26件・動的ロード78件と照合した。ゲーム由来データ・ボイスカタログ・未確認原画（`assets/app_icon_v3.png`）は本試作EXEに含まれない。R3本格実装・R6正式配布前の権利確認残件は[権利台帳](agpl.md)で管理する。
+
 ## 検査の再現
 
 [導入版と配布元](tools.md)を参照。ローカルではツールごとにリポジトリ直下から `cargo +1.100.1 install --locked --root work/tools cargo-deny@0.22.3` の形で導入した。cargo-audit@0.23.0、cargo-cyclonedx@0.5.10も同様。cargo-about@0.9.3は `--features cli` が必要。指定なしではコマンドが成功しても実行ファイルができなかった。CI用の4アーカイブは公式リリースから取得し、GitHubのdigestと手元のSHA-256を照合した。[ワークフロー](../../.github/workflows/rust-r0.yml)で同じ値を展開前に検査する。

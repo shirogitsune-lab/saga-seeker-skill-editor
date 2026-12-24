@@ -448,4 +448,73 @@ mod faults {
             sheet::sample()
         );
     }
+
+    #[test]
+    #[ignore = "stage 8 performance measurement"]
+    fn bench_checkpoint_and_save() {
+        use std::time::Instant;
+        const RUNS: usize = 30;
+        fn stats(mut vals: Vec<f64>) -> (f64, f64, f64, f64) {
+            vals.sort_by(|a, b| a.total_cmp(b));
+            let n = vals.len();
+            let med = if n % 2 == 1 {
+                vals[n / 2]
+            } else {
+                (vals[n / 2 - 1] + vals[n / 2]) / 2.0
+            };
+            let p95_idx = ((0.95 * n as f64).ceil() as usize)
+                .saturating_sub(1)
+                .min(n - 1);
+            (med, vals[0], vals[n - 1], vals[p95_idx])
+        }
+
+        let mut csv = String::from("series,run,warmup,ms\n");
+        let mut run = Run::new().unwrap();
+        for (label, bytes) in [("30B", 30usize), ("12KiB", 12_288), ("64KiB", 65_536)] {
+            assert!(bytes <= sheet::MAX_BYTES);
+            let payload = "a".repeat(bytes);
+            let mut times = Vec::with_capacity(RUNS);
+            for i in 0..=RUNS {
+                let t0 = Instant::now();
+                run.checkpoint(&payload).unwrap();
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                csv.push_str(&format!("checkpoint_{label},{i},{},{ms:.4}\n", i == 0));
+                if i > 0 {
+                    times.push(ms);
+                }
+            }
+            let (med, min, max, p95) = stats(times);
+            println!(
+                "RUST_CHECKPOINT_{label}: count={RUNS} med={med:.3} min={min:.3} max={max:.3} p95={p95:.3}"
+            );
+        }
+
+        let value = "日本語か\u{3099}𠮷\u{e0100}🙂\r\n</script>&\"\\\t\r末尾".to_owned()
+            + &"長文".repeat(2048);
+        let original = run.dir.join("original.html");
+        let before = fs::read(&original).unwrap();
+        let mut save_times = Vec::with_capacity(RUNS);
+        for i in 0..=RUNS {
+            let dest = run.dir.join(format!("edited-{}.html", i + 1));
+            let t0 = Instant::now();
+            run.save(&dest, &value).unwrap();
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            csv.push_str(&format!("save_1field,{i},{},{ms:.4}\n", i == 0));
+            if i > 0 {
+                save_times.push(ms);
+            }
+            assert_eq!(
+                sheet::reload(&fs::read_to_string(&dest).unwrap()).unwrap(),
+                value
+            );
+        }
+        assert_eq!(fs::read(&original).unwrap(), before);
+        let (med, min, max, p95) = stats(save_times);
+        println!(
+            "RUST_SAVE_1FIELD: count={RUNS} med={med:.3} min={min:.3} max={max:.3} p95={p95:.3}"
+        );
+        if let Ok(out) = std::env::var("R1B_STAGE8_RUST_CSV") {
+            fs::write(out, csv).unwrap();
+        }
+    }
 }

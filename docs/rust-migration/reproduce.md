@@ -54,7 +54,18 @@ R1-Bは[試験票](trial.md)の代表条件と手動回数を使う。後半のR
 
 ## R1-Bの自動試験を再現する
 
-12月23日の変更後の診断版SHA-256は `7B9A04EAA040A56A0351C4D43C5D60E3D480AE73750E25F0426BCAD48F51560E`。再構築前に既存のEXE、試験記録、test-path.txtを保全する。今回の自動試験は下記のうち依存監査を除く。既存の監査記録は段階7の監査と区別する。
+過去の試験版と段階6～8用の試験版を区別するため、以下の表でSHA-256を管理する。古い値を上書きせず、再現時は対象区分のEXEを照合する。
+
+| 区分 | 用途 | 対象SHA-256 | 備考 |
+|---|---|---|---|
+| 2026-12-22 基準版（`748e68c`） | 旧release版（退避済み） | `899B3D164F2A4BA2EE4A1B5F09802D666968A1C1183A95F7185D3532EB329F56` | `work/r1b/ad/before/` に退避 |
+| 2026-12-22 基準版（`748e68c`） | 旧診断用テストEXE | `319651005844ECBEE7D5E880F69DB1156D801AEB4BB5E9C2D58E4B4E9507CD91` | 同上 |
+| 2026-12-23 A修正版（`0cbb32e`） | 12/24実機確認用release版 | `42658AD9C939A01E7BF539557776444B36A31C949A0E8A9145A2AD264CF82F24` | 12/24の起動記録3件の対象 |
+| 2026-12-23 A修正版（`0cbb32e`） | 診断用テストEXE | `7B9A04EAA040A56A0351C4D43C5D60E3D480AE73750E25F0426BCAD48F51560E` | A修正後の初期診断版 |
+| 2026-12-24 監査修正版（`3f5aedb`） | 診断用テストEXE | `D31C881BEBF954CF519AE478FE9F89A6DAC0AB857F348C581D1D33A9ECB00E45` | AUD-02～05修正後 |
+| 段階6～8 検証対象（AUD-09反映後） | release版・診断用テストEXE | 段階6ビルド時に記録 | 段階6～8を通じて固定 |
+
+再構築前に既存のEXE、試験記録、test-path.txtを保全する。今回の自動試験は下記のうち依存監査を除く。既存の監査記録は段階7の監査と区別する。
 
 既設のx64 MSVC開発シェルと固定ツールチェーンを使う。既存の `work/python-reference/Scripts/python.exe` とローカルのv2.3.0コミットを比較用に使う。未準備なら比較は未判定とし、製品の作業ツリーを代用しない。
 
@@ -72,19 +83,33 @@ $env:CARGO_BUILD_JOBS = '7'
 Set-Location experiments/gpui
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings
-cargo test --locked --offline --example r1b
-cargo test --locked --offline --example r1b compare_v230 -- --ignored --nocapture
-# 過去の監査コマンド（今回の実行範囲外）
+$r1bOut = cargo test --locked --offline --example r1b
+$r1bOut
+$r1bSummary = @($r1bOut | Select-String -Pattern '^test result: ok\. (\d+) passed; 0 failed;')
+if ($r1bSummary.Count -ne 1 -or [int]$r1bSummary[0].Matches[0].Groups[1].Value -le 0) {
+    throw 'R1-B通常テストの実行件数が0件または不正です'
+}
+$cmpOut = cargo test --locked --offline --example r1b -- --ignored --exact save::tests::compare_v230 --nocapture
+$cmpOut
+if (!($cmpOut -match '^test result: ok\. 1 passed; 0 failed;')) { throw 'compare_v230が1件実行されていません' }
+# 過去の監査コマンド（段階7で別途実施）
 # cargo deny --locked --offline --config ../deny.toml check licenses bans sources
 # cargo audit --no-fetch --stale --json > "$logs/audit.json"
 cargo test --locked --offline --example r1b --no-run --message-format=json |
     ForEach-Object { $j = $_ | ConvertFrom-Json; if ($j.executable) { $j.executable } } |
+    Select-Object -Last 1 |
     Set-Content "$logs/test-path.txt"
 $exe = (Resolve-Path -LiteralPath (Get-Content "$logs/test-path.txt")).Path
-foreach ($test in 'keyboard_round_trip','shared_history','unsaved_close','graphics_failure','window_failure') {
-    $p = Start-Process -WindowStyle Hidden -PassThru -FilePath $exe -ArgumentList "--ignored --nocapture $test"
-    if (!$p.WaitForExit(30000)) { $p.Kill(); throw 'timeout' }
+foreach ($test in 'keyboard_round_trip','shared_history','unsaved_close','uncertain_save_ui_guard','compare_window_lifecycle','graphics_failure','window_failure') {
+    $outFile = "$logs/$test.out"
+    $p = Start-Process -WindowStyle Hidden -PassThru -FilePath $exe `
+        -ArgumentList "--ignored --exact keyboard::$test --nocapture" `
+        -RedirectStandardOutput $outFile
+    if (!$p.WaitForExit(30000)) { $p.Kill(); throw "timeout: $test" }
     if ($p.ExitCode) { throw $test }
+    if (!((Get-Content -LiteralPath $outFile) -match '^test result: ok\. 1 passed; 0 failed;')) {
+        throw "0件実行または結果不一致: $test"
+    }
 }
 $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
 $env:CARGO_PROFILE_RELEASE_LTO = 'thin'
@@ -97,7 +122,7 @@ pwsh -NoProfile -File ./experiments/r1b/dialog-regression.ps1
 Get-FileHash "$logs/target/x86_64-pc-windows-msvc/release/examples/r1b.exe"
 ```
 
-実窓試験は別プロセスで一つずつ実行する。全ignored試験の一括実行は避ける。描画喪失の模擬では診断プロセスだけを終了値73で止め、起動元が控えと原本を照合する。ダイアログ試験は専用コピーの親窓だけを撮影し、所有関係を確認して取り消す。実データやシステム設定を使わない。
+実窓試験は別プロセスで `--exact` 指定により1件ずつ実行し、標準出力に `1 passed; 0 failed;` が含まれることを照合して試験名の誤記による0件成功を防ぐ。全ignored試験の一括実行は避ける。描画喪失の模擬では診断プロセスだけを終了値73で止め、起動元が控えと原本を照合する。ダイアログ試験は専用コピーの親窓だけを撮影し、所有関係を確認して取り消す。実データやシステム設定を使わない。
 
 ## R1-Aの再構築が必要な場合
 

@@ -1,12 +1,12 @@
 # Rust移行実験の再開案内
 
-## 2026-12-24　段階5の実装完了・独立監査待ち
+## 2026-12-24　段階5正式合格・段階6～8の条件付き一括承認
 
-[Draft PR #13](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/pull/13) の `experimental/rust-gpui` に対し、起点 `748e68c902d5adf2024c62d35f4f7d41fc8b96d2` 以降の未保存終了保護、回帰試験、A～Dの試験結果、12月24日の実機総合所見と起動記録、ADR 0015、AGPL移行方針と旧版配布手順を反映した。古い試験版は使用しない。段階5は実装完了とし、正式合格は実装担当者とは独立した監査を確認した後に開発者が判断する。
+[Draft PR #13](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/pull/13) の `experimental/rust-gpui` について、`7c7ca4297d8b688780d95b20b90d0f98531d15bf` の独立再監査と開発者承認により、**R1-B段階5を合成データの技術検証範囲で正式合格**とした。併せて段階6（単一EXE検証）、段階7（依存関係・権利監査）、段階8（性能基準測定）を条件付きで一括承認し、代表画面・最適化・R2以降は引き続き未承認とする。
 
-1. [試験票](trial.md#current-ad)と[実機確認票](reproduce.md#manual-ad)にA～Dの判定、開発者の総合所見、対象EXE（SHA-256 `42658AD9C939A01E7BF539557776444B36A31C949A0E8A9145A2AD264CF82F24`）の起動記録、未判定項目、原因未確定の2件を記録した。実データ、生ログ、試験画像、EXEは公開しない。
-2. [ADR 0015](../adr/0015-v3-gpui-agpl.md)でRust、GPUI Kit、サポート中のWindows 11 x64、v2.3.0のデザイン継承、単一EXEを決定した。[新規自作部分へのAGPL適用準備](agpl.md)と[旧版の将来の手順](legacy-releases.md)を参照。現行MITと公開状態は維持する。
-3. A～Dの承認枠は5～10人時。段階5の正式合格後に[段階6の範囲と6～12人時](r1b-plan.md#revision)を別途判断する。段階6以降、依存変更、外部スキル導入、本格実装、main統合、タグ・公開は未承認。
+1. 段階6の対象確定前にAUD-08（[再現手順](reproduce.md)の個別試験一覧・0件検出・EXEハッシュ履歴）およびAUD-09（保存不能時の終了確認文言）を反映した。
+2. [試験票](trial.md#current-ad)と[実機確認票](reproduce.md#manual-ad)に段階5の正式判定、未判定項目、原因未確定の2件を保持している。実データ、生ログ、試験画像、EXEは公開しない。
+3. [ADR 0015](../adr/0015-v3-gpui-agpl.md)でRust、GPUI Kit、サポート中のWindows 11 x64、v2.3.0のデザイン継承、単一EXEを決定した。[新規自作部分へのAGPL適用準備](agpl.md)と[旧版の将来の手順](legacy-releases.md)を参照。現行MITと公開状態は維持する。
 
 ### レビュー・変更管理と承認の境界
 

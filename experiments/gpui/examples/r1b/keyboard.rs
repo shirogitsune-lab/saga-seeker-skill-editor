@@ -1,5 +1,31 @@
 use gpui_kit::{EntityInputHandler, Focusable, KeyUpEvent, Keystroke, PlatformInput};
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+async fn wait_until(
+    cx: &mut gpui_kit::AsyncApp,
+    timeout: Duration,
+    label: &str,
+    mut check: impl FnMut(&mut gpui_kit::AsyncApp) -> Result<(), String>,
+) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match check(cx) {
+            Ok(()) => return,
+            Err(actual) => {
+                if Instant::now() >= deadline {
+                    panic!("timed out waiting for {label}: {actual}");
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(20))
+                    .await;
+            }
+        }
+    }
+}
 
 #[test]
 #[ignore = "requires an interactive Windows desktop"]
@@ -281,6 +307,7 @@ fn terminal_device_loss() {
 #[test]
 #[ignore = "requires an interactive Windows desktop"]
 fn unsaved_close() {
+    use super::{Pick, PickOutcome};
     use gpui_kit::component::WindowExt;
     let done = Rc::new(std::cell::Cell::new(false));
     let passed = done.clone();
@@ -290,102 +317,515 @@ fn unsaved_close() {
         cx.spawn(async move |cx| {
             let (main, editor) = opened.await.unwrap();
             let field = cx.update(|cx| editor.read(cx).field.clone());
-            let mut pending = None;
-            for step in 0..=8 {
-                cx.background_executor()
-                    .timer(Duration::from_millis(350))
-                    .await;
+            let timeout = Duration::from_secs(3);
+
+            // Step 0: clean close allowed, then edit text.
+            main.update(cx, |_, window, cx| {
+                assert!(editor.update(cx, |this, cx| this.request_close(window, cx)));
+                field.update(cx, |s, cx| {
+                    s.select_all(window, cx);
+                    s.replace_text_in_range(None, "変更🙂", window, cx);
+                });
+            })
+            .unwrap();
+            wait_until(cx, timeout, "edited text", |cx| {
+                let got = cx.update(|cx| field.read(cx).value());
+                if got.as_ref() == "変更🙂" {
+                    Ok(())
+                } else {
+                    Err(format!("value={got:?}"))
+                }
+            })
+            .await;
+
+            // Step 1: unsaved close opens confirmation dialog and blocks reentrancy.
+            main.update(cx, |_, window, cx| {
+                assert!(!editor.update(cx, |this, cx| this.request_close(window, cx)));
+                assert!(!editor.update(cx, |this, cx| this.request_close(window, cx)));
+                assert!(window.has_active_dialog(cx));
+            })
+            .unwrap();
+
+            // Step 2: Escape cancels dialog and restores focus to field.
+            main.update(cx, |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+            })
+            .unwrap();
+            wait_until(cx, timeout, "dialog closed and field focused", |cx| {
                 main.update(cx, |_, window, cx| {
-                    let request = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
-                        editor.update(cx, |this, cx| this.request_close(window, cx))
-                    };
-                    match step {
-                        0 => {
-                            assert!(request(window, cx));
-                            field.update(cx, |s, cx| {
-                                s.select_all(window, cx);
-                                s.replace_text_in_range(None, "変更🙂", window, cx);
-                            });
-                        }
-                        1 => {
-                            assert!(!request(window, cx));
-                            assert!(!request(window, cx));
-                            assert!(window.has_active_dialog(cx));
-                        }
-                        2 => {
-                            window.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
-                        }
-                        3 => {
-                            assert!(!window.has_active_dialog(cx));
-                            assert!(field.focus_handle(cx).is_focused(window));
-                            editor.update(cx, |this, cx| {
-                                let value = field.read(cx).value();
-                                assert_eq!(value.as_ref(), "変更🙂");
-                                for choice in [
-                                    None,
-                                    Some(
-                                        this.run
-                                            .as_ref()
-                                            .unwrap()
-                                            .directory()
-                                            .join("original.html"),
-                                    ),
-                                ] {
-                                    let id = this.dialog.begin().unwrap();
-                                    assert!(!this.request_close(window, cx));
-                                    assert!(!this.finish_save(id, choice, &value, cx));
-                                    assert_eq!(field.read(cx).value(), value);
-                                    assert_eq!(
-                                        this.run.as_ref().unwrap().baseline(),
-                                        super::trial::SAMPLE
-                                    );
-                                }
-                                pending = this.dialog.begin();
-                            });
-                            window.dispatch_keystroke(Keystroke::parse("ctrl-z").unwrap(), cx);
-                        }
-                        4 => {
-                            assert_eq!(field.read(cx).value().as_ref(), super::trial::SAMPLE);
-                            editor.update(cx, |this, cx| {
-                                let dest = this.run.as_ref().unwrap().destination();
-                                assert!(!this.finish_save(
-                                    pending.take().unwrap(),
-                                    Some(dest.clone()),
-                                    "変更🙂",
-                                    cx
-                                ));
-                                assert!(!dest.exists());
-                            });
-                            assert!(request(window, cx));
-                            window.dispatch_keystroke(Keystroke::parse("ctrl-y").unwrap(), cx);
-                        }
-                        5 => {
-                            assert_eq!(field.read(cx).value().as_ref(), "変更🙂");
-                            editor.update(cx, |this, cx| {
-                                let dest = this.run.as_ref().unwrap().destination();
-                                let id = this.dialog.begin().unwrap();
-                                assert!(this.finish_save(id, Some(dest), "変更🙂", cx));
-                            });
-                            assert!(request(window, cx));
-                            window.dispatch_keystroke(Keystroke::parse("ctrl-z").unwrap(), cx);
-                        }
-                        6 => {
-                            assert!(!request(window, cx));
-                            assert!(window.has_active_dialog(cx));
-                            window.close_dialog(cx);
-                        }
-                        7 => {
-                            window.dispatch_keystroke(Keystroke::parse("ctrl-y").unwrap(), cx);
-                        }
-                        _ => {
-                            assert!(request(window, cx));
-                            assert_eq!(field.read(cx).value().as_ref(), "変更🙂");
-                            passed.set(true);
-                        }
+                    let active = window.has_active_dialog(cx);
+                    let focused = field.focus_handle(cx).is_focused(window);
+                    if !active && focused {
+                        Ok(())
+                    } else {
+                        Err(format!("active_dialog={active}, focused={focused}"))
                     }
                 })
+                .unwrap()
+            })
+            .await;
+
+            // Step 3: SaveAndClose cancel & failure keep window open, text & baseline intact.
+            let mut pending = None;
+            main.update(cx, |_, window, cx| {
+                let focus = Some(field.focus_handle(cx));
+                editor.update(cx, |this, cx| {
+                    let value = field.read(cx).value();
+                    assert_eq!(value.as_ref(), "変更🙂");
+                    for choice in [
+                        None,
+                        Some(this.run.as_ref().unwrap().directory().join("original.html")),
+                    ] {
+                        let id = this.dialog.begin().unwrap();
+                        assert!(!this.request_close(window, cx));
+                        this.complete_pick(
+                            PickOutcome {
+                                action: Pick::SaveAndClose,
+                                ticket: id,
+                                choice,
+                                value: &value,
+                                focus: focus.clone(),
+                            },
+                            window,
+                            cx,
+                        );
+                        assert_eq!(field.read(cx).value(), value);
+                        assert_eq!(this.run.as_ref().unwrap().baseline(), super::trial::SAMPLE);
+                    }
+                    pending = this.dialog.begin();
+                });
+                assert_eq!(cx.windows().len(), 1);
+                window.dispatch_keystroke(Keystroke::parse("ctrl-z").unwrap(), cx);
+            })
+            .unwrap();
+            wait_until(cx, timeout, "undo to initial sample", |cx| {
+                let got = cx.update(|cx| field.read(cx).value());
+                if got.as_ref() == super::trial::SAMPLE {
+                    Ok(())
+                } else {
+                    Err(format!("value={got:?}"))
+                }
+            })
+            .await;
+
+            // Step 4: stale SaveAndClose after edit is rejected and keeps window open.
+            main.update(cx, |_, window, cx| {
+                let focus = Some(field.focus_handle(cx));
+                editor.update(cx, |this, cx| {
+                    let dest = this.run.as_ref().unwrap().destination();
+                    this.complete_pick(
+                        PickOutcome {
+                            action: Pick::SaveAndClose,
+                            ticket: pending.take().unwrap(),
+                            choice: Some(dest.clone()),
+                            value: "変更🙂",
+                            focus,
+                        },
+                        window,
+                        cx,
+                    );
+                    assert!(!dest.exists());
+                });
+                assert_eq!(cx.windows().len(), 1);
+                assert!(editor.update(cx, |this, cx| this.request_close(window, cx)));
+                window.dispatch_keystroke(Keystroke::parse("ctrl-y").unwrap(), cx);
+            })
+            .unwrap();
+            wait_until(cx, timeout, "redo to edited text", |cx| {
+                let got = cx.update(|cx| field.read(cx).value());
+                if got.as_ref() == "変更🙂" {
+                    Ok(())
+                } else {
+                    Err(format!("value={got:?}"))
+                }
+            })
+            .await;
+
+            // Step 5: normal Pick::Save succeeds and keeps window open.
+            main.update(cx, |_, window, cx| {
+                let focus = Some(field.focus_handle(cx));
+                editor.update(cx, |this, cx| {
+                    let dest = this.run.as_ref().unwrap().destination();
+                    let id = this.dialog.begin().unwrap();
+                    this.complete_pick(
+                        PickOutcome {
+                            action: Pick::Save,
+                            ticket: id,
+                            choice: Some(dest),
+                            value: "変更🙂",
+                            focus,
+                        },
+                        window,
+                        cx,
+                    );
+                });
+                assert_eq!(cx.windows().len(), 1);
+                assert!(editor.update(cx, |this, cx| this.request_close(window, cx)));
+                window.dispatch_keystroke(Keystroke::parse("ctrl-z").unwrap(), cx);
+            })
+            .unwrap();
+            wait_until(cx, timeout, "undo away from saved baseline", |cx| {
+                let got = cx.update(|cx| field.read(cx).value());
+                if got.as_ref() == super::trial::SAMPLE {
+                    Ok(())
+                } else {
+                    Err(format!("value={got:?}"))
+                }
+            })
+            .await;
+
+            // Step 6: unsaved close dialog opens again, then close_dialog cancels it.
+            main.update(cx, |_, window, cx| {
+                assert!(!editor.update(cx, |this, cx| this.request_close(window, cx)));
+                assert!(window.has_active_dialog(cx));
+                window.close_dialog(cx);
+                window.dispatch_keystroke(Keystroke::parse("ctrl-y").unwrap(), cx);
+            })
+            .unwrap();
+            wait_until(cx, timeout, "redo back to saved baseline", |cx| {
+                let got = cx.update(|cx| field.read(cx).value());
+                if got.as_ref() == "変更🙂" {
+                    Ok(())
+                } else {
+                    Err(format!("value={got:?}"))
+                }
+            })
+            .await;
+
+            // Step 7: edit again and verify Pick::SaveAndClose actually closes the window.
+            main.update(cx, |_, window, cx| {
+                assert!(editor.update(cx, |this, cx| this.request_close(window, cx)));
+                field.update(cx, |s, cx| {
+                    s.select_all(window, cx);
+                    s.replace_text_in_range(None, "終了時保存", window, cx);
+                });
+            })
+            .unwrap();
+            wait_until(cx, timeout, "text updated before SaveAndClose", |cx| {
+                let got = cx.update(|cx| field.read(cx).value());
+                if got.as_ref() == "終了時保存" {
+                    Ok(())
+                } else {
+                    Err(format!("value={got:?}"))
+                }
+            })
+            .await;
+            main.update(cx, |_, window, cx| {
+                let focus = Some(field.focus_handle(cx));
+                editor.update(cx, |this, cx| {
+                    let dest = this.run.as_ref().unwrap().destination();
+                    let id = this.dialog.begin().unwrap();
+                    this.complete_pick(
+                        PickOutcome {
+                            action: Pick::SaveAndClose,
+                            ticket: id,
+                            choice: Some(dest.clone()),
+                            value: "終了時保存",
+                            focus,
+                        },
+                        window,
+                        cx,
+                    );
+                    assert_eq!(this.run.as_ref().unwrap().baseline(), "終了時保存");
+                    assert!(dest.exists());
+                });
+            })
+            .unwrap();
+            wait_until(cx, timeout, "window closed after SaveAndClose", |cx| {
+                let count = cx.update(|cx| cx.windows().len());
+                if count == 0 {
+                    Ok(())
+                } else {
+                    Err(format!("windows={count}"))
+                }
+            })
+            .await;
+            passed.set(true);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    assert!(done.get());
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop"]
+fn uncertain_save_ui_guard() {
+    use super::{Pick, PickOutcome};
+    let done = Rc::new(std::cell::Cell::new(false));
+    let passed = done.clone();
+    gpui_kit::application().run(move |cx| {
+        gpui_kit::init(cx);
+        let opened = super::open(cx);
+        cx.spawn(async move |cx| {
+            let (main, editor) = opened.await.unwrap();
+            let field = cx.update(|cx| editor.read(cx).field.clone());
+            let timeout = Duration::from_secs(3);
+
+            main.update(cx, |_, window, cx| {
+                field.update(cx, |s, cx| {
+                    s.select_all(window, cx);
+                    s.replace_text_in_range(None, "不確定テスト", window, cx);
+                });
+            })
+            .unwrap();
+            wait_until(cx, timeout, "edited text for uncertain test", |cx| {
+                let got = cx.update(|cx| field.read(cx).value());
+                if got.as_ref() == "不確定テスト" {
+                    Ok(())
+                } else {
+                    Err(format!("value={got:?}"))
+                }
+            })
+            .await;
+
+            // Trigger Fault::After via Pick::SaveAndClose.
+            let dest = main
+                .update(cx, |_, window, cx| {
+                    let focus = Some(field.focus_handle(cx));
+                    editor.update(cx, |this, cx| {
+                        let dest = this.run.as_ref().unwrap().destination();
+                        this.run.as_mut().unwrap().inject_after_fault();
+                        let id = this.dialog.begin().unwrap();
+                        this.complete_pick(
+                            PickOutcome {
+                                action: Pick::SaveAndClose,
+                                ticket: id,
+                                choice: Some(dest.clone()),
+                                value: "不確定テスト",
+                                focus,
+                            },
+                            window,
+                            cx,
+                        );
+                        // 1-3: uncertain active, save disabled, baseline unchanged, window stays open.
+                        assert!(this.save_uncertain());
+                        assert!(!this.can_start_save());
+                        assert_eq!(this.run.as_ref().unwrap().baseline(), super::trial::SAMPLE);
+                        // 2: Save and SaveAndClose cannot start or open OS dialog.
+                        this.pick(Pick::Save, window, cx);
+                        assert!(!this.dialog.busy());
+                        this.pick(Pick::SaveAndClose, window, cx);
+                        assert!(!this.dialog.busy());
+                        // 5: Another operation updates result while uncertain warning stays active.
+                        this.result = super::trial::check(&field.read(cx).value());
+                        assert!(this.save_uncertain());
+                        dest
+                    })
+                })
                 .unwrap();
-            }
+            assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+            let before = std::fs::read(&dest).unwrap();
+
+            // 6: Re-save fails and does not modify the file.
+            main.update(cx, |_, _, cx| {
+                editor.update(cx, |this, _| {
+                    assert!(matches!(
+                        this.run.as_mut().unwrap().save(&dest, "上書き禁止"),
+                        Err(super::save::Failure::Unconfirmed)
+                    ));
+                });
+            })
+            .unwrap();
+            assert_eq!(std::fs::read(&dest).unwrap(), before);
+
+            // 4 & 7: Undo restores baseline and allows explicit close.
+            main.update(cx, |_, window, cx| {
+                window.focus(&field.focus_handle(cx), cx);
+                window.dispatch_keystroke(Keystroke::parse("ctrl-z").unwrap(), cx);
+            })
+            .unwrap();
+            wait_until(cx, timeout, "undo back to baseline while uncertain", |cx| {
+                let got = cx.update(|cx| field.read(cx).value());
+                if got.as_ref() == super::trial::SAMPLE {
+                    Ok(())
+                } else {
+                    Err(format!("value={got:?}"))
+                }
+            })
+            .await;
+            main.update(cx, |_, window, cx| {
+                assert!(editor.update(cx, |this, cx| this.request_close(window, cx)));
+                assert!(editor.read(cx).save_uncertain());
+            })
+            .unwrap();
+            passed.set(true);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    assert!(done.get());
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop"]
+fn compare_window_lifecycle() {
+    let done = Rc::new(std::cell::Cell::new(false));
+    let passed = done.clone();
+    gpui_kit::application().run(move |cx| {
+        gpui_kit::init(cx);
+        let opened = super::open(cx);
+        cx.spawn(async move |cx| {
+            let (main, editor) = opened.await.unwrap();
+            let timeout = Duration::from_secs(3);
+
+            // Open second window via Probe::compare and verify duplicate launch is blocked.
+            main.update(cx, |_, _, cx| {
+                editor.update(cx, |this, cx| {
+                    this.compare(cx);
+                    assert!(this.other_open);
+                    this.compare(cx);
+                });
+            })
+            .unwrap();
+            wait_until(cx, timeout, "second window opened", |cx| {
+                let count = cx.update(|cx| cx.windows().len());
+                if count == 2 {
+                    Ok(())
+                } else {
+                    Err(format!("windows={count}"))
+                }
+            })
+            .await;
+
+            // Main window refuses close while second window is open.
+            let second = main
+                .update(cx, |_, window, cx| {
+                    assert!(!editor.update(cx, |this, cx| this.request_close(window, cx)));
+                    cx.windows()
+                        .into_iter()
+                        .find(|w| *w != main)
+                        .expect("second window handle")
+                })
+                .unwrap();
+
+            // Shared field edit from second window invalidates pending save in main window.
+            let pending = main
+                .update(cx, |_, _, cx| {
+                    editor.update(cx, |this, cx| {
+                        (this.dialog.begin().unwrap(), this.field.read(cx).value())
+                    })
+                })
+                .unwrap();
+            second
+                .update(cx, |_, window, cx| {
+                    let field = editor.read(cx).field.clone();
+                    field.update(cx, |s, cx| {
+                        s.select_all(window, cx);
+                        s.replace_text_in_range(None, "別窓更新", window, cx);
+                    });
+                })
+                .unwrap();
+            wait_until(
+                cx,
+                timeout,
+                "shared field updated from second window",
+                |cx| {
+                    let got = cx.update(|cx| editor.read(cx).field.read(cx).value());
+                    if got.as_ref() == "別窓更新" {
+                        Ok(())
+                    } else {
+                        Err(format!("value={got:?}"))
+                    }
+                },
+            )
+            .await;
+            main.update(cx, |_, _, cx| {
+                editor.update(cx, |this, cx| {
+                    let dest = this.run.as_ref().unwrap().destination();
+                    assert!(!this.finish_save(pending.0, Some(dest.clone()), &pending.1, cx));
+                    assert!(!dest.exists());
+                });
+            })
+            .unwrap();
+
+            // Closing second window resets other_open via observe_release.
+            second
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+            wait_until(
+                cx,
+                timeout,
+                "other_open reset after closing second window",
+                |cx| {
+                    let (count, open) =
+                        cx.update(|cx| (cx.windows().len(), editor.read(cx).other_open));
+                    if count == 1 && !open {
+                        Ok(())
+                    } else {
+                        Err(format!("windows={count}, other_open={open}"))
+                    }
+                },
+            )
+            .await;
+
+            // Can reopen second window after closing it, then close again.
+            main.update(cx, |_, _, cx| {
+                editor.update(cx, |this, cx| this.compare(cx));
+            })
+            .unwrap();
+            wait_until(cx, timeout, "second window reopened", |cx| {
+                let count = cx.update(|cx| cx.windows().len());
+                if count == 2 {
+                    Ok(())
+                } else {
+                    Err(format!("windows={count}"))
+                }
+            })
+            .await;
+            let second_again = cx.update(|cx| {
+                cx.windows()
+                    .into_iter()
+                    .find(|w| *w != main)
+                    .expect("reopened second window")
+            });
+            second_again
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+            wait_until(cx, timeout, "reopened second window closed", |cx| {
+                let (count, open) =
+                    cx.update(|cx| (cx.windows().len(), editor.read(cx).other_open));
+                if count == 1 && !open {
+                    Ok(())
+                } else {
+                    Err(format!("windows={count}, other_open={open}"))
+                }
+            })
+            .await;
+
+            // Simulated open_other failure resets other_open and reports error message.
+            main.update(cx, |_, window, cx| {
+                editor.update(cx, |this, cx| {
+                    this.other_open = true;
+                    this.finish_compare(
+                        Err(std::io::Error::other("simulated open failure").into()),
+                        cx,
+                    );
+                    assert!(!this.other_open);
+                    assert!(this.result.contains("別の画面を開けません"));
+                });
+                // Restore baseline and verify main window can now close.
+                let field = editor.read(cx).field.clone();
+                field.update(cx, |s, cx| {
+                    s.select_all(window, cx);
+                    s.replace_text_in_range(None, super::trial::SAMPLE, window, cx);
+                });
+            })
+            .unwrap();
+            wait_until(cx, timeout, "baseline restored for close check", |cx| {
+                let got = cx.update(|cx| editor.read(cx).field.read(cx).value());
+                if got.as_ref() == super::trial::SAMPLE {
+                    Ok(())
+                } else {
+                    Err(format!("value={got:?}"))
+                }
+            })
+            .await;
+            main.update(cx, |_, window, cx| {
+                assert!(editor.update(cx, |this, cx| this.request_close(window, cx)));
+            })
+            .unwrap();
+            passed.set(true);
             cx.update(|cx| cx.quit());
         })
         .detach();

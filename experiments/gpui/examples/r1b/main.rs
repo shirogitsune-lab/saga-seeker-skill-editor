@@ -163,6 +163,27 @@ fn open_other(
 }
 
 impl Probe {
+    fn finish_compare(
+        &mut self,
+        result: Result<(AnyWindowHandle, Entity<Other>)>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok((_, other)) => {
+                cx.observe_release(&other, |this, _, cx| {
+                    this.other_open = false;
+                    cx.notify();
+                })
+                .detach();
+            }
+            Err(_) => {
+                self.other_open = false;
+                self.result = "別の画面を開けません。元の画面で編集を続けられます。";
+                cx.notify();
+            }
+        }
+    }
+
     fn compare(&mut self, cx: &mut Context<Self>) {
         if self.other_open || self.dialog.busy() {
             return;
@@ -177,20 +198,7 @@ impl Probe {
         let task = open_other(self.field.clone(), cx);
         cx.spawn(async move |view, cx| {
             let result = task.await;
-            let _ = view.update(cx, |this, cx| match result {
-                Ok((_, other)) => {
-                    cx.observe_release(&other, |this, _, cx| {
-                        this.other_open = false;
-                        cx.notify();
-                    })
-                    .detach();
-                }
-                Err(_) => {
-                    this.other_open = false;
-                    this.result = "別の画面を開けません。元の画面で編集を続けられます。";
-                    cx.notify();
-                }
-            });
+            let _ = view.update(cx, |this, cx| this.finish_compare(result, cx));
         })
         .detach();
     }
@@ -203,7 +211,23 @@ enum Pick {
     SaveAndClose,
 }
 
+struct PickOutcome<'a> {
+    action: Pick,
+    ticket: u64,
+    choice: Option<std::path::PathBuf>,
+    value: &'a str,
+    focus: Option<FocusHandle>,
+}
+
 impl Probe {
+    fn save_uncertain(&self) -> bool {
+        self.run.as_ref().is_some_and(save::Run::is_uncertain)
+    }
+
+    fn can_start_save(&self) -> bool {
+        self.run.is_some() && !self.dialog.busy() && !self.save_uncertain()
+    }
+
     fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if window.has_active_dialog(cx) {
             return false;
@@ -219,7 +243,7 @@ impl Probe {
             return true;
         }
         let view = cx.entity().downgrade();
-        let unavailable = self.run.is_none();
+        let unavailable = self.run.is_none() || self.save_uncertain();
         window.open_dialog(cx, move |dialog, _, _| {
             let view = view.clone();
             dialog
@@ -285,9 +309,39 @@ impl Probe {
         false
     }
 
+    fn complete_pick(
+        &mut self,
+        outcome: PickOutcome<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if outcome.action == Pick::Inspect {
+            self.dialog.finish(outcome.ticket);
+            if let Some(run) = self.run.as_ref() {
+                self.result = outcome.choice.as_deref().map_or("取り消しました", |path| {
+                    trial::selected(Some(path), &run.directory().join("original.html"))
+                });
+            }
+        } else if self.finish_save(outcome.ticket, outcome.choice, outcome.value, cx)
+            && outcome.action == Pick::SaveAndClose
+        {
+            window.remove_window();
+            return;
+        }
+        if let Some(focus) = outcome.focus {
+            window.focus(&focus, cx);
+        }
+        cx.notify();
+    }
+
     fn pick(&mut self, action: Pick, window: &mut Window, cx: &mut Context<Self>) {
         if self.field.read(cx).is_composing() {
             self.result = "変換を確定または取り消してください。";
+            cx.notify();
+            return;
+        }
+        if action != Pick::Inspect && self.save_uncertain() {
+            self.result = save::Failure::Unconfirmed.message();
             cx.notify();
             return;
         }
@@ -322,21 +376,17 @@ impl Probe {
             };
             let _ = owner.update(cx, |_, window, cx| {
                 let _ = view.update(cx, |this, cx| {
-                    if action == Pick::Inspect {
-                        this.dialog.finish(ticket);
-                        this.result = choice.as_deref().map_or("取り消しました", |path| {
-                            trial::selected(Some(path), &dir.join(name))
-                        });
-                    } else if this.finish_save(ticket, choice, &value, cx)
-                        && action == Pick::SaveAndClose
-                    {
-                        window.remove_window();
-                        return;
-                    }
-                    if let Some(focus) = focus {
-                        window.focus(&focus, cx);
-                    }
-                    cx.notify();
+                    this.complete_pick(
+                        PickOutcome {
+                            action,
+                            ticket,
+                            choice,
+                            value: &value,
+                            focus,
+                        },
+                        window,
+                        cx,
+                    );
                 });
             });
         })
@@ -365,29 +415,34 @@ impl Render for Probe {
             .when(self.backup_failed, |panel| {
                 panel.child(Label::new("入力の控えを残せません。画面を閉じる前に本文をコピーし、空き容量と入力の長さを確認してください。"))
             })
+            .when(self.save_uncertain(), |panel| {
+                panel.child(Label::new("保存先が更新された可能性があります。保存先の内容を確認してください。この実行中は再保存できません。必要な編集内容は閉じる前にコピーしてください。"))
+            })
             .child(profile_input(&self.field));
         let mut actions = div().flex().flex_wrap().gap_2();
         for (i, label) in ["文字を確認", "原本を確認…", "別名で保存…"]
             .into_iter()
             .enumerate()
         {
-            actions = actions.child(
-                Button::new(label)
-                    .label(label)
-                    .disabled(i != 0 && (self.dialog.busy() || self.run.is_none()))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.dialog.busy() {
-                            return;
-                        }
-                        if i == 0 {
-                            this.result = trial::check(&this.field.read(cx).value());
-                            cx.notify();
-                            return;
-                        }
+            let disabled = match i {
+                0 => false,
+                1 => self.dialog.busy() || self.run.is_none(),
+                _ => !self.can_start_save(),
+            };
+            actions = actions.child(Button::new(label).label(label).disabled(disabled).on_click(
+                cx.listener(move |this, _, window, cx| {
+                    if this.dialog.busy() {
+                        return;
+                    }
+                    if i == 0 {
+                        this.result = trial::check(&this.field.read(cx).value());
+                        cx.notify();
+                        return;
+                    }
 
-                        this.pick(if i == 1 { Pick::Inspect } else { Pick::Save }, window, cx);
-                    })),
-            );
+                    this.pick(if i == 1 { Pick::Inspect } else { Pick::Save }, window, cx);
+                }),
+            ));
         }
         panel
             .child(actions)

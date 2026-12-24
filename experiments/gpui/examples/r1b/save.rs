@@ -169,6 +169,15 @@ impl Run {
         &self.baseline
     }
 
+    pub(super) fn is_uncertain(&self) -> bool {
+        self.uncertain
+    }
+
+    #[cfg(test)]
+    pub(super) fn inject_after_fault(&mut self) {
+        self.fault = Some(Fault::After);
+    }
+
     pub(super) fn save(&mut self, path: &Path, value: &str) -> Result<(), Failure> {
         if self.uncertain {
             return Err(Failure::Unconfirmed);
@@ -317,18 +326,22 @@ mod tests {
         assert_eq!(run.baseline(), initial);
         run.save(&output, "保存済み").unwrap();
         assert_eq!(run.baseline(), "保存済み");
+        assert!(!run.is_uncertain());
         assert!(run.save(&original, "失敗").is_err());
         assert_eq!(run.baseline(), "保存済み");
+        assert!(!run.is_uncertain());
         run.fault = Some(Fault::After);
         assert!(matches!(
             run.save(&output, "結果不明"),
             Err(Failure::Unconfirmed)
         ));
+        assert!(run.is_uncertain());
         assert_eq!(run.baseline(), "保存済み");
         assert!(matches!(
             run.save(&output, "再試行"),
             Err(Failure::Unconfirmed)
         ));
+        assert!(run.is_uncertain());
         assert_eq!(fs::read(original).unwrap(), sheet::sample().as_bytes());
     }
 

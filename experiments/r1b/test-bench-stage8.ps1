@@ -1,8 +1,12 @@
 ﻿#Requires -Version 7.3
 $ErrorActionPreference = 'Stop'
-. "$PSScriptRoot/bench-stage8.ps1" -LoadFunctionsOnly
 
-# 1. Zero valid samples -> null (no stats emitted)
+# AUD-23: Verify dot-sourcing stage8-lib.ps1 does NOT overwrite caller's custom $TimeoutMs
+$TimeoutMs = 4321
+. "$PSScriptRoot/stage8-lib.ps1"
+if ($TimeoutMs -ne 4321) { throw "Dot-sourcing overwrote caller TimeoutMs: $TimeoutMs" }
+
+# 1. Zero valid samples -> null
 if ($null -ne (Get-Stage8Stats -Values @())) { throw 'Expected null stats for empty sample list' }
 
 # 2. Ceiling-rank p95 and median check
@@ -11,60 +15,52 @@ if ($s.Count -ne 10 -or $s.Median -ne 55 -or $s.Min -ne 10 -or $s.Max -ne 100 -o
     throw "Unexpected stats: $($s | ConvertTo-Json -Compress)"
 }
 
-# 3. Missing edit / search-only / ambiguous edits -> must return null (never fallback to WindowMs)
+# 3. Profile edit selection
 if ($null -ne (Select-ProfileEditControl -EditControls @())) { throw 'Empty edits must return null' }
 $searchOnly = @([pscustomobject]@{ Name = '場所を検索'; Element = 's' })
 if ($null -ne (Select-ProfileEditControl -EditControls $searchOnly)) { throw 'Search-only edit must return null' }
-$ambiguous = @(
-    [pscustomobject]@{ Name = '基本設定'; Element = 'a' },
-    [pscustomobject]@{ Name = '基本設定'; Element = 'b' }
-)
+$ambiguous = @([pscustomobject]@{ Name = '基本設定'; Element = 'a' }, [pscustomobject]@{ Name = '基本設定'; Element = 'b' })
 if ($null -ne (Select-ProfileEditControl -EditControls $ambiguous)) { throw 'Ambiguous profile edits must return null' }
-$both = @(
-    [pscustomobject]@{ Name = '場所を検索'; Element = 's' },
-    [pscustomobject]@{ Name = '基本設定'; Element = 'p' }
-)
-$picked = Select-ProfileEditControl -EditControls $both
-if ($null -eq $picked -or $picked.Element -ne 'p') { throw 'Failed to select profile edit' }
+$both = @([pscustomobject]@{ Name = '場所を検索'; Element = 's' }, [pscustomobject]@{ Name = '基本設定'; Element = 'p' })
+if ((Select-ProfileEditControl -EditControls $both).Element -ne 'p') { throw 'Failed to select profile edit' }
 
-# 4. GetProcessIoCounters failure -> missing (null), not 0
-$ioFail = Convert-IoCountersResult -Succeeded $false -WriteOps 99 -WriteBytes 999
-if ($null -ne $ioFail.WriteIoOps -or $null -ne $ioFail.WriteIoBytes) { throw 'Failed IO counter must be null' }
+# 4. IO counters failure -> null + error reason
+$ioFail = Convert-IoCountersResult -Succeeded $false -WriteOps 99 -WriteBytes 999 -Win32Error 5
+if ($null -ne $ioFail.WriteIoOps -or $null -ne $ioFail.WriteIoBytes -or $ioFail.IoCounterError -ne 'win32:5') {
+    throw 'Failed IO counter must return null and error reason'
+}
 $ioOk = Convert-IoCountersResult -Succeeded $true -WriteOps 12 -WriteBytes 2048
-if ($ioOk.WriteIoOps -ne 12 -or $ioOk.WriteIoBytes -ne 2048) { throw 'Valid IO counter mismatch' }
-
-# 5. Incremental CSV append preserves earlier rows even when a later trial fails
-$tmpCsv = Join-Path ([IO.Path]::GetTempPath()) "stage8-selftest-$([guid]::NewGuid()).csv"
-try {
-    $r1 = New-Stage8SampleRow -Series 'startup_input' -Run 1 -Warmup $false -Ok $true -FailureReason '' `
-        -WindowMs 3.0 -ProfileEditMs 120.0 -InputReflectedMs 150.0 -UneditedCloseMs $null `
-        -WorkingSetMiB 60.0 -PrivateMiB 78.0 -Handles 560 -WriteIoOps 11 -WriteIoBytes 2000 `
-        -ResidualFiles $null -ResidualBytes $null -ExitCode 0 -ForcedKill $false
-    $r2 = New-Stage8SampleRow -Series 'startup_input' -Run 2 -Warmup $false -Ok $false -FailureReason 'timeout_input_reflection' `
-        -WindowMs 3.2 -ProfileEditMs 125.0 -InputReflectedMs $null -UneditedCloseMs $null `
-        -WorkingSetMiB $null -PrivateMiB $null -Handles $null -WriteIoOps $null -WriteIoBytes $null `
-        -ResidualFiles $null -ResidualBytes $null -ExitCode 1 -ForcedKill $true
-    $r1 | Export-Csv -LiteralPath $tmpCsv -Append
-    $r2 | Export-Csv -LiteralPath $tmpCsv -Append
-    $loaded = @(Import-Csv -LiteralPath $tmpCsv)
-    if ($loaded.Count -ne 2 -or $loaded[0].Ok -ne 'True' -or $loaded[1].Ok -ne 'False' -or $loaded[1].InputReflectedMs -ne '') {
-        throw 'Incremental CSV append verification failed'
-    }
-} finally {
-    Remove-Item -LiteralPath $tmpCsv -ErrorAction SilentlyContinue
+if ($ioOk.WriteIoOps -ne 12 -or $ioOk.WriteIoBytes -ne 2048 -or $ioOk.IoCounterError -ne '') {
+    throw 'Valid IO counter mismatch'
 }
 
-# 6. AUD-19: Target EXE path & SHA-256 verification (missing, invalid, absent, mismatch, match)
-$tmpDir = New-Item -ItemType Directory -Force -Path (Join-Path ([IO.Path]::GetTempPath()) "stage8-aud19-$([guid]::NewGuid().ToString('N'))")
+# 5. AUD-21: Draft header & byte-length validation rejects truncated/empty/unmatched drafts
+if (Test-ValidDraftRecord -RawText '' -ExpectedSubstring 'Z') { throw 'Empty draft must fail' }
+if (Test-ValidDraftRecord -RawText "1 10`nZ" -ExpectedSubstring 'Z') { throw 'Truncated draft must fail' }
+if (Test-ValidDraftRecord -RawText "0 1`nZ" -ExpectedSubstring 'Z') { throw 'Rev 0 must fail' }
+if (Test-ValidDraftRecord -RawText "1 3`nabc" -ExpectedSubstring 'Z') { throw 'Missing Z must fail' }
+if (!(Test-ValidDraftRecord -RawText "1 4`nZabc" -ExpectedSubstring 'Z')) { throw 'Valid draft must pass' }
+
+# 6. AUD-23: Residual aggregation across all trials detects mismatched run indices
+$resRows = @(
+    [pscustomobject]@{ Run = 1; ResidualFiles = 3; ResidualBytes = 1371 },
+    [pscustomobject]@{ Run = 2; ResidualFiles = 4; ResidualBytes = 1500 },
+    [pscustomobject]@{ Run = 3; ResidualFiles = 3; ResidualBytes = 1371 }
+)
+$resSum = Summarize-ResidualSamples -Rows $resRows
+if ($resSum.Consistent -or $resSum.FilesMax -ne 4 -or $resSum.MismatchRuns -join ',' -ne '2') {
+    throw "Residual summary mismatch: $($resSum | ConvertTo-Json -Compress)"
+}
+
+# 7. AUD-19 & AUD-22: Target EXE verification + existing CSV protection (never overwrite!)
+$tmpDir = New-Item -ItemType Directory -Force -Path (Join-Path ([IO.Path]::GetTempPath()) "stage8-aud22-$([guid]::NewGuid().ToString('N'))")
 try {
     $dummyExe = Join-Path $tmpDir.FullName 'dummy.exe'
     [IO.File]::WriteAllText($dummyExe, 'synthetic-exe-payload')
     $goodHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $dummyExe).Hash
     $badHash = ('0' * 64)
 
-    $okRes = Assert-VerifiedExe -Path $dummyExe -ExpectedHash $goodHash
-    if ($okRes.SHA256 -ne $goodHash) { throw 'Expected matching SHA-256 to pass' }
-
+    if ((Assert-VerifiedExe -Path $dummyExe -ExpectedHash $goodHash).SHA256 -ne $goodHash) { throw 'Expected match' }
     foreach ($case in @(
         @{ Path = ''; Hash = $goodHash; Name = 'missing-path' },
         @{ Path = $dummyExe; Hash = ''; Name = 'missing-hash' },
@@ -73,22 +69,32 @@ try {
         @{ Path = $dummyExe; Hash = $badHash; Name = 'mismatch-hash' }
     )) {
         $threw = $false
-        try {
-            [void](Assert-VerifiedExe -Path $case.Path -ExpectedHash $case.Hash)
-        } catch {
-            $threw = $true
-        }
+        try { [void](Assert-VerifiedExe -Path $case.Path -ExpectedHash $case.Hash) } catch { $threw = $true }
         if (!$threw) { throw "Expected rejection for $($case.Name)" }
     }
 
-    # Verify CLI invocation fails non-zero and creates no output directory on mismatch
-    $outDir = Join-Path $tmpDir.FullName 'out-should-not-exist'
+    # AUD-22: Existing CSV must be rejected without modifying its content/hash
+    $existingCsv = Join-Path $tmpDir.FullName 'existing.csv'
+    [IO.File]::WriteAllText($existingCsv, "preserved-content`n")
+    $origHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $existingCsv).Hash
+    $threwExist = $false
+    try { [void](Initialize-ExclusiveCsvFile -Path $existingCsv) } catch { $threwExist = $true }
+    if (!$threwExist) { throw 'Initialize-ExclusiveCsvFile must reject existing file' }
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $existingCsv).Hash -ne $origHash) {
+        throw 'Existing CSV was modified!'
+    }
+
+    # CLI compare-profile-perf.ps1 must fail non-zero and preserve existing CSV
     $proc = Start-Process -NoNewWindow -PassThru -Wait -FilePath 'pwsh' -ArgumentList @(
-        '-NoProfile', '-File', "$PSScriptRoot/bench-stage8.ps1",
-        '-ExePath', $dummyExe, '-ExpectedSha256', $badHash, '-OutputDir', $outDir, '-WarmRuns', '1', '-SkipIdle', '-SkipPythonSyncRef'
+        '-NoProfile', '-File', "$PSScriptRoot/compare-profile-perf.ps1",
+        '-BeforeExe', $dummyExe, '-BeforeSha256', $goodHash,
+        '-AfterExe', $dummyExe, '-AfterSha256', $goodHash,
+        '-OutputCsv', $existingCsv, '-Runs', '1'
     )
-    if ($proc.ExitCode -eq 0) { throw 'Expected non-zero exit on hash mismatch' }
-    if (Test-Path -LiteralPath $outDir) { throw 'Output directory must not be created on hash mismatch' }
+    if ($proc.ExitCode -eq 0) { throw 'compare-profile-perf.ps1 must fail on existing CSV' }
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $existingCsv).Hash -ne $origHash) {
+        throw 'compare-profile-perf.ps1 modified existing CSV!'
+    }
 } finally {
     Remove-Item -Recurse -Force -LiteralPath $tmpDir.FullName -ErrorAction SilentlyContinue
 }

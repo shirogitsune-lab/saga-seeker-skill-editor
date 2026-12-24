@@ -13,136 +13,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-
-Add-Type -AssemblyName UIAutomationClient
-if (-not ([System.Management.Automation.PSTypeName]'Stage8Probe').Type) {
-    Add-Type @'
-using System;
-using System.Runtime.InteropServices;
-public static class Stage8Probe {
-    [StructLayout(LayoutKind.Sequential)]
-    public struct IO_COUNTERS {
-        public ulong ReadOperationCount;
-        public ulong WriteOperationCount;
-        public ulong OtherOperationCount;
-        public ulong ReadTransferCount;
-        public ulong WriteTransferCount;
-        public ulong OtherTransferCount;
-    }
-    [DllImport("kernel32.dll", SetLastError = true)]
-    public static extern bool GetProcessIoCounters(IntPtr hProcess, out IO_COUNTERS lpIoCounters);
-    [DllImport("user32.dll")]
-    public static extern bool PostMessage(IntPtr h, int m, int w, int l);
-}
-'@
-}
-
-function Get-Stage8Stats {
-    param([double[]]$Values)
-    $clean = @($Values | Where-Object { $null -ne $_ -and -not [double]::IsNaN($_) } | Sort-Object)
-    $n = $clean.Count
-    if ($n -eq 0) { return $null }
-    $mid = [math]::Floor($n / 2)
-    $median = if ($n % 2 -eq 1) { $clean[$mid] } else { ($clean[$mid - 1] + $clean[$mid]) / 2.0 }
-    $p95Idx = [math]::Min($n - 1, [math]::Max(0, [int][math]::Ceiling(0.95 * $n) - 1))
-    [pscustomobject]@{
-        Count  = $n
-        Median = [math]::Round($median, 3)
-        Min    = [math]::Round($clean[0], 3)
-        Max    = [math]::Round($clean[$n - 1], 3)
-        P95    = [math]::Round($clean[$p95Idx], 3)
-    }
-}
-
-function Select-ProfileEditControl {
-    param([object[]]$EditControls)
-    $matches = @($EditControls | Where-Object { $_.Name -eq '基本設定' })
-    if ($matches.Count -ne 1) { return $null }
-    return $matches[0]
-}
-
-function Convert-IoCountersResult {
-    param(
-        [bool]$Succeeded,
-        [ulong]$WriteOps,
-        [ulong]$WriteBytes
-    )
-    if (-not $Succeeded) {
-        return [pscustomobject]@{ WriteIoOps = $null; WriteIoBytes = $null }
-    }
-    return [pscustomobject]@{ WriteIoOps = $WriteOps; WriteIoBytes = $WriteBytes }
-}
-
-function New-Stage8SampleRow {
-    param(
-        [string]$Series,
-        [int]$Run,
-        [bool]$Warmup,
-        [bool]$Ok,
-        [string]$FailureReason,
-        [Nullable[double]]$WindowMs,
-        [Nullable[double]]$ProfileEditMs,
-        [Nullable[double]]$InputReflectedMs,
-        [Nullable[double]]$UneditedCloseMs,
-        [Nullable[double]]$WorkingSetMiB,
-        [Nullable[double]]$PrivateMiB,
-        [Nullable[int]]$Handles,
-        [Nullable[uint64]]$WriteIoOps,
-        [Nullable[uint64]]$WriteIoBytes,
-        [Nullable[int]]$ResidualFiles,
-        [Nullable[int64]]$ResidualBytes,
-        [Nullable[int]]$ExitCode,
-        [bool]$ForcedKill
-    )
-    [pscustomobject]@{
-        Series           = $Series
-        Run              = $Run
-        Warmup           = $Warmup
-        Ok               = $Ok
-        FailureReason    = $FailureReason
-        WindowMs         = $WindowMs
-        ProfileEditMs    = $ProfileEditMs
-        InputReflectedMs = $InputReflectedMs
-        UneditedCloseMs  = $UneditedCloseMs
-        WorkingSetMiB    = $WorkingSetMiB
-        PrivateMiB       = $PrivateMiB
-        Handles          = $Handles
-        WriteIoOps       = $WriteIoOps
-        WriteIoBytes     = $WriteIoBytes
-        ResidualFiles    = $ResidualFiles
-        ResidualBytes    = $ResidualBytes
-        ExitCode         = $ExitCode
-        ForcedKill       = $ForcedKill
-    }
-}
-
-function Assert-VerifiedExe {
-    param(
-        [string]$Path,
-        [string]$ExpectedHash
-    )
-    if ([string]::IsNullOrWhiteSpace($Path)) {
-        throw 'ExePath is required'
-    }
-    if ([string]::IsNullOrWhiteSpace($ExpectedHash)) {
-        throw 'ExpectedSha256 is required'
-    }
-    if ($ExpectedHash -notmatch '^[0-9A-Fa-f]{64}$') {
-        throw "Invalid ExpectedSha256 format: $ExpectedHash"
-    }
-    if (!(Test-Path -LiteralPath $Path -PathType Leaf)) {
-        throw "Target EXE not found: $Path"
-    }
-    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash
-    if ($actual -ine $ExpectedHash) {
-        throw "Target EXE SHA-256 mismatch: expected=$ExpectedHash actual=$actual"
-    }
-    return [pscustomobject]@{
-        Path   = (Resolve-Path -LiteralPath $Path).Path
-        SHA256 = $actual
-        Bytes  = (Get-Item -LiteralPath $Path).Length
-    }
-}
+. "$PSScriptRoot/stage8-lib.ps1"
 
 if ($LoadFunctionsOnly) { return }
 
@@ -153,7 +24,7 @@ $exe = $verified.Path
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $baseOut = if ([string]::IsNullOrWhiteSpace($OutputDir)) { "$root/work/r1b/stage8" } else { $OutputDir }
 $runDir = New-Item -ItemType Directory -Force -Path (Join-Path $baseOut "$Label-$stamp-$([guid]::NewGuid().ToString('N').Substring(0,8))")
-$csvPath = Join-Path $runDir.FullName 'samples.csv'
+$csvPath = Initialize-ExclusiveCsvFile -Path (Join-Path $runDir.FullName 'samples.csv')
 
 $exeHash = $verified.SHA256
 $exeBytes = $verified.Bytes
@@ -163,7 +34,6 @@ Write-Output "LABEL=$Label EXE_SHA256=$exeHash EXE_BYTES=$exeBytes LOCK_SHA256=$
 
 $samples = [System.Collections.Generic.List[object]]::new()
 
-# Series 1: Startup -> Profile Edit ('基本設定') identified -> synthetic input 'Z' reflected in draft checkpoint
 for ($i = 0; $i -le $WarmRuns; $i++) {
     $isWarmup = ($i -eq 0)
     $case = New-Item -ItemType Directory -Force -Path (Join-Path $runDir.FullName "trial-input-$i")
@@ -172,25 +42,21 @@ for ($i = 0; $i -le $WarmRuns; $i++) {
     $psi.UseShellExecute = $false
     $psi.Environment['TMP'] = $psi.Environment['TEMP'] = $case.FullName
 
-    $winMs = $null; $profileMs = $null; $inputMs = $null
+    $winMs = $null; $profileMs = $null; $focusMs = $null; $postMs = $null; $inputMs = $null; $keyToDraftMs = $null
     $wsMiB = $null; $privMiB = $null; $handles = $null
-    $writeIoOps = $null; $writeIoBytes = $null
-    $resFiles = $null; $resBytes = $null
-    $exitCode = $null; $forcedKill = $false; $ok = $false; $reason = ''
+    $writeIoOps = $null; $writeIoBytes = $null; $ioErr = ''
+    $uiaRetries = 0; $uiaLastErr = ''; $draftRetries = 0; $draftLastErr = ''
+    $exitCode = $null; $forcedKill = $false; $ok = $false; $reason = ''; $termKind = 'error'
 
     $p = $null
     try {
         $sw = [Diagnostics.Stopwatch]::StartNew()
         $p = [Diagnostics.Process]::Start($psi)
         while (!$p.MainWindowHandle -and !$p.HasExited -and $sw.ElapsedMilliseconds -lt $TimeoutMs) {
-            Start-Sleep -Milliseconds 10
-            $p.Refresh()
+            Start-Sleep -Milliseconds 10; $p.Refresh()
         }
-        if ($p.HasExited) {
-            $exitCode = $p.ExitCode
-            throw "exited_before_window:$exitCode"
-        }
-        if (!$p.MainWindowHandle) { throw 'timeout_window' }
+        if ($p.HasExited) { $exitCode = $p.ExitCode; $termKind = 'abnormal_exit'; throw "exited_before_window:$exitCode" }
+        if (!$p.MainWindowHandle) { $termKind = 'timeout'; throw 'timeout_window' }
         $winMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 3)
 
         $profileEl = $null
@@ -208,42 +74,48 @@ for ($i = 0; $i -le $WarmRuns; $i++) {
                     $profileMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 3)
                     break
                 }
-            } catch {}
-            Start-Sleep -Milliseconds 15
-            $p.Refresh()
+            } catch {
+                $uiaRetries++
+                $uiaLastErr = $_.Exception.GetType().Name
+            }
+            Start-Sleep -Milliseconds 15; $p.Refresh()
         }
-        if ($null -eq $profileEl) { throw 'timeout_profile_edit' }
+        if ($null -eq $profileEl) { $termKind = 'timeout'; throw 'timeout_profile_edit' }
 
-        # Focus profile edit and send synthetic 'Z' (0x5A); verify reflection via draft checkpoint file
         $profileEl.SetFocus()
+        $focusMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 3)
         Start-Sleep -Milliseconds 50
-        if (![Stage8Probe]::PostMessage($p.MainWindowHandle, 0x0102, 0x5A, 1)) {
-            throw 'post_message_failed'
-        }
+        if (![Stage8Probe]::PostMessage($p.MainWindowHandle, 0x0102, 0x5A, 1)) { throw 'post_message_failed' }
+        $postMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 3)
+
         $reflected = $false
+        $sub = $null
         while (!$p.HasExited -and $sw.ElapsedMilliseconds -lt $TimeoutMs) {
-            $drafts = @(Get-ChildItem -LiteralPath $case.FullName -Filter 'draft-*.txt' -Recurse -File -ErrorAction SilentlyContinue | Where-Object Length -gt 0)
-            foreach ($d in $drafts) {
-                try {
-                    $fs = [IO.FileStream]::new($d.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
-                    try {
-                        $sr = [IO.StreamReader]::new($fs, [Text.UTF8Encoding]::new($false, $true))
-                        $txt = $sr.ReadToEnd()
-                    } finally {
-                        $fs.Dispose()
+            if ($null -eq $sub) {
+                $sub = Get-ChildItem -LiteralPath $case.FullName -Directory -Filter 'r1b-*' -ErrorAction SilentlyContinue | Select-Object -First 1
+            }
+            if ($null -ne $sub) {
+                foreach ($name in 'draft-a.txt', 'draft-b.txt') {
+                    $fp = Join-Path $sub.FullName $name
+                    if (Test-Path -LiteralPath $fp) {
+                        try {
+                            if (Read-DraftFileDirect -FilePath $fp -ExpectedSubstring 'Z') {
+                                $inputMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 3)
+                                $keyToDraftMs = [math]::Round($inputMs - $postMs, 3)
+                                $reflected = $true
+                                break
+                            }
+                        } catch {
+                            $draftRetries++
+                            $draftLastErr = $_.Exception.GetType().Name
+                        }
                     }
-                    if ($txt.Contains('Z')) {
-                        $inputMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 3)
-                        $reflected = $true
-                        break
-                    }
-                } catch {}
+                }
             }
             if ($reflected) { break }
-            Start-Sleep -Milliseconds 15
-            $p.Refresh()
+            Start-Sleep -Milliseconds 10; $p.Refresh()
         }
-        if (!$reflected) { throw 'timeout_input_reflection' }
+        if (!$reflected) { $termKind = 'timeout'; throw 'timeout_input_reflection' }
 
         $p.Refresh()
         $wsMiB = [math]::Round($p.WorkingSet64 / 1MB, 3)
@@ -251,15 +123,12 @@ for ($i = 0; $i -le $WarmRuns; $i++) {
         $handles = $p.HandleCount
         $io = [Stage8Probe+IO_COUNTERS]::new()
         $ioOk = [Stage8Probe]::GetProcessIoCounters($p.Handle, [ref]$io)
-        $ioRes = Convert-IoCountersResult -Succeeded $ioOk -WriteOps $io.WriteOperationCount -WriteBytes $io.WriteTransferCount
-        $writeIoOps = $ioRes.WriteIoOps
-        $writeIoBytes = $ioRes.WriteIoBytes
+        $ioErrCode = if ($ioOk) { 0 } else { [Runtime.InteropServices.Marshal]::GetLastWin32Error() }
+        $ioRes = Convert-IoCountersResult -Succeeded $ioOk -WriteOps $io.WriteOperationCount -WriteBytes $io.WriteTransferCount -Win32Error $ioErrCode
+        $writeIoOps = $ioRes.WriteIoOps; $writeIoBytes = $ioRes.WriteIoBytes; $ioErr = $ioRes.IoCounterError
 
-        # Safely terminate the disposable dirty trial process (separate from unedited close time)
-        $p.Kill()
-        $forcedKill = $true
-        [void]$p.WaitForExit(5000)
-        $exitCode = $p.ExitCode
+        $p.Kill(); $forcedKill = $true; [void]$p.WaitForExit(5000); $exitCode = $p.ExitCode
+        $termKind = 'intentional_kill_after_input'
         $ok = ($null -ne $winMs -and $null -ne $profileMs -and $null -ne $inputMs)
     } catch {
         $reason = $_.Exception.Message
@@ -269,17 +138,18 @@ for ($i = 0; $i -le $WarmRuns; $i++) {
     } finally {
         if ($null -ne $p) { $p.Dispose() }
         $row = New-Stage8SampleRow -Series 'startup_input' -Run $i -Warmup $isWarmup -Ok $ok -FailureReason $reason `
-            -WindowMs $winMs -ProfileEditMs $profileMs -InputReflectedMs $inputMs -UneditedCloseMs $null `
+            -TerminationKind $termKind -WindowMs $winMs -ProfileEditMs $profileMs -FocusDoneMs $focusMs `
+            -PostMsgMs $postMs -InputReflectedMs $inputMs -KeyToDraftMs $keyToDraftMs -UneditedCloseMs $null `
             -WorkingSetMiB $wsMiB -PrivateMiB $privMiB -Handles $handles `
-            -WriteIoOps $writeIoOps -WriteIoBytes $writeIoBytes `
-            -ResidualFiles $resFiles -ResidualBytes $resBytes -ExitCode $exitCode -ForcedKill $forcedKill
+            -WriteIoOps $writeIoOps -WriteIoBytes $writeIoBytes -IoCounterError $ioErr `
+            -UiaRetries $uiaRetries -UiaLastError $uiaLastErr -DraftRetries $draftRetries -DraftLastError $draftLastErr `
+            -ResidualFiles $null -ResidualBytes $null -ExitCode $exitCode -ForcedKill $forcedKill
         $samples.Add($row)
         $row | Export-Csv -LiteralPath $csvPath -Append
         Remove-Item -Recurse -Force $case -ErrorAction SilentlyContinue
     }
 }
 
-# Series 2: Unedited clean close & residual files (1 warmup + CloseRuns, separate from dirty input series)
 for ($i = 0; $i -le $CloseRuns; $i++) {
     $isWarmup = ($i -eq 0)
     $case = New-Item -ItemType Directory -Force -Path (Join-Path $runDir.FullName "trial-close-$i")
@@ -288,16 +158,16 @@ for ($i = 0; $i -le $CloseRuns; $i++) {
     $psi.UseShellExecute = $false
     $psi.Environment['TMP'] = $psi.Environment['TEMP'] = $case.FullName
     $closeMs = $null; $resFiles = $null; $resBytes = $null
-    $exitCode = $null; $forcedKill = $false; $ok = $false; $reason = ''
+    $uiaRetries = 0; $uiaLastErr = ''
+    $exitCode = $null; $forcedKill = $false; $ok = $false; $reason = ''; $termKind = 'error'
     $p = $null
     try {
         $sw = [Diagnostics.Stopwatch]::StartNew()
         $p = [Diagnostics.Process]::Start($psi)
         while (!$p.MainWindowHandle -and !$p.HasExited -and $sw.ElapsedMilliseconds -lt $TimeoutMs) {
-            Start-Sleep -Milliseconds 10
-            $p.Refresh()
+            Start-Sleep -Milliseconds 10; $p.Refresh()
         }
-        if ($p.HasExited -or !$p.MainWindowHandle) { throw 'window_open_failed' }
+        if ($p.HasExited -or !$p.MainWindowHandle) { $termKind = 'abnormal_exit'; throw 'window_open_failed' }
         $readyForClose = $false
         while (!$p.HasExited -and $sw.ElapsedMilliseconds -lt $TimeoutMs) {
             try {
@@ -307,18 +177,17 @@ for ($i = 0; $i -le $CloseRuns; $i++) {
                         [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
                         [System.Windows.Automation.ControlType]::Edit)))
                 $wrapped = @($edits | ForEach-Object { [pscustomobject]@{ Name = $_.Current.Name; Element = $_ } })
-                if ($null -ne (Select-ProfileEditControl -EditControls $wrapped)) {
-                    $readyForClose = $true
-                    break
-                }
-            } catch {}
-            Start-Sleep -Milliseconds 15
-            $p.Refresh()
+                if ($null -ne (Select-ProfileEditControl -EditControls $wrapped)) { $readyForClose = $true; break }
+            } catch {
+                $uiaRetries++
+                $uiaLastErr = $_.Exception.GetType().Name
+            }
+            Start-Sleep -Milliseconds 15; $p.Refresh()
         }
-        if (!$readyForClose) { throw 'timeout_close_ready' }
+        if (!$readyForClose) { $termKind = 'timeout'; throw 'timeout_close_ready' }
         $csw = [Diagnostics.Stopwatch]::StartNew()
         [void]$p.CloseMainWindow()
-        if (!$p.WaitForExit($TimeoutMs)) { $p.Kill(); $forcedKill = $true; throw 'timeout_close' }
+        if (!$p.WaitForExit($TimeoutMs)) { $p.Kill(); $forcedKill = $true; $termKind = 'timeout'; throw 'timeout_close' }
         $closeMs = [math]::Round($csw.Elapsed.TotalMilliseconds, 3)
         $exitCode = $p.ExitCode
         $residuals = @(Get-ChildItem -LiteralPath $case.FullName -Recurse -File)
@@ -326,6 +195,7 @@ for ($i = 0; $i -le $CloseRuns; $i++) {
         $sum = ($residuals | Measure-Object -Property Length -Sum).Sum
         $resBytes = if ($null -eq $sum) { 0 } else { [int64]$sum }
         $ok = ($exitCode -eq 0 -and !$forcedKill)
+        $termKind = if ($ok) { 'clean_exit' } else { 'abnormal_exit' }
         if (!$ok) { $reason = "nonzero_exit:$exitCode" }
     } catch {
         $reason = $_.Exception.Message
@@ -335,9 +205,11 @@ for ($i = 0; $i -le $CloseRuns; $i++) {
     } finally {
         if ($null -ne $p) { $p.Dispose() }
         $row = New-Stage8SampleRow -Series 'unedited_close' -Run $i -Warmup $isWarmup -Ok $ok -FailureReason $reason `
-            -WindowMs $null -ProfileEditMs $null -InputReflectedMs $null -UneditedCloseMs $closeMs `
+            -TerminationKind $termKind -WindowMs $null -ProfileEditMs $null -FocusDoneMs $null `
+            -PostMsgMs $null -InputReflectedMs $null -KeyToDraftMs $null -UneditedCloseMs $closeMs `
             -WorkingSetMiB $null -PrivateMiB $null -Handles $null `
-            -WriteIoOps $null -WriteIoBytes $null `
+            -WriteIoOps $null -WriteIoBytes $null -IoCounterError '' `
+            -UiaRetries $uiaRetries -UiaLastError $uiaLastErr -DraftRetries 0 -DraftLastError '' `
             -ResidualFiles $resFiles -ResidualBytes $resBytes -ExitCode $exitCode -ForcedKill $forcedKill
         $samples.Add($row)
         $row | Export-Csv -LiteralPath $csvPath -Append
@@ -351,7 +223,9 @@ Write-Output ("STARTUP_INPUT_SUMMARY: total=$WarmRuns ok=$($validInput.Count) fa
 if ($validInput.Count -gt 0) {
     Write-Output ("WINDOW_MS=" + ((Get-Stage8Stats ($validInput.WindowMs)) | ConvertTo-Json -Compress))
     Write-Output ("PROFILE_EDIT_MS=" + ((Get-Stage8Stats ($validInput.ProfileEditMs)) | ConvertTo-Json -Compress))
+    Write-Output ("FOCUS_DONE_MS=" + ((Get-Stage8Stats ($validInput.FocusDoneMs)) | ConvertTo-Json -Compress))
     Write-Output ("INPUT_REFLECTED_MS=" + ((Get-Stage8Stats ($validInput.InputReflectedMs)) | ConvertTo-Json -Compress))
+    Write-Output ("KEY_TO_DRAFT_MS=" + ((Get-Stage8Stats ($validInput.KeyToDraftMs)) | ConvertTo-Json -Compress))
     Write-Output ("WS_MIB=" + ((Get-Stage8Stats ($validInput.WorkingSetMiB)) | ConvertTo-Json -Compress))
     Write-Output ("PRIV_MIB=" + ((Get-Stage8Stats ($validInput.PrivateMiB)) | ConvertTo-Json -Compress))
     Write-Output ("HANDLES=" + ((Get-Stage8Stats ($validInput.Handles)) | ConvertTo-Json -Compress))
@@ -371,10 +245,10 @@ $validClose = @($samples | Where-Object { $_.Series -eq 'unedited_close' -and !$
 Write-Output ("UNEDITED_CLOSE_SUMMARY: total=$CloseRuns ok=$($validClose.Count)")
 if ($validClose.Count -gt 0) {
     Write-Output ("UNEDITED_CLOSE_MS=" + ((Get-Stage8Stats ($validClose.UneditedCloseMs)) | ConvertTo-Json -Compress))
-    Write-Output ("RESIDUAL_FILES=" + ($validClose[0].ResidualFiles) + " RESIDUAL_BYTES=" + ($validClose[0].ResidualBytes))
+    $resSum = Summarize-ResidualSamples -Rows $validClose
+    Write-Output ("RESIDUAL_SUMMARY=" + ($resSum | ConvertTo-Json -Compress))
 }
 
-# Series 3: Idle CPU/Memory (30s settle + 60s sample) with strict timeout
 if (!$SkipIdle) {
     $case = New-Item -ItemType Directory -Force -Path (Join-Path $runDir.FullName 'trial-idle')
     $psi = [Diagnostics.ProcessStartInfo]::new($exe)
@@ -382,37 +256,34 @@ if (!$SkipIdle) {
     $psi.UseShellExecute = $false
     $psi.Environment['TMP'] = $psi.Environment['TEMP'] = $case.FullName
     $p = [Diagnostics.Process]::Start($psi)
+    $idleExit = $null; $idleKilled = $false
     try {
         $sw = [Diagnostics.Stopwatch]::StartNew()
         while (!$p.MainWindowHandle -and !$p.HasExited -and $sw.ElapsedMilliseconds -lt $TimeoutMs) {
-            Start-Sleep -Milliseconds 20
-            $p.Refresh()
+            Start-Sleep -Milliseconds 20; $p.Refresh()
         }
         if ($p.HasExited -or !$p.MainWindowHandle) { throw 'idle_window_timeout' }
         Start-Sleep -Seconds 30
         $p.Refresh()
         $cpu0 = $p.TotalProcessorTime.TotalSeconds
-        $ws0 = $p.WorkingSet64 / 1MB
-        $priv0 = $p.PrivateMemorySize64 / 1MB
-        $h0 = $p.HandleCount
+        $ws0 = $p.WorkingSet64 / 1MB; $priv0 = $p.PrivateMemorySize64 / 1MB; $h0 = $p.HandleCount
         $t0 = [Diagnostics.Stopwatch]::StartNew()
         Start-Sleep -Seconds 60
         $elapsed = $t0.Elapsed.TotalSeconds
         $p.Refresh()
         $cpu1 = $p.TotalProcessorTime.TotalSeconds
-        $ws1 = $p.WorkingSet64 / 1MB
-        $priv1 = $p.PrivateMemorySize64 / 1MB
-        $h1 = $p.HandleCount
+        $ws1 = $p.WorkingSet64 / 1MB; $priv1 = $p.PrivateMemorySize64 / 1MB; $h1 = $p.HandleCount
         $cpuPctTotal = (($cpu1 - $cpu0) / $elapsed) * 100.0
         $cpuPctNorm = $cpuPctTotal / [Environment]::ProcessorCount
+        [void]$p.CloseMainWindow()
+        if (!$p.WaitForExit($TimeoutMs)) { $p.Kill(); $idleKilled = $true; [void]$p.WaitForExit(5000) }
+        $idleExit = $p.ExitCode
         Write-Output ("IDLE_60S: CpuSec=" + [math]::Round($cpu1 - $cpu0, 4) +
             " CpuPct1Core=" + [math]::Round($cpuPctTotal, 3) +
             " CpuPctAllCores=" + [math]::Round($cpuPctNorm, 4) +
             " WS_Start=" + [math]::Round($ws0, 2) + " WS_End=" + [math]::Round($ws1, 2) +
             " Priv_Start=" + [math]::Round($priv0, 2) + " Priv_End=" + [math]::Round($priv1, 2) +
-            " Handles_Start=$h0 Handles_End=$h1")
-        [void]$p.CloseMainWindow()
-        if (!$p.WaitForExit($TimeoutMs)) { $p.Kill() }
+            " Handles_Start=$h0 Handles_End=$h1 ExitCode=$idleExit ForcedKill=$idleKilled")
     } finally {
         if (!$p.HasExited) { $p.Kill() }
         $p.Dispose()
@@ -420,7 +291,6 @@ if (!$SkipIdle) {
     }
 }
 
-# Series 4: Python sync I/O reference measurement (distinct from Rust Run::checkpoint)
 if (!$SkipPythonSyncRef) {
     $py = "$root/work/python-reference/Scripts/python.exe"
     if (!(Test-Path -LiteralPath $py)) {

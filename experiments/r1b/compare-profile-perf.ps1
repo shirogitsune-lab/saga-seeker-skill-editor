@@ -4,28 +4,29 @@ param(
     [Parameter(Mandatory)][string]$BeforeSha256,
     [Parameter(Mandatory)][string]$AfterExe,
     [Parameter(Mandatory)][string]$AfterSha256,
+    [string]$BeforeLabel = 'before',
+    [string]$AfterLabel = 'after',
     [string]$OutputCsv = '',
     [int]$Runs = 30,
     [int]$TimeoutMs = 15000
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-. "$PSScriptRoot/bench-stage8.ps1" -LoadFunctionsOnly
+. "$PSScriptRoot/stage8-lib.ps1"
 
 $before = Assert-VerifiedExe -Path $BeforeExe -ExpectedHash $BeforeSha256
 $after = Assert-VerifiedExe -Path $AfterExe -ExpectedHash $AfterSha256
 
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$runDir = New-Item -ItemType Directory -Force -Path "$root/work/r1b/stage8/compare-$stamp"
-$csvPath = if ([string]::IsNullOrWhiteSpace($OutputCsv)) { Join-Path $runDir.FullName 'alternating-samples.csv' } else { $OutputCsv }
-$csvDir = Split-Path -Parent $csvPath
-if ($csvDir) { New-Item -ItemType Directory -Force -Path $csvDir | Out-Null }
-if (Test-Path -LiteralPath $csvPath) { Remove-Item -LiteralPath $csvPath -Force }
+$runDir = New-Item -ItemType Directory -Force -Path "$root/work/r1b/stage8/compare-$stamp-$([guid]::NewGuid().ToString('N').Substring(0,8))"
+$targetCsv = if ([string]::IsNullOrWhiteSpace($OutputCsv)) { Join-Path $runDir.FullName 'alternating-samples.csv' } else { $OutputCsv }
+# AUD-22: Never delete or overwrite an existing CSV; reserve atomically before launching any EXE.
+$csvPath = Initialize-ExclusiveCsvFile -Path $targetCsv
 
-Write-Output "BEFORE_SHA=$($before.SHA256) BEFORE_BYTES=$($before.Bytes)"
-Write-Output "AFTER_SHA=$($after.SHA256) AFTER_BYTES=$($after.Bytes)"
-Write-Output "CSV_PATH=$csvPath"
+Write-Output "BEFORE($BeforeLabel)=$($before.SHA256) BYTES=$($before.Bytes)"
+Write-Output "AFTER($AfterLabel)=$($after.SHA256) BYTES=$($after.Bytes)"
+Write-Output "CSV_PATH=$csvPath TIMEOUT_MS=$TimeoutMs"
 
 function Invoke-OneStartupInput {
     param([string]$Variant, [string]$Exe, [int]$RunIdx, [bool]$Warmup)
@@ -35,10 +36,11 @@ function Invoke-OneStartupInput {
     $psi.UseShellExecute = $false
     $psi.Environment['TMP'] = $psi.Environment['TEMP'] = $case.FullName
 
-    $winMs = $null; $profileMs = $null; $inputMs = $null
+    $winMs = $null; $profileMs = $null; $focusMs = $null; $postMs = $null; $inputMs = $null; $keyToDraftMs = $null
     $wsMiB = $null; $privMiB = $null; $handles = $null
-    $writeIoOps = $null; $writeIoBytes = $null
-    $exitCode = $null; $forcedKill = $false; $ok = $false; $reason = ''
+    $writeIoOps = $null; $writeIoBytes = $null; $ioErr = ''
+    $uiaRetries = 0; $uiaLastErr = ''; $draftRetries = 0; $draftLastErr = ''
+    $exitCode = $null; $forcedKill = $false; $ok = $false; $reason = ''; $termKind = 'error'
     $p = $null
     try {
         $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -46,8 +48,8 @@ function Invoke-OneStartupInput {
         while (!$p.MainWindowHandle -and !$p.HasExited -and $sw.ElapsedMilliseconds -lt $TimeoutMs) {
             Start-Sleep -Milliseconds 10; $p.Refresh()
         }
-        if ($p.HasExited) { $exitCode = $p.ExitCode; throw "exited_before_window:$exitCode" }
-        if (!$p.MainWindowHandle) { throw 'timeout_window' }
+        if ($p.HasExited) { $exitCode = $p.ExitCode; $termKind = 'abnormal_exit'; throw "exited_before_window:$exitCode" }
+        if (!$p.MainWindowHandle) { $termKind = 'timeout'; throw 'timeout_window' }
         $winMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 3)
 
         $profileEl = $null
@@ -65,35 +67,48 @@ function Invoke-OneStartupInput {
                     $profileMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 3)
                     break
                 }
-            } catch {}
+            } catch {
+                $uiaRetries++
+                $uiaLastErr = $_.Exception.GetType().Name
+            }
             Start-Sleep -Milliseconds 15; $p.Refresh()
         }
-        if ($null -eq $profileEl) { throw 'timeout_profile_edit' }
+        if ($null -eq $profileEl) { $termKind = 'timeout'; throw 'timeout_profile_edit' }
 
         $profileEl.SetFocus()
+        $focusMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 3)
         Start-Sleep -Milliseconds 50
         if (![Stage8Probe]::PostMessage($p.MainWindowHandle, 0x0102, 0x5A, 1)) { throw 'post_message_failed' }
+        $postMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 3)
+
         $reflected = $false
+        $sub = $null
         while (!$p.HasExited -and $sw.ElapsedMilliseconds -lt $TimeoutMs) {
-            $drafts = @(Get-ChildItem -LiteralPath $case.FullName -Filter 'draft-*.txt' -Recurse -File -ErrorAction SilentlyContinue | Where-Object Length -gt 0)
-            foreach ($d in $drafts) {
-                try {
-                    $fs = [IO.FileStream]::new($d.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
-                    try {
-                        $sr = [IO.StreamReader]::new($fs, [Text.UTF8Encoding]::new($false, $true))
-                        $txt = $sr.ReadToEnd()
-                    } finally { $fs.Dispose() }
-                    if ($txt.Contains('Z')) {
-                        $inputMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 3)
-                        $reflected = $true
-                        break
+            if ($null -eq $sub) {
+                $sub = Get-ChildItem -LiteralPath $case.FullName -Directory -Filter 'r1b-*' -ErrorAction SilentlyContinue | Select-Object -First 1
+            }
+            if ($null -ne $sub) {
+                foreach ($name in 'draft-a.txt', 'draft-b.txt') {
+                    $fp = Join-Path $sub.FullName $name
+                    if (Test-Path -LiteralPath $fp) {
+                        try {
+                            if (Read-DraftFileDirect -FilePath $fp -ExpectedSubstring 'Z') {
+                                $inputMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 3)
+                                $keyToDraftMs = [math]::Round($inputMs - $postMs, 3)
+                                $reflected = $true
+                                break
+                            }
+                        } catch {
+                            $draftRetries++
+                            $draftLastErr = $_.Exception.GetType().Name
+                        }
                     }
-                } catch {}
+                }
             }
             if ($reflected) { break }
-            Start-Sleep -Milliseconds 15; $p.Refresh()
+            Start-Sleep -Milliseconds 10; $p.Refresh()
         }
-        if (!$reflected) { throw 'timeout_input_reflection' }
+        if (!$reflected) { $termKind = 'timeout'; throw 'timeout_input_reflection' }
 
         $p.Refresh()
         $wsMiB = [math]::Round($p.WorkingSet64 / 1MB, 3)
@@ -101,11 +116,12 @@ function Invoke-OneStartupInput {
         $handles = $p.HandleCount
         $io = [Stage8Probe+IO_COUNTERS]::new()
         $ioOk = [Stage8Probe]::GetProcessIoCounters($p.Handle, [ref]$io)
-        $ioRes = Convert-IoCountersResult -Succeeded $ioOk -WriteOps $io.WriteOperationCount -WriteBytes $io.WriteTransferCount
-        $writeIoOps = $ioRes.WriteIoOps
-        $writeIoBytes = $ioRes.WriteIoBytes
+        $ioErrCode = if ($ioOk) { 0 } else { [Runtime.InteropServices.Marshal]::GetLastWin32Error() }
+        $ioRes = Convert-IoCountersResult -Succeeded $ioOk -WriteOps $io.WriteOperationCount -WriteBytes $io.WriteTransferCount -Win32Error $ioErrCode
+        $writeIoOps = $ioRes.WriteIoOps; $writeIoBytes = $ioRes.WriteIoBytes; $ioErr = $ioRes.IoCounterError
 
         $p.Kill(); $forcedKill = $true; [void]$p.WaitForExit(5000); $exitCode = $p.ExitCode
+        $termKind = 'intentional_kill_after_input'
         $ok = ($null -ne $winMs -and $null -ne $profileMs -and $null -ne $inputMs)
     } catch {
         $reason = $_.Exception.Message
@@ -117,9 +133,11 @@ function Invoke-OneStartupInput {
         Remove-Item -Recurse -Force $case -ErrorAction SilentlyContinue
     }
     return (New-Stage8SampleRow -Series "${Variant}_startup_input" -Run $RunIdx -Warmup $Warmup -Ok $ok -FailureReason $reason `
-        -WindowMs $winMs -ProfileEditMs $profileMs -InputReflectedMs $inputMs -UneditedCloseMs $null `
+        -TerminationKind $termKind -WindowMs $winMs -ProfileEditMs $profileMs -FocusDoneMs $focusMs `
+        -PostMsgMs $postMs -InputReflectedMs $inputMs -KeyToDraftMs $keyToDraftMs -UneditedCloseMs $null `
         -WorkingSetMiB $wsMiB -PrivateMiB $privMiB -Handles $handles `
-        -WriteIoOps $writeIoOps -WriteIoBytes $writeIoBytes `
+        -WriteIoOps $writeIoOps -WriteIoBytes $writeIoBytes -IoCounterError $ioErr `
+        -UiaRetries $uiaRetries -UiaLastError $uiaLastErr -DraftRetries $draftRetries -DraftLastError $draftLastErr `
         -ResidualFiles $null -ResidualBytes $null -ExitCode $exitCode -ForcedKill $forcedKill)
 }
 
@@ -131,7 +149,8 @@ function Invoke-OneUneditedClose {
     $psi.UseShellExecute = $false
     $psi.Environment['TMP'] = $psi.Environment['TEMP'] = $case.FullName
     $closeMs = $null; $resFiles = $null; $resBytes = $null
-    $exitCode = $null; $forcedKill = $false; $ok = $false; $reason = ''
+    $uiaRetries = 0; $uiaLastErr = ''
+    $exitCode = $null; $forcedKill = $false; $ok = $false; $reason = ''; $termKind = 'error'
     $p = $null
     try {
         $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -139,7 +158,7 @@ function Invoke-OneUneditedClose {
         while (!$p.MainWindowHandle -and !$p.HasExited -and $sw.ElapsedMilliseconds -lt $TimeoutMs) {
             Start-Sleep -Milliseconds 10; $p.Refresh()
         }
-        if ($p.HasExited -or !$p.MainWindowHandle) { throw 'window_open_failed' }
+        if ($p.HasExited -or !$p.MainWindowHandle) { $termKind = 'abnormal_exit'; throw 'window_open_failed' }
         $ready = $false
         while (!$p.HasExited -and $sw.ElapsedMilliseconds -lt $TimeoutMs) {
             try {
@@ -150,13 +169,16 @@ function Invoke-OneUneditedClose {
                         [System.Windows.Automation.ControlType]::Edit)))
                 $wrapped = @($edits | ForEach-Object { [pscustomobject]@{ Name = $_.Current.Name; Element = $_ } })
                 if ($null -ne (Select-ProfileEditControl -EditControls $wrapped)) { $ready = $true; break }
-            } catch {}
+            } catch {
+                $uiaRetries++
+                $uiaLastErr = $_.Exception.GetType().Name
+            }
             Start-Sleep -Milliseconds 15; $p.Refresh()
         }
-        if (!$ready) { throw 'timeout_close_ready' }
+        if (!$ready) { $termKind = 'timeout'; throw 'timeout_close_ready' }
         $csw = [Diagnostics.Stopwatch]::StartNew()
         [void]$p.CloseMainWindow()
-        if (!$p.WaitForExit($TimeoutMs)) { $p.Kill(); $forcedKill = $true; throw 'timeout_close' }
+        if (!$p.WaitForExit($TimeoutMs)) { $p.Kill(); $forcedKill = $true; $termKind = 'timeout'; throw 'timeout_close' }
         $closeMs = [math]::Round($csw.Elapsed.TotalMilliseconds, 3)
         $exitCode = $p.ExitCode
         $residuals = @(Get-ChildItem -LiteralPath $case.FullName -Recurse -File)
@@ -164,6 +186,7 @@ function Invoke-OneUneditedClose {
         $sum = ($residuals | Measure-Object -Property Length -Sum).Sum
         $resBytes = if ($null -eq $sum) { 0 } else { [int64]$sum }
         $ok = ($exitCode -eq 0 -and !$forcedKill)
+        $termKind = if ($ok) { 'clean_exit' } else { 'abnormal_exit' }
         if (!$ok) { $reason = "nonzero_exit:$exitCode" }
     } catch {
         $reason = $_.Exception.Message
@@ -175,36 +198,40 @@ function Invoke-OneUneditedClose {
         Remove-Item -Recurse -Force $case -ErrorAction SilentlyContinue
     }
     return (New-Stage8SampleRow -Series "${Variant}_unedited_close" -Run $RunIdx -Warmup $Warmup -Ok $ok -FailureReason $reason `
-        -WindowMs $null -ProfileEditMs $null -InputReflectedMs $null -UneditedCloseMs $closeMs `
+        -TerminationKind $termKind -WindowMs $null -ProfileEditMs $null -FocusDoneMs $null `
+        -PostMsgMs $null -InputReflectedMs $null -KeyToDraftMs $null -UneditedCloseMs $closeMs `
         -WorkingSetMiB $null -PrivateMiB $null -Handles $null `
-        -WriteIoOps $null -WriteIoBytes $null `
+        -WriteIoOps $null -WriteIoBytes $null -IoCounterError '' `
+        -UiaRetries $uiaRetries -UiaLastError $uiaLastErr -DraftRetries 0 -DraftLastError '' `
         -ResidualFiles $resFiles -ResidualBytes $resBytes -ExitCode $exitCode -ForcedKill $forcedKill)
 }
 
 $all = [System.Collections.Generic.List[object]]::new()
 for ($i = 0; $i -le $Runs; $i++) {
     $w = ($i -eq 0)
-    foreach ($pair in @(@{V='before'; E=$before.Path}, @{V='after'; E=$after.Path})) {
+    foreach ($pair in @(@{V=$BeforeLabel; E=$before.Path}, @{V=$AfterLabel; E=$after.Path})) {
         $r = Invoke-OneStartupInput -Variant $pair.V -Exe $pair.E -RunIdx $i -Warmup $w
         $all.Add($r); $r | Export-Csv -LiteralPath $csvPath -Append
     }
 }
 for ($i = 0; $i -le $Runs; $i++) {
     $w = ($i -eq 0)
-    foreach ($pair in @(@{V='before'; E=$before.Path}, @{V='after'; E=$after.Path})) {
+    foreach ($pair in @(@{V=$BeforeLabel; E=$before.Path}, @{V=$AfterLabel; E=$after.Path})) {
         $r = Invoke-OneUneditedClose -Variant $pair.V -Exe $pair.E -RunIdx $i -Warmup $w
         $all.Add($r); $r | Export-Csv -LiteralPath $csvPath -Append
     }
 }
 
-foreach ($v in 'before', 'after') {
+foreach ($v in $BeforeLabel, $AfterLabel) {
     $inOk = @($all | Where-Object { $_.Series -eq "${v}_startup_input" -and !$_.Warmup -and $_.Ok })
     $clOk = @($all | Where-Object { $_.Series -eq "${v}_unedited_close" -and !$_.Warmup -and $_.Ok })
     Write-Output "=== $v : startup_input=$($inOk.Count)/$Runs unedited_close=$($clOk.Count)/$Runs ==="
     if ($inOk.Count -gt 0) {
         Write-Output ("  WINDOW_MS=" + ((Get-Stage8Stats ($inOk.WindowMs)) | ConvertTo-Json -Compress))
         Write-Output ("  PROFILE_EDIT_MS=" + ((Get-Stage8Stats ($inOk.ProfileEditMs)) | ConvertTo-Json -Compress))
+        Write-Output ("  FOCUS_DONE_MS=" + ((Get-Stage8Stats ($inOk.FocusDoneMs)) | ConvertTo-Json -Compress))
         Write-Output ("  INPUT_REFLECTED_MS=" + ((Get-Stage8Stats ($inOk.InputReflectedMs)) | ConvertTo-Json -Compress))
+        Write-Output ("  KEY_TO_DRAFT_MS=" + ((Get-Stage8Stats ($inOk.KeyToDraftMs)) | ConvertTo-Json -Compress))
         Write-Output ("  WS_MIB=" + ((Get-Stage8Stats ($inOk.WorkingSetMiB)) | ConvertTo-Json -Compress))
         Write-Output ("  PRIV_MIB=" + ((Get-Stage8Stats ($inOk.PrivateMiB)) | ConvertTo-Json -Compress))
         Write-Output ("  HANDLES=" + ((Get-Stage8Stats ($inOk.Handles)) | ConvertTo-Json -Compress))
@@ -215,6 +242,6 @@ foreach ($v in 'before', 'after') {
     }
     if ($clOk.Count -gt 0) {
         Write-Output ("  UNEDITED_CLOSE_MS=" + ((Get-Stage8Stats ($clOk.UneditedCloseMs)) | ConvertTo-Json -Compress))
-        Write-Output ("  RESIDUAL_FILES=" + ($clOk[0].ResidualFiles) + " RESIDUAL_BYTES=" + ($clOk[0].ResidualBytes))
+        Write-Output ("  RESIDUAL_SUMMARY=" + ((Summarize-ResidualSamples -Rows $clOk) | ConvertTo-Json -Compress))
     }
 }

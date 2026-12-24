@@ -10,7 +10,28 @@ if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -ne 'EF17CD061FCBC66
 pwsh -NoProfile -File ./experiments/r1b/trial.ps1
 ```
 
-段階8の予備測定スクリプトおよび自己試験は `pwsh -NoProfile -File ./experiments/r1b/test-bench-stage8.ps1`、`pwsh -NoProfile -File ./experiments/r1b/bench-stage8.ps1`、およびRustの `cargo test --locked --offline --example r1b -- --ignored --exact save::faults::bench_checkpoint_and_save --nocapture` を使用する。
+段階8の予備測定スクリプトおよび自己試験は以下を使用する。`R1B_STAGE8_RUST_CSV` は毎回新しい出力先を指定し、実行後に元の値へ戻す。
+
+```powershell
+pwsh -NoProfile -File ./experiments/r1b/test-bench-stage8.ps1
+pwsh -NoProfile -File ./experiments/r1b/bench-stage8.ps1 `
+    -ExePath 'work/r1b/profile-before/r1b.exe' `
+    -ExpectedSha256 'EF17CD061FCBC66AAB041BC7F2905217707FB36FD982ADE66E5E6F639E901890' `
+    -Label 'before' -WarmRuns 30 -CloseRuns 30
+
+$prevCsv = $env:R1B_STAGE8_RUST_CSV
+$outDir = New-Item -ItemType Directory -Force -Path "work/r1b/stage8/rust-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+try {
+    $env:R1B_STAGE8_RUST_CSV = Join-Path $outDir.FullName 'rust-bench.csv'
+    Push-Location experiments/gpui
+    try {
+        cargo test --locked --offline --example r1b -- --ignored --exact save::faults::bench_checkpoint_and_save --nocapture
+    } finally { Pop-Location }
+} finally {
+    if ($null -eq $prevCsv) { Remove-Item Env:R1B_STAGE8_RUST_CSV -ErrorAction SilentlyContinue }
+    else { $env:R1B_STAGE8_RUST_CSV = $prevCsv }
+}
+```
 
 <a id="manual-ad"></a>
 

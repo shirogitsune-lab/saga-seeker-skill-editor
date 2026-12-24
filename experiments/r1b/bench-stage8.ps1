@@ -1,6 +1,11 @@
 ﻿#Requires -Version 7.3
 param(
+    [string]$ExePath = '',
+    [string]$ExpectedSha256 = '',
+    [string]$OutputDir = '',
+    [string]$Label = 'r1b',
     [int]$WarmRuns = 30,
+    [int]$CloseRuns = 30,
     [int]$TimeoutMs = 15000,
     [switch]$SkipIdle,
     [switch]$SkipPythonSyncRef,
@@ -111,21 +116,50 @@ function New-Stage8SampleRow {
     }
 }
 
+function Assert-VerifiedExe {
+    param(
+        [string]$Path,
+        [string]$ExpectedHash
+    )
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        throw 'ExePath is required'
+    }
+    if ([string]::IsNullOrWhiteSpace($ExpectedHash)) {
+        throw 'ExpectedSha256 is required'
+    }
+    if ($ExpectedHash -notmatch '^[0-9A-Fa-f]{64}$') {
+        throw "Invalid ExpectedSha256 format: $ExpectedHash"
+    }
+    if (!(Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "Target EXE not found: $Path"
+    }
+    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash
+    if ($actual -ine $ExpectedHash) {
+        throw "Target EXE SHA-256 mismatch: expected=$ExpectedHash actual=$actual"
+    }
+    return [pscustomobject]@{
+        Path   = (Resolve-Path -LiteralPath $Path).Path
+        SHA256 = $actual
+        Bytes  = (Get-Item -LiteralPath $Path).Length
+    }
+}
+
 if ($LoadFunctionsOnly) { return }
 
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
-$exe = "$root/work/r1b/target/x86_64-pc-windows-msvc/release/examples/r1b.exe"
-if (!(Test-Path -LiteralPath $exe)) { throw "Missing release EXE: $exe" }
+$verified = Assert-VerifiedExe -Path $ExePath -ExpectedHash $ExpectedSha256
+$exe = $verified.Path
 
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$runDir = New-Item -ItemType Directory -Force -Path "$root/work/r1b/stage8/run-$stamp-$([guid]::NewGuid().ToString('N').Substring(0,8))"
+$baseOut = if ([string]::IsNullOrWhiteSpace($OutputDir)) { "$root/work/r1b/stage8" } else { $OutputDir }
+$runDir = New-Item -ItemType Directory -Force -Path (Join-Path $baseOut "$Label-$stamp-$([guid]::NewGuid().ToString('N').Substring(0,8))")
 $csvPath = Join-Path $runDir.FullName 'samples.csv'
 
-$exeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash
-$exeBytes = (Get-Item -LiteralPath $exe).Length
+$exeHash = $verified.SHA256
+$exeBytes = $verified.Bytes
 $lockHash = (Get-FileHash -Algorithm SHA256 -LiteralPath "$root/experiments/gpui/Cargo.lock").Hash
 Write-Output "RUN_DIR=$($runDir.FullName)"
-Write-Output "EXE_SHA256=$exeHash EXE_BYTES=$exeBytes LOCK_SHA256=$lockHash"
+Write-Output "LABEL=$Label EXE_SHA256=$exeHash EXE_BYTES=$exeBytes LOCK_SHA256=$lockHash"
 
 $samples = [System.Collections.Generic.List[object]]::new()
 
@@ -245,9 +279,8 @@ for ($i = 0; $i -le $WarmRuns; $i++) {
     }
 }
 
-# Series 2: Unedited clean close & residual files (1 warmup + 10 runs, separate from dirty input series)
-$closeRuns = [math]::Min(10, $WarmRuns)
-for ($i = 0; $i -le $closeRuns; $i++) {
+# Series 2: Unedited clean close & residual files (1 warmup + CloseRuns, separate from dirty input series)
+for ($i = 0; $i -le $CloseRuns; $i++) {
     $isWarmup = ($i -eq 0)
     $case = New-Item -ItemType Directory -Force -Path (Join-Path $runDir.FullName "trial-close-$i")
     $psi = [Diagnostics.ProcessStartInfo]::new($exe)
@@ -335,7 +368,7 @@ if ($validInput.Count -gt 0) {
 }
 
 $validClose = @($samples | Where-Object { $_.Series -eq 'unedited_close' -and !$_.Warmup -and $_.Ok })
-Write-Output ("UNEDITED_CLOSE_SUMMARY: total=$closeRuns ok=$($validClose.Count)")
+Write-Output ("UNEDITED_CLOSE_SUMMARY: total=$CloseRuns ok=$($validClose.Count)")
 if ($validClose.Count -gt 0) {
     Write-Output ("UNEDITED_CLOSE_MS=" + ((Get-Stage8Stats ($validClose.UneditedCloseMs)) | ConvertTo-Json -Compress))
     Write-Output ("RESIDUAL_FILES=" + ($validClose[0].ResidualFiles) + " RESIDUAL_BYTES=" + ($validClose[0].ResidualBytes))

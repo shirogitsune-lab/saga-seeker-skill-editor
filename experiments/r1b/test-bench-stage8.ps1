@@ -54,4 +54,43 @@ try {
     Remove-Item -LiteralPath $tmpCsv -ErrorAction SilentlyContinue
 }
 
+# 6. AUD-19: Target EXE path & SHA-256 verification (missing, invalid, absent, mismatch, match)
+$tmpDir = New-Item -ItemType Directory -Force -Path (Join-Path ([IO.Path]::GetTempPath()) "stage8-aud19-$([guid]::NewGuid().ToString('N'))")
+try {
+    $dummyExe = Join-Path $tmpDir.FullName 'dummy.exe'
+    [IO.File]::WriteAllText($dummyExe, 'synthetic-exe-payload')
+    $goodHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $dummyExe).Hash
+    $badHash = ('0' * 64)
+
+    $okRes = Assert-VerifiedExe -Path $dummyExe -ExpectedHash $goodHash
+    if ($okRes.SHA256 -ne $goodHash) { throw 'Expected matching SHA-256 to pass' }
+
+    foreach ($case in @(
+        @{ Path = ''; Hash = $goodHash; Name = 'missing-path' },
+        @{ Path = $dummyExe; Hash = ''; Name = 'missing-hash' },
+        @{ Path = $dummyExe; Hash = 'not-a-sha256'; Name = 'invalid-hash' },
+        @{ Path = (Join-Path $tmpDir.FullName 'absent.exe'); Hash = $goodHash; Name = 'absent-file' },
+        @{ Path = $dummyExe; Hash = $badHash; Name = 'mismatch-hash' }
+    )) {
+        $threw = $false
+        try {
+            [void](Assert-VerifiedExe -Path $case.Path -ExpectedHash $case.Hash)
+        } catch {
+            $threw = $true
+        }
+        if (!$threw) { throw "Expected rejection for $($case.Name)" }
+    }
+
+    # Verify CLI invocation fails non-zero and creates no output directory on mismatch
+    $outDir = Join-Path $tmpDir.FullName 'out-should-not-exist'
+    $proc = Start-Process -NoNewWindow -PassThru -Wait -FilePath 'pwsh' -ArgumentList @(
+        '-NoProfile', '-File', "$PSScriptRoot/bench-stage8.ps1",
+        '-ExePath', $dummyExe, '-ExpectedSha256', $badHash, '-OutputDir', $outDir, '-WarmRuns', '1', '-SkipIdle', '-SkipPythonSyncRef'
+    )
+    if ($proc.ExitCode -eq 0) { throw 'Expected non-zero exit on hash mismatch' }
+    if (Test-Path -LiteralPath $outDir) { throw 'Output directory must not be created on hash mismatch' }
+} finally {
+    Remove-Item -Recurse -Force -LiteralPath $tmpDir.FullName -ErrorAction SilentlyContinue
+}
+
 Write-Output 'TEST_BENCH_STAGE8_OK'

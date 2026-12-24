@@ -449,6 +449,93 @@ mod faults {
         );
     }
 
+    struct BenchCsvRow<'a> {
+        series: &'a str,
+        run: usize,
+        warmup: bool,
+        input_bytes: usize,
+        ms: f64,
+        ok: bool,
+        reason: &'a str,
+    }
+
+    fn append_bench_row(path: &Path, row: &BenchCsvRow<'_>) -> io::Result<()> {
+        let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+        if file.metadata()?.len() == 0 {
+            writeln!(file, "series,run,warmup,input_bytes,ms,ok,failure_reason")?;
+        }
+        writeln!(
+            file,
+            "{},{},{},{},{:.4},{},{}",
+            row.series, row.run, row.warmup, row.input_bytes, row.ms, row.ok, row.reason
+        )?;
+        file.flush()?;
+        Ok(())
+    }
+
+    #[test]
+    fn bench_csv_appends_incrementally_without_duplicate_header_and_reports_errors() {
+        let dir = std::env::temp_dir().join(format!(
+            "r1b-csv-test-{}-{}",
+            std::process::id(),
+            RUN.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let csv = dir.join("bench.csv");
+        append_bench_row(
+            &csv,
+            &BenchCsvRow {
+                series: "checkpoint_30B",
+                run: 0,
+                warmup: true,
+                input_bytes: 30,
+                ms: 0.5,
+                ok: true,
+                reason: "",
+            },
+        )
+        .unwrap();
+        append_bench_row(
+            &csv,
+            &BenchCsvRow {
+                series: "checkpoint_30B",
+                run: 1,
+                warmup: false,
+                input_bytes: 30,
+                ms: 0.4,
+                ok: true,
+                reason: "",
+            },
+        )
+        .unwrap();
+        let content = fs::read_to_string(&csv).unwrap();
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(
+            lines[0],
+            "series,run,warmup,input_bytes,ms,ok,failure_reason"
+        );
+        assert!(lines[1].starts_with("checkpoint_30B,0,true,30,"));
+        assert!(lines[2].starts_with("checkpoint_30B,1,false,30,"));
+        // Unwritable path (pointing at existing directory) must return Err.
+        assert!(
+            append_bench_row(
+                &dir,
+                &BenchCsvRow {
+                    series: "checkpoint_30B",
+                    run: 2,
+                    warmup: false,
+                    input_bytes: 30,
+                    ms: 0.4,
+                    ok: true,
+                    reason: "",
+                },
+            )
+            .is_err()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     #[ignore = "stage 8 performance measurement"]
     fn bench_checkpoint_and_save() {
@@ -468,19 +555,51 @@ mod faults {
             (med, vals[0], vals[n - 1], vals[p95_idx])
         }
 
-        let mut csv = String::from("series,run,warmup,ms\n");
+        let csv_path = std::env::var_os("R1B_STAGE8_RUST_CSV").map(PathBuf::from);
+        let record = |row: BenchCsvRow<'_>| {
+            if let Some(ref path) = csv_path {
+                append_bench_row(path, &row).expect("failed to append stage 8 benchmark CSV row");
+            }
+        };
+
         let mut run = Run::new().unwrap();
         for (label, bytes) in [("30B", 30usize), ("12KiB", 12_288), ("64KiB", 65_536)] {
             assert!(bytes <= sheet::MAX_BYTES);
             let payload = "a".repeat(bytes);
             let mut times = Vec::with_capacity(RUNS);
+            let series = format!("checkpoint_{label}");
             for i in 0..=RUNS {
                 let t0 = Instant::now();
-                run.checkpoint(&payload).unwrap();
+                let res = run.checkpoint(&payload);
                 let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                csv.push_str(&format!("checkpoint_{label},{i},{},{ms:.4}\n", i == 0));
-                if i > 0 {
-                    times.push(ms);
+                match res {
+                    Ok(()) => {
+                        record(BenchCsvRow {
+                            series: &series,
+                            run: i,
+                            warmup: i == 0,
+                            input_bytes: bytes,
+                            ms,
+                            ok: true,
+                            reason: "",
+                        });
+                        if i > 0 {
+                            times.push(ms);
+                        }
+                    }
+                    Err(e) => {
+                        let msg = e.kind().to_string();
+                        record(BenchCsvRow {
+                            series: &series,
+                            run: i,
+                            warmup: i == 0,
+                            input_bytes: bytes,
+                            ms,
+                            ok: false,
+                            reason: &msg,
+                        });
+                        panic!("checkpoint failed at {series} run {i}: {e}");
+                    }
                 }
             }
             let (med, min, max, p95) = stats(times);
@@ -491,17 +610,42 @@ mod faults {
 
         let value = "日本語か\u{3099}𠮷\u{e0100}🙂\r\n</script>&\"\\\t\r末尾".to_owned()
             + &"長文".repeat(2048);
+        let value_bytes = value.len();
         let original = run.dir.join("original.html");
         let before = fs::read(&original).unwrap();
         let mut save_times = Vec::with_capacity(RUNS);
         for i in 0..=RUNS {
             let dest = run.dir.join(format!("edited-{}.html", i + 1));
             let t0 = Instant::now();
-            run.save(&dest, &value).unwrap();
+            let res = run.save(&dest, &value);
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
-            csv.push_str(&format!("save_1field,{i},{},{ms:.4}\n", i == 0));
-            if i > 0 {
-                save_times.push(ms);
+            match res {
+                Ok(()) => {
+                    record(BenchCsvRow {
+                        series: "save_1field",
+                        run: i,
+                        warmup: i == 0,
+                        input_bytes: value_bytes,
+                        ms,
+                        ok: true,
+                        reason: "",
+                    });
+                    if i > 0 {
+                        save_times.push(ms);
+                    }
+                }
+                Err(e) => {
+                    record(BenchCsvRow {
+                        series: "save_1field",
+                        run: i,
+                        warmup: i == 0,
+                        input_bytes: value_bytes,
+                        ms,
+                        ok: false,
+                        reason: e.message(),
+                    });
+                    panic!("save failed at run {i}: {e:?}");
+                }
             }
             assert_eq!(
                 sheet::reload(&fs::read_to_string(&dest).unwrap()).unwrap(),
@@ -513,8 +657,5 @@ mod faults {
         println!(
             "RUST_SAVE_1FIELD: count={RUNS} med={med:.3} min={min:.3} max={max:.3} p95={p95:.3}"
         );
-        if let Ok(out) = std::env::var("R1B_STAGE8_RUST_CSV") {
-            fs::write(out, csv).unwrap();
-        }
     }
 }

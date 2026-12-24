@@ -520,19 +520,30 @@ impl Render for Probe {
         }
 
         // Left column: read-only character name + profile comparison + trial search/reorder
+        let inner_bg = cx.theme().background;
         let name_card = div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_2()
             .p_3()
             .rounded_md()
-            .border_1()
+            .when(hc, |d| d.border_2())
+            .when(!hc, |d| d.border_1())
             .border_color(border_col)
             .bg(card_bg)
             .child(Label::new("キャラクター"))
-            .child(Label::new(
-                "名前（読み取り専用・試作対象外）: 合成キャラクター",
-            ));
+            .child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(border_col)
+                    .bg(inner_bg)
+                    .child(Label::new(
+                        "名前（読み取り専用・試作対象外）: 合成キャラクター",
+                    )),
+            );
 
         let profile_card = div()
             .flex()
@@ -540,7 +551,8 @@ impl Render for Probe {
             .gap_3()
             .p_3()
             .rounded_md()
-            .border_1()
+            .when(hc, |d| d.border_2())
+            .when(!hc, |d| d.border_1())
             .border_color(border_col)
             .bg(card_bg)
             .child(
@@ -560,7 +572,7 @@ impl Render for Probe {
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(280.))
+                            .min_w(px(220.))
                             .flex()
                             .flex_col()
                             .gap_2()
@@ -593,7 +605,8 @@ impl Render for Probe {
                     )
                     .child(
                         div()
-                            .w(px(190.))
+                            .flex_1()
+                            .min_w(px(150.))
                             .flex()
                             .flex_col()
                             .gap_1()
@@ -601,12 +614,14 @@ impl Render for Probe {
                             .rounded_md()
                             .border_1()
                             .border_color(border_col)
+                            .bg(inner_bg)
                             .child(Label::new("右側の項目: 性格"))
                             .child(Label::new("（読み取り専用・R1-B対象外）")),
                     )
                     .child(
                         div()
-                            .w(px(190.))
+                            .flex_1()
+                            .min_w(px(150.))
                             .flex()
                             .flex_col()
                             .gap_1()
@@ -614,6 +629,7 @@ impl Render for Probe {
                             .rounded_md()
                             .border_1()
                             .border_color(border_col)
+                            .bg(inner_bg)
                             .child(Label::new("選択中の性格キーワード"))
                             .child(Label::new("（参照表示・未選択 0/6）")),
                     ),
@@ -622,13 +638,15 @@ impl Render for Probe {
 
         // Right column: character image card (synthetic preview only; replacement disabled)
         let mut image_card = div()
-            .w(px(230.))
+            .w(px(240.))
+            .min_w(px(200.))
             .flex()
             .flex_col()
             .gap_2()
             .p_3()
             .rounded_md()
-            .border_1()
+            .when(hc, |d| d.border_2())
+            .when(!hc, |d| d.border_1())
             .border_color(border_col)
             .bg(card_bg)
             .child(Label::new("キャラクター画像"));
@@ -642,6 +660,7 @@ impl Render for Probe {
                     .rounded_md()
                     .border_1()
                     .border_color(border_col)
+                    .bg(inner_bg)
                     .child(img(image).w(px(144.)).h(px(96.))),
             );
         }
@@ -670,19 +689,43 @@ impl Render for Probe {
             .child(top_bar)
             .child(tabs)
             .when(self.font_warning, |panel| {
-                panel.child(Label::new(
-                    "Check Japanese fonts in Windows. 日本語の表示を確認してください。",
-                ))
+                panel.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .border_2()
+                        .border_color(border_col)
+                        .child(Label::new(
+                            "[警告] Check Japanese fonts in Windows. 日本語の表示を確認してください。",
+                        )),
+                )
             })
             .when(self.backup_failed, |panel| {
-                panel.child(Label::new(
-                    "入力の控えを残せません。画面を閉じる前に本文をコピーし、空き容量と入力の長さを確認してください。",
-                ))
+                panel.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .border_2()
+                        .border_color(border_col)
+                        .child(Label::new(
+                            "[警告] 入力の控えを残せません。画面を閉じる前に本文をコピーし、空き容量と入力の長さを確認してください。",
+                        )),
+                )
             })
             .when(self.save_uncertain(), |panel| {
-                panel.child(Label::new(
-                    "保存先が更新された可能性があります。保存先の内容を確認してください。この実行中は再保存できません。必要な編集内容は閉じる前にコピーしてください。",
-                ))
+                panel.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .border_2()
+                        .border_color(border_col)
+                        .child(Label::new(
+                            "[警告] 保存先が更新された可能性があります。保存先の内容を確認してください。この実行中は再保存できません。必要な編集内容は閉じる前にコピーしてください。",
+                        )),
+                )
             })
             .child(
                 div()
@@ -693,7 +736,7 @@ impl Render for Probe {
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(480.))
+                            .min_w(px(300.))
                             .flex()
                             .flex_col()
                             .gap_3()

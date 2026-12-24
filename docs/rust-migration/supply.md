@@ -13,7 +13,7 @@
 
 ## 2026-12-24　段階7（GPUI固定構成の依存・権利・実リンク監査）の結果と訂正
 
-**判定案: 調査作業は完了、正式合格は保留（段階6のオフライン検証が未判定であり、実バイナリ含有の全クレート個別証明と上流NOTICE本文精査はR3/R6で継続）。** 段階6の対象構成（`experiments/gpui/Cargo.lock` SHA-256 `3BDBFCA33397B3003CAFD2A1DD5628ADAD2B75DB0F4C75D5C4EBC400C5D096A6`、`gpui-kit =1.0.0` `gpui-pre`＋`component`、dev依存 `rfd =0.18.0`）をWindows x64向けに棚卸しした。依存の追加・更新・削除は行っていない。
+**正式判定（2026-12-24 開発者承認）: 実リンク・SBOM差分・上流NOTICE・著作権表示・素材の権利確認をR3開始前およびR6配布前へ移管のうえ、段階7を試作範囲で正式合格とした（移管項目の試験結果は未判定のまま維持）。** 段階6の対象構成（`experiments/gpui/Cargo.lock` SHA-256 `3BDBFCA33397B3003CAFD2A1DD5628ADAD2B75DB0F4C75D5C4EBC400C5D096A6`、`gpui-kit =1.0.0` `gpui-pre`＋`component`、dev依存 `rfd =0.18.0`）をWindows x64向けに棚卸しした。依存の追加・更新・削除は行っていない。
 
 - **成果物ハッシュ照合（AUD-14 訂正）**: 前回記載した `notices.txt` のSHA-256は転記時に `7B` の2桁が欠落し62桁になっていたため、元ファイルから `Get-FileHash -Algorithm SHA256` で再計算し64桁へ訂正した（2026-12-24）。
   - `r1b.exe`（24,884,736 B）: `EF17CD061FCBC66AAB041BC7F2905217707FB36FD982ADE66E5E6F639E901890`

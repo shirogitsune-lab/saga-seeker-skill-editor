@@ -6,7 +6,7 @@
 
 ## 2026-12-24　段階6（R1-B単一EXE独立動作検証）の結果と訂正
 
-**判定案: 一部未判定のため段階6の正式合格は保留（機械検査・単体起動・操作回帰は確認済み、オフライン・通信隔離は未判定）。** 段階5正式合格およびAUD-08・09反映後の固定コミット `4e43940f21f4b6aa632cbcb1295db449c6229d65`（Rustコード `d86f59233c498bda8735e425afd90b05e44b9d26`）から、主系列release構成（Rust 1.100.1、`x86_64-pc-windows-msvc`、MSVC `14.51.36231`、Windows SDK `10.0.28000.0`、`Cargo.lock` SHA-256 `3BDBFCA33397B3003CAFD2A1DD5628ADAD2B75DB0F4C75D5C4EBC400C5D096A6`、`opt-level=3`、`lto=thin`、`codegen-units=1`、`strip=symbols`、`debug=0`、`incremental=false`、`panic=unwind`、`-C target-feature=+crt-static`）で `r1b.exe` を構築し検証した。
+**正式判定（2026-12-24 開発者承認）: オフライン・通信・連続ModLoadの未判定項目をR5～R6へ移管のうえ、段階6を試作範囲で正式合格とした（移管項目の試験結果は未判定のまま維持）。** 段階5正式合格およびAUD-08・09反映後の固定コミット `4e43940f21f4b6aa632cbcb1295db449c6229d65`（Rustコード `d86f59233c498bda8735e425afd90b05e44b9d26`）から、主系列release構成（Rust 1.100.1、`x86_64-pc-windows-msvc`、MSVC `14.51.36231`、Windows SDK `10.0.28000.0`、`Cargo.lock` SHA-256 `3BDBFCA33397B3003CAFD2A1DD5628ADAD2B75DB0F4C75D5C4EBC400C5D096A6`、`opt-level=3`、`lto=thin`、`codegen-units=1`、`strip=symbols`、`debug=0`、`incremental=false`、`panic=unwind`、`-C target-feature=+crt-static`）で `r1b.exe` を構築し検証した。
 
 - **検証対象EXE**: SHA-256 `EF17CD061FCBC66AAB041BC7F2905217707FB36FD982ADE66E5E6F639E901890`、サイズ `24,884,736` B（約24.88 MB）。
 - **PE・静的CRT検査（`check-pe.ps1`）**: **合格**。`dumpbin /imports` で通常インポート26件（すべてWindows標準DLL）、`dumpbin /headers` で遅延インポート0件、リンク引数（`work/r1b/stage6/r1b-link.log`）で `/defaultlib:libcmt` を確認し `msvcrt`・`VCRUNTIME140*`・`MSVCP140*`・`CONCRT140`・Python・Qtへの依存なし。

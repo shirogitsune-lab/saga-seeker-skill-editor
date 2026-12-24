@@ -12,8 +12,9 @@ mod trial;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     component::{
-        ActiveTheme, Disableable, Theme, ThemeMode,
+        ActiveTheme, Disableable, Theme, ThemeMode, WindowExt,
         button::Button,
+        dialog::DialogEntrance,
         input::{
             IndentInline, Input, InputEvent, InputState, OutdentInline, Textarea, TextareaState,
         },
@@ -195,6 +196,154 @@ impl Probe {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Pick {
+    Inspect,
+    Save,
+    SaveAndClose,
+}
+
+impl Probe {
+    fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if window.has_active_dialog(cx) {
+            return false;
+        }
+        let field = self.field.read(cx);
+        if self.dialog.busy() || self.other_open || field.is_composing() {
+            self.result = "変換を終了し、ダイアログと別窓を閉じてください。";
+            cx.notify();
+            return false;
+        }
+        let baseline = self.run.as_ref().map_or(trial::SAMPLE, save::Run::baseline);
+        if field.value().as_ref() == baseline {
+            return true;
+        }
+        let view = cx.entity().downgrade();
+        let unavailable = self.run.is_none();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let view = view.clone();
+            dialog
+                .entrance(DialogEntrance::None)
+                .title("未保存の変更があります")
+                .child(Label::new(
+                    "基本設定を別名で保存しますか？ 破棄すると変更を保存せずに閉じます。",
+                ))
+                .footer(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            Button::new("save-close")
+                                .label("別名保存")
+                                .disabled(unavailable)
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.pick(Pick::SaveAndClose, window, cx)
+                                    });
+                                }),
+                        )
+                        .child(
+                            Button::new("discard")
+                                .label("破棄")
+                                .on_click(|_, window, _| window.remove_window()),
+                        )
+                        .child(
+                            Button::new("cancel-close")
+                                .label("キャンセル")
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        ),
+                )
+        });
+        false
+    }
+
+    fn finish_save(
+        &mut self,
+        ticket: u64,
+        choice: Option<std::path::PathBuf>,
+        value: &str,
+        cx: &App,
+    ) -> bool {
+        let current = self.dialog.finish(ticket);
+        let field = self.field.read(cx);
+        self.result = match (choice, self.run.as_mut()) {
+            (None, _) => "取り消しました",
+            (Some(_), _) if !current || field.is_composing() || field.value().as_ref() != value => {
+                "入力が変わりました。内容を確認して再度保存してください。"
+            }
+            (Some(path), Some(run)) => match run.save(&path, value) {
+                Ok(()) => {
+                    self.result = "合成シートを別名で保存しました";
+                    return true;
+                }
+                Err(error) => error.message(),
+            },
+            _ => "試験用の原本を作成できませんでした。",
+        };
+        false
+    }
+
+    fn pick(&mut self, action: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        if self.field.read(cx).is_composing() {
+            self.result = "変換を確定または取り消してください。";
+            cx.notify();
+            return;
+        }
+        let Some(run) = self.run.as_ref() else { return };
+        let Some(ticket) = self.dialog.begin() else {
+            return;
+        };
+        let value = self.field.read(cx).value();
+        let dir = run.directory().to_owned();
+        let (label, name) = match action {
+            Pick::Inspect => ("原本を確認…", "original.html"),
+            Pick::Save | Pick::SaveAndClose => ("別名で保存…", "edited.html"),
+        };
+        let dialog = rfd::FileDialog::new()
+            .set_parent(window)
+            .set_title(label)
+            .set_directory(&dir)
+            .set_file_name(name)
+            .add_filter("合成シート", &["html"]);
+        let owner = window.window_handle();
+        let focus = window.focused(cx);
+        cx.notify();
+        // Release the App borrow before the native modal loop dispatches cursor timers.
+        cx.spawn(async move |view, cx| {
+            if view.upgrade().is_none() {
+                return;
+            }
+            let choice = if action == Pick::Inspect {
+                dialog.pick_file()
+            } else {
+                dialog.save_file()
+            };
+            let _ = owner.update(cx, |_, window, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    if action == Pick::Inspect {
+                        this.dialog.finish(ticket);
+                        this.result = choice.as_deref().map_or("取り消しました", |path| {
+                            trial::selected(Some(path), &dir.join(name))
+                        });
+                    } else if this.finish_save(ticket, choice, &value, cx)
+                        && action == Pick::SaveAndClose
+                    {
+                        window.remove_window();
+                        return;
+                    }
+                    if let Some(focus) = focus {
+                        window.focus(&focus, cx);
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+}
+
 impl Render for Probe {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = div()
@@ -236,69 +385,7 @@ impl Render for Probe {
                             return;
                         }
 
-                        // The native modal loop dispatches cursor timers. Let the input
-                        // callback release its App borrow before entering that loop.
-                        if this.field.read(cx).is_composing() {
-                            this.result = "変換を確定または取り消してください。";
-                            cx.notify();
-                            return;
-                        }
-                        let Some(run) = this.run.as_ref() else { return };
-                        let value = this.field.read(cx).value();
-                        let dir = run.directory().to_owned();
-                        let name = if i == 2 {
-                            "edited.html"
-                        } else {
-                            "original.html"
-                        };
-                        let dialog = rfd::FileDialog::new()
-                            .set_parent(window)
-                            .set_title(label)
-                            .set_directory(&dir)
-                            .set_file_name(name)
-                            .add_filter("合成シート", &["html"]);
-                        let Some(ticket) = this.dialog.begin() else {
-                            return;
-                        };
-                        let owner = window.window_handle();
-                        let focus = window.focused(cx);
-                        cx.notify();
-                        cx.spawn(async move |view, cx| {
-                            if view.upgrade().is_none() {
-                                return;
-                            }
-                            let choice = if i == 2 {
-                                dialog.save_file()
-                            } else {
-                                dialog.pick_file()
-                            };
-                            let _ = view.update(cx, |this, cx| {
-                                let current = this.dialog.finish(ticket);
-                                this.result = match (choice, this.run.as_mut()) {
-                                    (None, _) => "取り消しました",
-                                    (Some(path), _) if i == 1 => {
-                                        trial::selected(Some(&path), &dir.join(name))
-                                    }
-                                    (Some(_), _)
-                                        if !current
-                                            || this.field.read(cx).is_composing()
-                                            || this.field.read(cx).value() != value =>
-                                    {
-                                        "入力が変わりました。内容を確認して再度保存してください。"
-                                    }
-                                    (Some(path), Some(run)) => match run.save(&path, &value) {
-                                        Ok(()) => "合成シートを別名で保存しました",
-                                        Err(error) => error.message(),
-                                    },
-                                    _ => "試験用の原本を作成できませんでした。",
-                                };
-                                cx.notify();
-                            });
-                            if let Some(focus) = focus {
-                                let _ = owner.update(cx, |_, window, cx| window.focus(&focus, cx));
-                            }
-                        })
-                        .detach();
+                        this.pick(if i == 1 { Pick::Inspect } else { Pick::Save }, window, cx);
                     })),
             );
         }
@@ -389,17 +476,9 @@ fn open(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<Probe>)>> {
             }
         });
         let owner = view.downgrade();
-        window.on_window_should_close(cx, move |_, cx| {
+        window.on_window_should_close(cx, move |window, cx| {
             owner
-                .update(cx, |this, cx| {
-                    if this.dialog.busy() || this.other_open || this.field.read(cx).is_composing() {
-                        this.result = "変換を終了し、ダイアログと別窓を閉じてください。";
-                        cx.notify();
-                        false
-                    } else {
-                        true
-                    }
-                })
+                .update(cx, |this, cx| this.request_close(window, cx))
                 .unwrap_or(true)
         });
         view

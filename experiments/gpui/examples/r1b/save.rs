@@ -26,6 +26,8 @@ pub(super) struct Run {
     _original: File,
     _directory: File,
     last: Option<(PathBuf, File)>,
+    // Independent of the pinned handle, which a failed replacement may release.
+    baseline: String,
     uncertain: bool,
     drafts: [File; 2],
     revision: u64,
@@ -129,6 +131,7 @@ impl Run {
             #[cfg(test)]
             fault: None,
             last: None,
+            baseline: super::trial::SAMPLE.to_owned(),
             uncertain: false,
         })
     }
@@ -160,6 +163,10 @@ impl Run {
     #[cfg(test)]
     pub(super) fn destination(&self) -> PathBuf {
         self.dir.join("edited.html")
+    }
+
+    pub(super) fn baseline(&self) -> &str {
+        &self.baseline
     }
 
     pub(super) fn save(&mut self, path: &Path, value: &str) -> Result<(), Failure> {
@@ -248,6 +255,7 @@ impl Run {
             return Err(Failure::Unconfirmed);
         }
         self.last = Some((dest, saved));
+        value.clone_into(&mut self.baseline);
         self.uncertain = false;
         Ok(())
     }
@@ -294,6 +302,34 @@ mod tests {
             sheet::reload(&fs::read_to_string(retry).unwrap()).unwrap(),
             "後"
         );
+    }
+
+    #[test]
+    fn only_verified_saves_advance_the_close_baseline() {
+        let mut run = Run::new().unwrap();
+        let original = run.directory().join("original.html");
+        let output = run.destination();
+        let initial = super::super::trial::SAMPLE;
+        assert_eq!(run.baseline(), initial);
+        run.save(&output, initial).unwrap();
+        assert_eq!(fs::read(&output).unwrap(), sheet::sample().as_bytes());
+        run.checkpoint("未保存").unwrap();
+        assert_eq!(run.baseline(), initial);
+        run.save(&output, "保存済み").unwrap();
+        assert_eq!(run.baseline(), "保存済み");
+        assert!(run.save(&original, "失敗").is_err());
+        assert_eq!(run.baseline(), "保存済み");
+        run.fault = Some(Fault::After);
+        assert!(matches!(
+            run.save(&output, "結果不明"),
+            Err(Failure::Unconfirmed)
+        ));
+        assert_eq!(run.baseline(), "保存済み");
+        assert!(matches!(
+            run.save(&output, "再試行"),
+            Err(Failure::Unconfirmed)
+        ));
+        assert_eq!(fs::read(original).unwrap(), sheet::sample().as_bytes());
     }
 
     #[test]

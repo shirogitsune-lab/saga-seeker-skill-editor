@@ -137,6 +137,13 @@ fn shared_history() {
                 cx.background_executor()
                     .timer(Duration::from_millis(500))
                     .await;
+                // Hold the main window's save selection across an actual edit
+                // in the other window, without driving an OS picker in this test.
+                let pending = (key == "乙").then(|| {
+                    editor.update(cx, |this, cx| {
+                        (this.dialog.begin().unwrap(), this.field.read(cx).value())
+                    })
+                });
                 handle
                     .update(cx, |_, window, cx| {
                         let field = if handle == main {
@@ -159,6 +166,16 @@ fn shared_history() {
                         ));
                     })
                     .unwrap();
+                if let Some((ticket, value)) = pending {
+                    editor.update(cx, |this, cx| {
+                        let dest = this.run.as_ref().unwrap().destination();
+                        assert_eq!(value.as_ref(), "甲");
+                        assert_eq!(this.field.read(cx).value().as_ref(), "乙");
+                        assert!(!this.finish_save(ticket, Some(dest.clone()), &value, cx));
+                        assert!(!dest.exists());
+                        assert_eq!(this.run.as_ref().unwrap().baseline(), super::trial::SAMPLE);
+                    });
+                }
             }
             for (key, expected) in [
                 ("tab", (2, false)),
@@ -259,4 +276,119 @@ fn terminal_device_loss() {
         .detach();
     });
     panic!("diagnostic exited before injection");
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop"]
+fn unsaved_close() {
+    use gpui_kit::component::WindowExt;
+    let done = Rc::new(std::cell::Cell::new(false));
+    let passed = done.clone();
+    gpui_kit::application().run(move |cx| {
+        gpui_kit::init(cx);
+        let opened = super::open(cx);
+        cx.spawn(async move |cx| {
+            let (main, editor) = opened.await.unwrap();
+            let field = cx.update(|cx| editor.read(cx).field.clone());
+            let mut pending = None;
+            for step in 0..=8 {
+                cx.background_executor()
+                    .timer(Duration::from_millis(350))
+                    .await;
+                main.update(cx, |_, window, cx| {
+                    let request = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+                        editor.update(cx, |this, cx| this.request_close(window, cx))
+                    };
+                    match step {
+                        0 => {
+                            assert!(request(window, cx));
+                            field.update(cx, |s, cx| {
+                                s.select_all(window, cx);
+                                s.replace_text_in_range(None, "変更🙂", window, cx);
+                            });
+                        }
+                        1 => {
+                            assert!(!request(window, cx));
+                            assert!(!request(window, cx));
+                            assert!(window.has_active_dialog(cx));
+                        }
+                        2 => {
+                            window.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+                        }
+                        3 => {
+                            assert!(!window.has_active_dialog(cx));
+                            assert!(field.focus_handle(cx).is_focused(window));
+                            editor.update(cx, |this, cx| {
+                                let value = field.read(cx).value();
+                                assert_eq!(value.as_ref(), "変更🙂");
+                                for choice in [
+                                    None,
+                                    Some(
+                                        this.run
+                                            .as_ref()
+                                            .unwrap()
+                                            .directory()
+                                            .join("original.html"),
+                                    ),
+                                ] {
+                                    let id = this.dialog.begin().unwrap();
+                                    assert!(!this.request_close(window, cx));
+                                    assert!(!this.finish_save(id, choice, &value, cx));
+                                    assert_eq!(field.read(cx).value(), value);
+                                    assert_eq!(
+                                        this.run.as_ref().unwrap().baseline(),
+                                        super::trial::SAMPLE
+                                    );
+                                }
+                                pending = this.dialog.begin();
+                            });
+                            window.dispatch_keystroke(Keystroke::parse("ctrl-z").unwrap(), cx);
+                        }
+                        4 => {
+                            assert_eq!(field.read(cx).value().as_ref(), super::trial::SAMPLE);
+                            editor.update(cx, |this, cx| {
+                                let dest = this.run.as_ref().unwrap().destination();
+                                assert!(!this.finish_save(
+                                    pending.take().unwrap(),
+                                    Some(dest.clone()),
+                                    "変更🙂",
+                                    cx
+                                ));
+                                assert!(!dest.exists());
+                            });
+                            assert!(request(window, cx));
+                            window.dispatch_keystroke(Keystroke::parse("ctrl-y").unwrap(), cx);
+                        }
+                        5 => {
+                            assert_eq!(field.read(cx).value().as_ref(), "変更🙂");
+                            editor.update(cx, |this, cx| {
+                                let dest = this.run.as_ref().unwrap().destination();
+                                let id = this.dialog.begin().unwrap();
+                                assert!(this.finish_save(id, Some(dest), "変更🙂", cx));
+                            });
+                            assert!(request(window, cx));
+                            window.dispatch_keystroke(Keystroke::parse("ctrl-z").unwrap(), cx);
+                        }
+                        6 => {
+                            assert!(!request(window, cx));
+                            assert!(window.has_active_dialog(cx));
+                            window.close_dialog(cx);
+                        }
+                        7 => {
+                            window.dispatch_keystroke(Keystroke::parse("ctrl-y").unwrap(), cx);
+                        }
+                        _ => {
+                            assert!(request(window, cx));
+                            assert_eq!(field.read(cx).value().as_ref(), "変更🙂");
+                            passed.set(true);
+                        }
+                    }
+                })
+                .unwrap();
+            }
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    assert!(done.get());
 }

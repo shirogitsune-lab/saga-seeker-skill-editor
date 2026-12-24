@@ -219,6 +219,16 @@ struct PickOutcome<'a> {
     focus: Option<FocusHandle>,
 }
 
+fn close_prompt(run_available: bool, uncertain: bool) -> &'static str {
+    if !run_available {
+        "保存機能を使用できません。必要な内容をコピーするには、キャンセルして編集画面に戻ってください。破棄すると、そのまま終了します。"
+    } else if uncertain {
+        "保存結果を確認できないため、再保存できません。必要な内容をコピーするには、キャンセルして編集画面に戻ってください。破棄すると、そのまま終了します。"
+    } else {
+        "基本設定を別名で保存しますか？ 破棄すると変更を保存せずに閉じます。"
+    }
+}
+
 impl Probe {
     fn save_uncertain(&self) -> bool {
         self.run.as_ref().is_some_and(save::Run::is_uncertain)
@@ -243,15 +253,16 @@ impl Probe {
             return true;
         }
         let view = cx.entity().downgrade();
-        let unavailable = self.run.is_none() || self.save_uncertain();
+        let run_available = self.run.is_some();
+        let uncertain = self.save_uncertain();
+        let unavailable = !run_available || uncertain;
+        let prompt = close_prompt(run_available, uncertain);
         window.open_dialog(cx, move |dialog, _, _| {
             let view = view.clone();
             dialog
                 .entrance(DialogEntrance::None)
                 .title("未保存の変更があります")
-                .child(Label::new(
-                    "基本設定を別名で保存しますか？ 破棄すると変更を保存せずに閉じます。",
-                ))
+                .child(Label::new(prompt))
                 .footer(
                     div()
                         .flex()

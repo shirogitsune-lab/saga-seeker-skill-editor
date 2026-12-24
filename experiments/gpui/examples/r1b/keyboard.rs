@@ -245,11 +245,24 @@ fn shared_history() {
         assert_eq!(main, other);
     }
 }
-use super::{Startup, has_japanese_font, launch};
+use super::{Startup, close_prompt, has_japanese_font, launch};
 #[test]
 fn missing_font_warns_without_changing_the_system() {
     assert!(!has_japanese_font(&["Arial".into()]));
     assert!(has_japanese_font(&["Meiryo".into()]));
+}
+#[test]
+fn close_prompt_matches_save_availability() {
+    let normal = close_prompt(true, false);
+    assert!(normal.contains("別名で保存しますか"));
+    let uncertain = close_prompt(true, true);
+    assert!(uncertain.contains("再保存できません"));
+    assert!(uncertain.contains("キャンセル"));
+    assert!(uncertain.contains("破棄"));
+    let unavailable = close_prompt(false, false);
+    assert!(unavailable.contains("保存機能を使用できません"));
+    assert!(unavailable.contains("キャンセル"));
+    assert!(unavailable.contains("破棄"));
 }
 #[test]
 #[ignore = "interactive diagnostic, run separately"]
@@ -601,6 +614,10 @@ fn uncertain_save_ui_guard() {
                         // 1-3: uncertain active, save disabled, baseline unchanged, window stays open.
                         assert!(this.save_uncertain());
                         assert!(!this.can_start_save());
+                        assert!(
+                            close_prompt(this.run.is_some(), this.save_uncertain())
+                                .contains("再保存できません")
+                        );
                         assert_eq!(this.run.as_ref().unwrap().baseline(), super::trial::SAMPLE);
                         // 2: Save and SaveAndClose cannot start or open OS dialog.
                         this.pick(Pick::Save, window, cx);

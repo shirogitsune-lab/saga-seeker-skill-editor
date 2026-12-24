@@ -4,6 +4,16 @@
 
 2026-12-16。R0の調査結果と後続の受け入れ条件。[移行案](plan.md)の各工程に追加する。仕様の確定、鍵の作成、製品への組み込みは行っていない。
 
+## 2026-12-24　段階6（R1-B単一EXE独立動作検証）の結果
+
+段階5正式合格およびAUD-08・09反映後の固定コミット `4e43940f21f4b6aa632cbcb1295db449c6229d65`（Rustコード `d86f59233c498bda8735e425afd90b05e44b9d26`）から、主系列release構成（Rust 1.100.1、`x86_64-pc-windows-msvc`、MSVC `14.51.36231`、Windows SDK `10.0.28000.0`、`Cargo.lock` SHA-256 `3BDBFCA33397B3003CAFD2A1DD5628ADAD2B75DB0F4C75D5C4EBC400C5D096A6`、`opt-level=3`、`lto=thin`、`codegen-units=1`、`strip=symbols`、`debug=0`、`incremental=false`、`panic=unwind`、`-C target-feature=+crt-static`）で `r1b.exe` を構築し検証した。
+
+- **検証対象EXE**: SHA-256 `EF17CD061FCBC66AAB041BC7F2905217707FB36FD982ADE66E5E6F639E901890`、サイズ `24,884,736` B（約24.88 MB）。
+- **PE・静的CRT検査（`check-pe.ps1`）**: **合格**。通常インポート26件（すべてWindows標準DLL）、遅延インポート0件、リンク引数で `/defaultlib:libcmt` を確認し `msvcrt`・`VCRUNTIME140*`・`MSVCP140*`・`CONCRT140`・Python・Qtへの依存なし。
+- **単体起動と動的ロード**: 空ディレクトリへ `r1b.exe` 単体のみを配置し、最小PATH（`C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem`）・標準権限で「配置ディレクトリ起動」と「別作業ディレクトリ起動」の両方を確認（いずれも終了値0、全78モジュールが `C:\Windows\` 配下かつ有効署名）。`msvcp_win.dll`・`icu.DLL`・`icuuc.dll`・`Microsoft.Internal.WarpPal.dll` はOS標準部品、`nvgpucomp64.dll` 等5件は正規NVIDIAドライバー（`32.0.16.1692`）、`nvspcap64.dll`（`11.0.9.251`）はPC固有の常駐ソフトによる注入であり必須依存ではない。
+- **操作回帰**: 同じ固定EXEで `dialog-regression.ps1`（保存・原本確認・保存の取消と復帰）および `close.ps1`（無編集保存、編集後取消、上書き拒否・承諾、破棄、原本不変）がすべて成功した。
+- **通信・オフライン**: 単体起動中の対象プロセスでTCP/UDPソケットは0件だった。ただし、PC全体のネットワーク遮断やファイアウォール変更は禁止条件のため、完全隔離ネットワーク下でのオフライン完遂とパケット単位のDNS観測は**未判定**とする。
+
 ## R0で確認した原画像とストレージ
 
 `assets/app_icon_v3.png` は1254×1254のRGBA。白と青の狐、紺の角丸背景、水色から青の縁があり、透過は角丸の外側にある。アルファ値は0～255。原画像のSHA-256は `E9AA94B96DD669689B6BDBD53F93FE5315D521D23E5BD90B1ED55728F92150D8`。提供画像は次期版用に指定された。公開・再配布条件を確認するまでローカルに保ち、現行のカナリア画像と同じ利用条件とはみなさない。

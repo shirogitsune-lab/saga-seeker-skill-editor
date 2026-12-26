@@ -123,6 +123,10 @@ pub fn probe_file(path: &Path) -> TargetProbe {
         }
     };
 
+    let file_size = (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow);
+    let last_write_time = (u64::from(info.ftLastWriteTime.dwHighDateTime) << 32)
+        | u64::from(info.ftLastWriteTime.dwLowDateTime);
+
     TargetProbe::Existing {
         identity: FileIdentity {
             volume_serial: info.dwVolumeSerialNumber,
@@ -130,6 +134,8 @@ pub fn probe_file(path: &Path) -> TargetProbe {
             file_index_low: info.nFileIndexLow,
             final_path,
         },
+        file_size,
+        last_write_time,
         sha256,
     }
 }

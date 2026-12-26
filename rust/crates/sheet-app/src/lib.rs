@@ -17,7 +17,7 @@ use sheet_core::CoreError;
 use thiserror::Error;
 
 pub use crate::identity::{
-    FileIdentity, InitialOriginalPin, Sha256Digest, TargetProbe, TargetSnapshot,
+    FileIdentity, InitialOriginalPin, SaveDestination, Sha256Digest, TargetProbe, TargetSnapshot,
 };
 #[cfg(windows)]
 pub use crate::ops::WindowsSaveOps;
@@ -66,6 +66,9 @@ pub enum SaveFailure {
 
     #[error("refused to overwrite the initial original character sheet")]
     OriginalOverwriteRejected,
+
+    #[error("destination already exists and requires explicit overwrite confirmation")]
+    OverwriteConfirmationRequired,
 
     #[error("destination state is indeterminate (Win32 error {code}): {message}")]
     IndeterminateTarget { code: u32, message: String },

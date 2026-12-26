@@ -11,7 +11,9 @@ use sheet_core::{
     CharacterSheet, CharacterSheetDraft, ProfileField, load_character_sheet, render_and_verify,
 };
 
-use crate::identity::{InitialOriginalPin, Sha256Digest, TargetProbe, TargetSnapshot};
+use crate::identity::{
+    InitialOriginalPin, SaveDestination, Sha256Digest, TargetProbe, TargetSnapshot,
+};
 use crate::ops::{SaveOps, SaveStage};
 use crate::{AppError, SaveFailure, Win32Error};
 
@@ -166,7 +168,9 @@ impl Session {
         let path = path.as_ref().to_path_buf();
         let probe = ops.probe_file(&path);
         let (identity, sha256) = match probe {
-            TargetProbe::Existing { identity, sha256 } => (identity, sha256),
+            TargetProbe::Existing {
+                identity, sha256, ..
+            } => (identity, sha256),
             TargetProbe::NotFound => {
                 return Err(AppError::Io(format!(
                     "original sheet not found: {}",
@@ -298,11 +302,11 @@ impl Session {
         Ok(true)
     }
 
-    /// Executes the 8-stage protected Save As protocol (AUD-35/36/37/39/42/43/44/52).
+    /// Executes the 8-stage protected Save As protocol (AUD-35/36/37/39/42/43/44/52/57).
     pub fn save_as(
         &mut self,
         dest: impl AsRef<Path>,
-        confirmed_overwrite: Option<&TargetSnapshot>,
+        destination: &SaveDestination,
         ops: &dyn SaveOps,
     ) -> Result<SaveOutcome, SaveFailure> {
         if !self.can_start_save() {
@@ -317,7 +321,7 @@ impl Session {
         };
 
         self.saving_in_flight = true;
-        let result = self.save_as_inner(dest, dest_dir, confirmed_overwrite, ops);
+        let result = self.save_as_inner(dest, dest_dir, destination, ops);
         self.saving_in_flight = false;
         result
     }
@@ -326,38 +330,53 @@ impl Session {
         &mut self,
         dest: &Path,
         dest_dir: &Path,
-        confirmed_overwrite: Option<&TargetSnapshot>,
+        destination: &SaveDestination,
         ops: &dyn SaveOps,
     ) -> Result<SaveOutcome, SaveFailure> {
-        // Stage 1: Verify initial original pin & probe destination identity.
+        // Stage 1: Verify initial original pin & probe destination identity/metadata/hash.
         self.verify_original_unchanged(ops)
             .map_err(SaveFailure::PrePublishAborted)?;
 
         let initial_dest_probe = ops.probe_file(dest);
-        let initial_existing = match initial_dest_probe {
-            TargetProbe::NotFound => None,
-            TargetProbe::Existing { identity, sha256 } => {
+        let initial_existing: Option<TargetSnapshot> = match (destination, initial_dest_probe) {
+            (_, TargetProbe::Indeterminate { code, message }) => {
+                return Err(SaveFailure::IndeterminateTarget { code, message });
+            }
+            (SaveDestination::New, TargetProbe::NotFound) => None,
+            (SaveDestination::New, TargetProbe::Existing { identity, .. }) => {
                 if identity.same_physical_file(self.initial_original.identity()) {
                     return Err(SaveFailure::OriginalOverwriteRejected);
                 }
-                Some(TargetSnapshot { identity, sha256 })
+                return Err(SaveFailure::OverwriteConfirmationRequired);
             }
-            TargetProbe::Indeterminate { code, message } => {
-                return Err(SaveFailure::IndeterminateTarget { code, message });
+            (SaveDestination::ConfirmedOverwrite(_), TargetProbe::NotFound) => {
+                return Err(SaveFailure::ExternalUpdateBeforePublish);
+            }
+            (
+                SaveDestination::ConfirmedOverwrite(confirmed),
+                TargetProbe::Existing {
+                    identity,
+                    file_size,
+                    last_write_time,
+                    sha256,
+                },
+            ) => {
+                if identity.same_physical_file(self.initial_original.identity()) {
+                    return Err(SaveFailure::OriginalOverwriteRejected);
+                }
+                if !confirmed.matches(&identity, file_size, last_write_time, sha256) {
+                    return Err(SaveFailure::ExternalUpdateBeforePublish);
+                }
+                Some(TargetSnapshot {
+                    identity,
+                    file_size,
+                    last_write_time,
+                    sha256,
+                })
             }
         };
 
-        // Stage 2: Verify overwrite confirmation snapshot (if provided) and pre-publish generation.
-        if let Some(confirmed) = confirmed_overwrite {
-            match &initial_existing {
-                Some(cur)
-                    if cur.identity.same_physical_file(&confirmed.identity)
-                        && cur.sha256 == confirmed.sha256 => {}
-                _ => {
-                    return Err(SaveFailure::ExternalUpdateBeforePublish);
-                }
-            }
-        }
+        // Stage 2: Post-confirmation hook & pre-publish generation check.
         ops.on_stage(SaveStage::AfterTargetConfirm);
         if ops.generation_changed_externally(SaveStage::AfterTargetConfirm) {
             return Err(SaveFailure::GenerationChangedBeforePublish);
@@ -406,16 +425,27 @@ impl Session {
         let pre_publish_dest = ops.probe_file(dest);
         let existing_h_pre: Option<Sha256Digest> = match (&initial_existing, pre_publish_dest) {
             (None, TargetProbe::NotFound) => None,
-            (None, TargetProbe::Existing { .. }) => {
+            (None, TargetProbe::Existing { identity, .. }) => {
                 let _ = ops.remove_file(&temp_path);
+                if identity.same_physical_file(self.initial_original.identity()) {
+                    return Err(SaveFailure::OriginalOverwriteRejected);
+                }
                 return Err(SaveFailure::ExternalUpdateBeforePublish);
             }
-            (Some(init), TargetProbe::Existing { identity, sha256 }) => {
+            (
+                Some(init),
+                TargetProbe::Existing {
+                    identity,
+                    file_size,
+                    last_write_time,
+                    sha256,
+                },
+            ) => {
                 if identity.same_physical_file(self.initial_original.identity()) {
                     let _ = ops.remove_file(&temp_path);
                     return Err(SaveFailure::OriginalOverwriteRejected);
                 }
-                if !identity.same_physical_file(&init.identity) || sha256 != init.sha256 {
+                if !init.matches(&identity, file_size, last_write_time, sha256) {
                     let _ = ops.remove_file(&temp_path);
                     return Err(SaveFailure::ExternalUpdateBeforePublish);
                 }
@@ -467,7 +497,9 @@ impl Session {
         // Stage 8-1: Published target reload, byte & diagnostic check, original pin check, generation check.
         ops.on_stage(SaveStage::AfterPublishBeforeReload);
         let published_identity = match ops.probe_file(dest) {
-            TargetProbe::Existing { identity, sha256 } if sha256 == rendered_sha => identity,
+            TargetProbe::Existing {
+                identity, sha256, ..
+            } if sha256 == rendered_sha => identity,
             _ => {
                 return Err(self.enter_uncertain(
                     "stage 8-1 published probe failed or hash mismatch".to_owned(),
@@ -521,7 +553,9 @@ impl Session {
             (Some(bak), Some(h_pre)) => {
                 ops.on_stage(SaveStage::BeforeBackupVerify);
                 match ops.probe_file(bak) {
-                    TargetProbe::Existing { identity, sha256 } => {
+                    TargetProbe::Existing {
+                        identity, sha256, ..
+                    } => {
                         if identity.same_physical_file(self.initial_original.identity())
                             || identity.same_physical_file(&published_identity)
                         {
@@ -690,7 +724,9 @@ impl Session {
 
     fn verify_original_unchanged(&self, ops: &dyn SaveOps) -> Result<(), String> {
         match ops.probe_file(self.initial_original.path()) {
-            TargetProbe::Existing { identity, sha256 } => {
+            TargetProbe::Existing {
+                identity, sha256, ..
+            } => {
                 if !identity.same_physical_file(self.initial_original.identity()) {
                     return Err("initial original file identity changed".to_owned());
                 }

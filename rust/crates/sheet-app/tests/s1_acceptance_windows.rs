@@ -12,8 +12,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use sheet_app::{
-    ProcessSaveGate, SaveCapability, SaveFailure, SaveOps, SaveOutcome, SaveStage, Session,
-    Sha256Digest, TargetProbe, TargetSnapshot, WindowsSaveOps,
+    ProcessSaveGate, SaveCapability, SaveDestination, SaveFailure, SaveOps, SaveOutcome, SaveStage,
+    Session, Sha256Digest, TargetProbe, TargetSnapshot, WindowsSaveOps,
 };
 use sheet_core::{ProfileField, SectionName, Severity, load_character_sheet};
 
@@ -148,7 +148,9 @@ fn s1_01_and_s1_02_open_edit_save_as_and_verify_on_real_ntfs() {
         .expect("edit");
     assert!(session.dirty());
 
-    let outcome = session.save_as(&path_b, None, &ops).expect("save B");
+    let outcome = session
+        .save_as(&path_b, &SaveDestination::New, &ops)
+        .expect("save B");
     assert_eq!(
         outcome,
         SaveOutcome::Saved {
@@ -202,12 +204,16 @@ fn s1_03a_b_c_d_continuous_saves_and_undo_redo_dirty_semantics() {
     session
         .edit_profile_field(ProfileField::BasicSettings, val_b)
         .unwrap();
-    session.save_as(&path_b, None, &ops).unwrap();
+    session
+        .save_as(&path_b, &SaveDestination::New, &ops)
+        .unwrap();
     let bytes_b = fs::read(&path_b).unwrap();
     let sha_b = Sha256Digest::of(&bytes_b);
 
     // S1-03a: unmodified save B -> C_unmod must match B byte-for-byte
-    session.save_as(&path_c_unmod, None, &ops).unwrap();
+    session
+        .save_as(&path_c_unmod, &SaveDestination::New, &ops)
+        .unwrap();
     let bytes_c_unmod = fs::read(&path_c_unmod).unwrap();
     assert_eq!(bytes_c_unmod, bytes_b);
     assert!(!session.dirty());
@@ -231,7 +237,9 @@ fn s1_03a_b_c_d_continuous_saves_and_undo_redo_dirty_semantics() {
     session
         .edit_profile_field(ProfileField::BasicSettings, val_c)
         .unwrap();
-    session.save_as(&path_c_edit, None, &ops).unwrap();
+    session
+        .save_as(&path_c_edit, &SaveDestination::New, &ops)
+        .unwrap();
     let reloaded_c = load_character_sheet(fs::read(&path_c_edit).unwrap()).unwrap();
     assert_eq!(
         reloaded_c.profile_value(ProfileField::BasicSettings),
@@ -276,15 +284,26 @@ fn s1_05_ntfs_original_hardlink_lock_external_update_and_new_race() {
         .edit_profile_field(ProfileField::BasicSettings, "S1-05編集値")
         .unwrap();
 
-    // 1. Direct overwrite of original A rejected
+    // 1. Direct overwrite of original A rejected (even with ConfirmedOverwrite)
+    let snap_a = TargetSnapshot::from_probe(ops.probe_file(&path_a)).expect("A exists");
     assert_eq!(
-        session.save_as(&path_a, None, &ops).unwrap_err(),
+        session
+            .save_as(&path_a, &SaveDestination::ConfirmedOverwrite(snap_a), &ops)
+            .unwrap_err(),
         SaveFailure::OriginalOverwriteRejected
     );
 
     // 2. Hardlink to original A rejected via NTFS volume serial + file index
+    let snap_hardlink =
+        TargetSnapshot::from_probe(ops.probe_file(&path_a_hardlink)).expect("hardlink exists");
     assert_eq!(
-        session.save_as(&path_a_hardlink, None, &ops).unwrap_err(),
+        session
+            .save_as(
+                &path_a_hardlink,
+                &SaveDestination::ConfirmedOverwrite(snap_hardlink),
+                &ops
+            )
+            .unwrap_err(),
         SaveFailure::OriginalOverwriteRejected
     );
     assert_eq!(Sha256Digest::of(&fs::read(&path_a).unwrap()), sha_a);
@@ -297,7 +316,9 @@ fn s1_05_ntfs_original_hardlink_lock_external_update_and_new_race() {
             .share_mode(0)
             .open(&path_b)
             .expect("open exclusively");
-        let err = session.save_as(&path_b, None, &ops).unwrap_err();
+        let err = session
+            .save_as(&path_b, &SaveDestination::New, &ops)
+            .unwrap_err();
         assert!(
             matches!(err, SaveFailure::IndeterminateTarget { code: 32, .. }),
             "expected sharing violation 32, got {err:?}"
@@ -307,14 +328,13 @@ fn s1_05_ntfs_original_hardlink_lock_external_update_and_new_race() {
     assert_eq!(session.save_capability(), SaveCapability::Available);
 
     // 4. External update between overwrite confirmation and save -> ExternalUpdateBeforePublish
-    let TargetProbe::Existing { identity, sha256 } = ops.probe_file(&path_b) else {
-        panic!("B should exist");
-    };
-    let snap = TargetSnapshot { identity, sha256 };
+    let snap = TargetSnapshot::from_probe(ops.probe_file(&path_b)).expect("B exists");
     let external_bytes = b"external-update-content";
     fs::write(&path_b, external_bytes).unwrap();
     assert_eq!(
-        session.save_as(&path_b, Some(&snap), &ops).unwrap_err(),
+        session
+            .save_as(&path_b, &SaveDestination::ConfirmedOverwrite(snap), &ops)
+            .unwrap_err(),
         SaveFailure::ExternalUpdateBeforePublish
     );
     assert_eq!(fs::read(&path_b).unwrap(), external_bytes);
@@ -367,7 +387,9 @@ fn s1_05_ntfs_original_hardlink_lock_external_update_and_new_race() {
         target: path_d.clone(),
     };
     assert_eq!(
-        session.save_as(&path_d, None, &race_ops).unwrap_err(),
+        session
+            .save_as(&path_d, &SaveDestination::New, &race_ops)
+            .unwrap_err(),
         SaveFailure::ExternalUpdateBeforePublish
     );
     assert_eq!(fs::read(&path_d).unwrap(), b"concurrent-external-d");
@@ -423,8 +445,9 @@ fn s1_05_ntfs_restricted_dacl_inheritance_and_access_denied() {
         .edit_profile_field(ProfileField::BasicSettings, "DACL継承テスト値")
         .unwrap();
 
+    let snap_b = TargetSnapshot::from_probe(ops.probe_file(&path_b)).expect("dacl_b exists");
     let outcome = session
-        .save_as(&path_b, None, &ops)
+        .save_as(&path_b, &SaveDestination::ConfirmedOverwrite(snap_b), &ops)
         .expect("save over restricted DACL");
     assert!(matches!(outcome, SaveOutcome::Saved { .. }));
     let dacl_after = get_dacl_lines(&path_b);
@@ -444,7 +467,9 @@ fn s1_05_ntfs_restricted_dacl_inheritance_and_access_denied() {
     session
         .edit_profile_field(ProfileField::BasicSettings, "アクセス拒否テスト")
         .unwrap();
-    let err = session.save_as(&path_denied, None, &ops).unwrap_err();
+    let err = session
+        .save_as(&path_denied, &SaveDestination::New, &ops)
+        .unwrap_err();
 
     // Always restore permissions before asserting so cleanup succeeds even on failure!
     let _ = Command::new("icacls")
@@ -488,7 +513,7 @@ fn s1_05_win32_non_overwriting_rename_rejects_existing_and_cancel_preserves_stat
         .unwrap();
     let chosen_dest: Option<PathBuf> = None; // simulated dialog cancel
     if let Some(dest) = chosen_dest {
-        let _ = session.save_as(dest, None, &ops);
+        let _ = session.save_as(dest, &SaveDestination::New, &ops);
     }
     assert_eq!(session.verified_baseline().sha256(), base_sha);
     assert_eq!(
@@ -498,4 +523,219 @@ fn s1_05_win32_non_overwriting_rename_rejects_existing_and_cancel_preserves_stat
     assert!(session.dirty());
     assert_eq!(session.last_saved_dir(), None);
     assert_eq!(session.save_capability(), SaveCapability::Available);
+}
+
+#[test]
+fn aud_57_overwrite_confirmation_and_destination_protection() {
+    use std::time::{Duration, SystemTime};
+
+    let dir = TempDir::new("aud57-full");
+    let path_a = dir.path().join("orig_a.html");
+    let path_b = dir.path().join("existing_b.html");
+    let path_new_race = dir.path().join("new_race.html");
+    let raw_a = synthetic_s1_html("テスト冒険者");
+    let sha_a = Sha256Digest::of(&raw_a);
+    fs::write(&path_a, &raw_a).unwrap();
+    fs::write(&path_b, &raw_a).unwrap();
+
+    let ops = WindowsSaveOps;
+    let mut session = Session::open_file(&path_a, ProcessSaveGate::new(), &ops).unwrap();
+    let base_sha = session.verified_baseline().sha256();
+    session
+        .edit_profile_field(ProfileField::BasicSettings, "AUD-57ドラフト1")
+        .unwrap();
+    session
+        .edit_profile_field(ProfileField::BasicSettings, "AUD-57ドラフト2")
+        .unwrap();
+
+    // 1 & 2. Existing destination without overwrite confirmation (or new file appearing before save_as)
+    fs::write(&path_new_race, b"appeared-before-save").unwrap();
+    assert_eq!(
+        session
+            .save_as(&path_new_race, &SaveDestination::New, &ops)
+            .unwrap_err(),
+        SaveFailure::OverwriteConfirmationRequired
+    );
+    assert_eq!(fs::read(&path_new_race).unwrap(), b"appeared-before-save");
+
+    assert_eq!(
+        session
+            .save_as(&path_b, &SaveDestination::New, &ops)
+            .unwrap_err(),
+        SaveFailure::OverwriteConfirmationRequired
+    );
+    assert_eq!(Sha256Digest::of(&fs::read(&path_b).unwrap()), sha_a);
+
+    // 3. Target disappears after overwrite confirmation -> ExternalUpdateBeforePublish
+    let path_vanish = dir.path().join("vanish.html");
+    fs::write(&path_vanish, &raw_a).unwrap();
+    let snap_vanish = TargetSnapshot::from_probe(ops.probe_file(&path_vanish)).unwrap();
+    fs::remove_file(&path_vanish).unwrap();
+    assert_eq!(
+        session
+            .save_as(
+                &path_vanish,
+                &SaveDestination::ConfirmedOverwrite(snap_vanish),
+                &ops
+            )
+            .unwrap_err(),
+        SaveFailure::ExternalUpdateBeforePublish
+    );
+    assert!(!path_vanish.exists());
+
+    // 4. Physical FileIdentity changes after confirmation (same content, recreated file)
+    let path_swap = dir.path().join("swapped.html");
+    fs::write(&path_swap, &raw_a).unwrap();
+    let snap_swap = TargetSnapshot::from_probe(ops.probe_file(&path_swap)).unwrap();
+    let path_swap_old = dir.path().join("swapped_old_hold.html");
+    // Move old file aside (keeping its file index allocated) and create a brand-new file at path_swap
+    fs::rename(&path_swap, &path_swap_old).unwrap();
+    fs::write(&path_swap, &raw_a).unwrap();
+    let snap_swap_after = TargetSnapshot::from_probe(ops.probe_file(&path_swap)).unwrap();
+    assert!(
+        !snap_swap
+            .identity
+            .same_physical_file(&snap_swap_after.identity),
+        "recreated file while old handle/entry exists must have a distinct NTFS file index"
+    );
+    assert_eq!(
+        session
+            .save_as(
+                &path_swap,
+                &SaveDestination::ConfirmedOverwrite(snap_swap),
+                &ops
+            )
+            .unwrap_err(),
+        SaveFailure::ExternalUpdateBeforePublish
+    );
+
+    // 5. Timestamp-only modification (same file, identical bytes, different last_write_time)
+    let path_mtime = dir.path().join("mtime_only.html");
+    fs::write(&path_mtime, &raw_a).unwrap();
+    let snap_mtime = TargetSnapshot::from_probe(ops.probe_file(&path_mtime)).unwrap();
+    {
+        let f = OpenOptions::new().write(true).open(&path_mtime).unwrap();
+        let new_time = SystemTime::now() + Duration::from_secs(120);
+        f.set_modified(new_time).unwrap();
+    }
+    let snap_mtime_after = TargetSnapshot::from_probe(ops.probe_file(&path_mtime)).unwrap();
+    assert_eq!(snap_mtime.sha256, snap_mtime_after.sha256);
+    assert_eq!(snap_mtime.file_size, snap_mtime_after.file_size);
+    assert_ne!(snap_mtime.last_write_time, snap_mtime_after.last_write_time);
+    assert_eq!(
+        session
+            .save_as(
+                &path_mtime,
+                &SaveDestination::ConfirmedOverwrite(snap_mtime),
+                &ops
+            )
+            .unwrap_err(),
+        SaveFailure::ExternalUpdateBeforePublish
+    );
+
+    // 6. External update between confirmation and Stage 7 publish
+    let path_mid = dir.path().join("mid_update.html");
+    fs::write(&path_mid, &raw_a).unwrap();
+    let snap_mid = TargetSnapshot::from_probe(ops.probe_file(&path_mid)).unwrap();
+    struct MutateBeforePublish {
+        target: PathBuf,
+    }
+    impl SaveOps for MutateBeforePublish {
+        fn probe_file(&self, p: &Path) -> TargetProbe {
+            WindowsSaveOps.probe_file(p)
+        }
+        fn read_bytes(&self, p: &Path) -> Result<Vec<u8>, sheet_app::AppError> {
+            WindowsSaveOps.read_bytes(p)
+        }
+        fn write_temp_and_sync(&self, d: &Path, b: &[u8]) -> Result<PathBuf, sheet_app::AppError> {
+            WindowsSaveOps.write_temp_and_sync(d, b)
+        }
+        fn allocate_backup_path(&self, d: &Path) -> Result<PathBuf, sheet_app::AppError> {
+            WindowsSaveOps.allocate_backup_path(d)
+        }
+        fn rename_new_non_overwriting(
+            &self,
+            t: &Path,
+            d: &Path,
+        ) -> Result<(), sheet_app::Win32Error> {
+            WindowsSaveOps.rename_new_non_overwriting(t, d)
+        }
+        fn replace_existing(
+            &self,
+            d: &Path,
+            t: &Path,
+            b: Option<&Path>,
+        ) -> Result<(), sheet_app::Win32Error> {
+            WindowsSaveOps.replace_existing(d, t, b)
+        }
+        fn remove_file(&self, p: &Path) -> Result<(), sheet_app::AppError> {
+            WindowsSaveOps.remove_file(p)
+        }
+        fn path_exists(&self, p: &Path) -> bool {
+            WindowsSaveOps.path_exists(p)
+        }
+        fn on_stage(&self, stage: SaveStage) {
+            if stage == SaveStage::BeforePublish {
+                fs::write(&self.target, b"updated-right-before-publish").unwrap();
+            }
+        }
+    }
+    assert_eq!(
+        session
+            .save_as(
+                &path_mid,
+                &SaveDestination::ConfirmedOverwrite(snap_mid),
+                &MutateBeforePublish {
+                    target: path_mid.clone(),
+                }
+            )
+            .unwrap_err(),
+        SaveFailure::ExternalUpdateBeforePublish
+    );
+    assert_eq!(
+        fs::read(&path_mid).unwrap(),
+        b"updated-right-before-publish"
+    );
+
+    // 7. State retention after all rejections: draft, Undo/Redo, VerifiedBaseline, recovery intact
+    assert_eq!(session.verified_baseline().sha256(), base_sha);
+    assert_eq!(
+        session.profile_value(ProfileField::BasicSettings),
+        Some("AUD-57ドラフト2")
+    );
+    assert!(session.dirty());
+    assert!(session.recovery_retained());
+    assert_eq!(session.last_saved_dir(), None);
+    assert_eq!(session.save_capability(), SaveCapability::Available);
+    assert!(session.undo().unwrap());
+    assert_eq!(
+        session.profile_value(ProfileField::BasicSettings),
+        Some("AUD-57ドラフト1")
+    );
+    assert!(session.redo().unwrap());
+    assert_eq!(
+        session.profile_value(ProfileField::BasicSettings),
+        Some("AUD-57ドラフト2")
+    );
+
+    // 8. Normal save to confirmed existing file succeeds
+    let snap_b = TargetSnapshot::from_probe(ops.probe_file(&path_b)).unwrap();
+    let outcome = session
+        .save_as(&path_b, &SaveDestination::ConfirmedOverwrite(snap_b), &ops)
+        .expect("confirmed overwrite must succeed");
+    assert_eq!(
+        outcome,
+        SaveOutcome::Saved {
+            dest: path_b.clone(),
+            post_publish_edit_pending: false,
+        }
+    );
+    assert!(!session.dirty());
+    assert_eq!(
+        load_character_sheet(fs::read(&path_b).unwrap())
+            .unwrap()
+            .profile_value(ProfileField::BasicSettings),
+        Some("AUD-57ドラフト2")
+    );
+    assert_eq!(Sha256Digest::of(&fs::read(&path_a).unwrap()), sha_a);
 }

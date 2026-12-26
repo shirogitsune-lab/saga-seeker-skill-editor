@@ -17,8 +17,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use sheet_app::{
     AppError, ERROR_UNABLE_TO_MOVE_REPLACEMENT, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2,
-    ERROR_UNABLE_TO_REMOVE_REPLACED, ProcessSaveGate, SaveCapability, SaveFailure, SaveOps,
-    SaveOutcome, SaveStage, Session, Sha256Digest, TargetProbe, Win32Error, WindowsSaveOps,
+    ERROR_UNABLE_TO_REMOVE_REPLACED, ProcessSaveGate, SaveCapability, SaveDestination, SaveFailure,
+    SaveOps, SaveOutcome, SaveStage, Session, Sha256Digest, TargetProbe, TargetSnapshot,
+    Win32Error, WindowsSaveOps,
 };
 use sheet_core::ProfileField;
 
@@ -178,6 +179,12 @@ impl SaveOps for FaultOps {
     }
 }
 
+fn confirm_existing(path: &Path) -> SaveDestination {
+    let snap = TargetSnapshot::from_probe(WindowsSaveOps.probe_file(path))
+        .expect("existing target must be probeable for overwrite confirmation");
+    SaveDestination::ConfirmedOverwrite(snap)
+}
+
 fn assert_uncertain_persists_across_edit_undo_and_sheet_switch(
     session: &mut Session,
     gate: ProcessSaveGate,
@@ -199,7 +206,7 @@ fn assert_uncertain_persists_across_edit_undo_and_sheet_switch(
     assert!(!session.can_start_save());
     assert!(session.recovery_retained());
     assert!(matches!(
-        session.save_as(dest, None, &WindowsSaveOps),
+        session.save_as(dest, &SaveDestination::New, &WindowsSaveOps),
         Err(SaveFailure::SaveBlockedByCapability(
             SaveCapability::SaveUncertain { .. }
         ))
@@ -209,7 +216,7 @@ fn assert_uncertain_persists_across_edit_undo_and_sheet_switch(
     let mut other = Session::open_file(other_sheet_path, gate, &WindowsSaveOps).unwrap();
     assert!(!other.can_start_save());
     assert!(matches!(
-        other.save_as(dest, None, &WindowsSaveOps),
+        other.save_as(dest, &SaveDestination::New, &WindowsSaveOps),
         Err(SaveFailure::SaveBlockedByCapability(
             SaveCapability::SaveUncertain { .. }
         ))
@@ -243,7 +250,9 @@ fn s1_06_replacefilew_partial_failures_1175_1176_1177() {
             inject_replace_error: Some(code),
             ..Default::default()
         };
-        let err = session.save_as(&path_b, None, &fault_ops).unwrap_err();
+        let err = session
+            .save_as(&path_b, &confirm_existing(&path_b), &fault_ops)
+            .unwrap_err();
         let SaveFailure::Uncertain {
             preserved_paths, ..
         } = err
@@ -304,7 +313,9 @@ fn s1_06_stage_8_1_reload_failure_and_stage_8_2_backup_missing_or_unreadable() {
             deny_backup_probe: mode == "backup_unreadable",
             ..Default::default()
         };
-        let err = session.save_as(&path_b, None, &fault_ops).unwrap_err();
+        let err = session
+            .save_as(&path_b, &confirm_existing(&path_b), &fault_ops)
+            .unwrap_err();
         assert!(
             matches!(err, SaveFailure::Uncertain { .. }),
             "expected Uncertain for {mode}, got {err:?}"
@@ -342,7 +353,9 @@ fn s1_06_stage_8_2_toctou_external_update_preserves_backup_and_warns() {
         inject_toctou_external_update_on_replace: true,
         ..Default::default()
     };
-    let outcome = session.save_as(&path_b, None, &fault_ops).unwrap();
+    let outcome = session
+        .save_as(&path_b, &confirm_existing(&path_b), &fault_ops)
+        .unwrap();
     let SaveOutcome::ExternalUpdateDetected {
         dest,
         backup_path,
@@ -388,7 +401,9 @@ fn s1_06_stage_8_4_backup_delete_failure_after_match_is_warning_not_uncertain() 
         fail_backup_delete: true,
         ..Default::default()
     };
-    let outcome = session.save_as(&path_b, None, &fault_ops).unwrap();
+    let outcome = session
+        .save_as(&path_b, &confirm_existing(&path_b), &fault_ops)
+        .unwrap();
     let SaveOutcome::SavedWithBackupDeleteWarning {
         dest, backup_path, ..
     } = outcome
@@ -424,7 +439,9 @@ fn s1_07_generation_changes_pre_and_post_publish() {
             ..Default::default()
         };
         assert_eq!(
-            session.save_as(&path_b, None, &fault_ops).unwrap_err(),
+            session
+                .save_as(&path_b, &SaveDestination::New, &fault_ops)
+                .unwrap_err(),
             SaveFailure::GenerationChangedBeforePublish
         );
         assert!(
@@ -446,7 +463,9 @@ fn s1_07_generation_changes_pre_and_post_publish() {
         gen_change_stage: Some(SaveStage::AfterPublishBeforeReload),
         ..Default::default()
     };
-    let outcome = session.save_as(&path_b, None, &fault_ops).unwrap();
+    let outcome = session
+        .save_as(&path_b, &SaveDestination::New, &fault_ops)
+        .unwrap();
     assert_eq!(
         outcome,
         SaveOutcome::Saved {
@@ -519,7 +538,9 @@ fn s1_05_stage7_acl_merge_failure_aborts_without_ignore_retry() {
         .edit_profile_field(ProfileField::BasicSettings, "ACL統合失敗テスト")
         .unwrap();
 
-    let err = session.save_as(&path_b, None, &ops).unwrap_err();
+    let err = session
+        .save_as(&path_b, &confirm_existing(&path_b), &ops)
+        .unwrap_err();
     assert!(matches!(err, SaveFailure::PrePublishAborted(_)));
     // Must be called exactly ONCE — no retry with REPLACEFILE_IGNORE_ACL_ERRORS / MERGE_ERRORS!
     assert_eq!(ops.replace_calls.load(Ordering::SeqCst), 1);

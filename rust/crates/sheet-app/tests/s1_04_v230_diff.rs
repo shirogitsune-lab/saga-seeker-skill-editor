@@ -14,7 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use sheet_app::{ProcessSaveGate, Session, WindowsSaveOps};
+use sheet_app::{ProcessSaveGate, SaveDestination, Session, WindowsSaveOps};
 use sheet_core::{ProfileField, SectionName};
 
 fn repo_root() -> PathBuf {
@@ -140,7 +140,7 @@ fn s1_04_differential_comparison_against_isolated_python_v230() {
         .edit_profile_field(ProfileField::BasicSettings, edit_value)
         .unwrap();
     session
-        .save_as(&rust_out_path, None, &WindowsSaveOps)
+        .save_as(&rust_out_path, &SaveDestination::New, &WindowsSaveOps)
         .unwrap();
     let rust_bytes = fs::read(&rust_out_path).unwrap();
 

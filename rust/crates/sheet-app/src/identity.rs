@@ -70,6 +70,8 @@ pub enum TargetProbe {
     NotFound,
     Existing {
         identity: FileIdentity,
+        file_size: u64,
+        last_write_time: u64,
         sha256: Sha256Digest,
     },
     Indeterminate {
@@ -110,9 +112,58 @@ impl InitialOriginalPin {
     }
 }
 
-/// Snapshot of an existing target file captured at overwrite-confirmation time.
+/// Snapshot of an existing target file captured at overwrite-confirmation time (AUD-57).
+///
+/// Captures physical file identity, byte size, last-write timestamp, and SHA-256 so any
+/// deletion, replacement, content edit, or timestamp-only modification after confirmation
+/// is detected before publishing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TargetSnapshot {
     pub identity: FileIdentity,
+    pub file_size: u64,
+    pub last_write_time: u64,
     pub sha256: Sha256Digest,
+}
+
+impl TargetSnapshot {
+    /// Converts an existing [`TargetProbe`] into a [`TargetSnapshot`].
+    pub fn from_probe(probe: TargetProbe) -> Option<Self> {
+        match probe {
+            TargetProbe::Existing {
+                identity,
+                file_size,
+                last_write_time,
+                sha256,
+            } => Some(Self {
+                identity,
+                file_size,
+                last_write_time,
+                sha256,
+            }),
+            TargetProbe::NotFound | TargetProbe::Indeterminate { .. } => None,
+        }
+    }
+
+    /// Returns `true` only if physical identity, file size, last-write time, and SHA-256 all match.
+    pub fn matches(
+        &self,
+        identity: &FileIdentity,
+        file_size: u64,
+        last_write_time: u64,
+        sha256: Sha256Digest,
+    ) -> bool {
+        self.identity.same_physical_file(identity)
+            && self.file_size == file_size
+            && self.last_write_time == last_write_time
+            && self.sha256 == sha256
+    }
+}
+
+/// Explicit save destination mode distinguishing new-file creation from confirmed overwrite (AUD-57).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveDestination {
+    /// User selected a new destination path that must not exist at save time.
+    New,
+    /// User confirmed overwriting an existing file captured by this snapshot.
+    ConfirmedOverwrite(TargetSnapshot),
 }

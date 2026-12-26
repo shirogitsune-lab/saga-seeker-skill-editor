@@ -8,6 +8,7 @@ on:
       - '.github/workflows/rust-product.yml'
       - 'scripts/check_vault_consistency.py'
       - 'scripts/sanitize_rust_audit.py'
+      - 'scripts/verify_rust_test_results.py'
       - 'vault/**'
       - 'docs/rust-migration/**'
       - 'docs/adr/0016-v3-rust-workspace-and-core-architecture.md'
@@ -19,6 +20,7 @@ on:
       - '.github/workflows/rust-product.yml'
       - 'scripts/check_vault_consistency.py'
       - 'scripts/sanitize_rust_audit.py'
+      - 'scripts/verify_rust_test_results.py'
       - 'vault/**'
       - 'docs/rust-migration/**'
       - 'docs/adr/0016-v3-rust-workspace-and-core-architecture.md'
@@ -45,6 +47,7 @@ jobs:
 
     steps:
       - name: Checkout repository with full history
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
@@ -57,6 +60,7 @@ jobs:
           key: rust-product-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
 
       - name: Install pinned supply-chain inspection tools
+        id: install-tools
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -79,6 +83,7 @@ jobs:
           }
 
       - name: Verify pinned Rust toolchain and host
+        id: toolchain
         shell: pwsh
         working-directory: rust
         run: |
@@ -102,46 +107,35 @@ jobs:
           cargo fetch --locked --target x86_64-pc-windows-msvc
           cargo check --workspace --all-targets --locked
           cargo clippy --workspace --all-targets --locked -- -D warnings
+          $testLog = Join-Path $rawDir.FullName 'cargo-test.txt'
+          $testSummary = Join-Path $rawDir.FullName 'test-summary.json'
           $PSNativeCommandUseErrorActionPreference = $false
-          $testOut = cargo test --workspace --locked 2>&1 | Tee-Object -FilePath (Join-Path $rawDir.FullName 'cargo-test.txt')
+          $testOut = cargo test --workspace --locked 2>&1
           $testExit = $LASTEXITCODE
+          $testOut | Set-Content -Encoding UTF8 $testLog
           $testOut | ForEach-Object { Write-Output $_ }
           $PSNativeCommandUseErrorActionPreference = $true
+          python ..\scripts\verify_rust_test_results.py --self-test
+          python ..\scripts\verify_rust_test_results.py --log $testLog --summary-out $testSummary
           if ($testExit -ne 0) {
             throw "cargo test failed with exit code $testExit"
-          }
-          $passed = 0
-          $failed = 0
-          $ignored = 0
-          foreach ($line in $testOut) {
-            if ($line -match '^test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;') {
-              $passed += [int]$Matches[1]
-              $failed += [int]$Matches[2]
-              $ignored += [int]$Matches[3]
-            }
-          }
-          Write-Output "TOTAL_PASSED=$passed TOTAL_FAILED=$failed TOTAL_IGNORED=$ignored"
-          "passed=$passed" >> $env:GITHUB_OUTPUT
-          "failed=$failed" >> $env:GITHUB_OUTPUT
-          "ignored=$ignored" >> $env:GITHUB_OUTPUT
-          if ($passed -lt 18 -or $failed -ne 0 -or $ignored -ne 0) {
-            throw "Unexpected test counts: passed=$passed failed=$failed ignored=$ignored (expected >=18 passed, 0 failed, 0 ignored)"
           }
           cargo build --workspace --locked
           git diff --exit-code -- Cargo.lock ../LICENSE
 
       - name: Run supply-chain and license audits (audit, deny, cyclonedx, about, tree)
+        id: supply-chain
         shell: pwsh
         working-directory: rust
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $rawDir = Join-Path $env:RUNNER_TEMP 'raw-audit'
-          cargo audit --json > (Join-Path $rawDir 'audit.json')
+          cargo audit --json | Set-Content -Encoding UTF8 (Join-Path $rawDir 'audit.json')
           cargo audit
           cargo deny --locked --config deny.toml check licenses bans sources
-          cargo tree --locked -e features --target x86_64-pc-windows-msvc > (Join-Path $rawDir 'features.txt')
-          cargo tree --locked -d --target x86_64-pc-windows-msvc > (Join-Path $rawDir 'duplicates.txt')
+          cargo tree --locked -e features --target x86_64-pc-windows-msvc | Set-Content -Encoding UTF8 (Join-Path $rawDir 'features.txt')
+          cargo tree --locked -d --target x86_64-pc-windows-msvc | Set-Content -Encoding UTF8 (Join-Path $rawDir 'duplicates.txt')
           cargo cyclonedx --format json --spec-version 1.5 --target x86_64-pc-windows-msvc --override-filename r3-s1
           foreach ($c in 'sheet-core', 'sheet-app', 'sheet-desktop') {
             Move-Item "crates/$c/r3-s1.json" (Join-Path $rawDir "$c.cdx.json") -Force
@@ -149,6 +143,7 @@ jobs:
           cargo about generate --locked --fail --config about.toml -o (Join-Path $rawDir 'notices.txt') ..\experiments\notices.hbs
 
       - name: Run Vault consistency checks and self-tests
+        id: vault
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -160,7 +155,7 @@ jobs:
           Write-Output $out1
           Write-Output $out2
 
-      - name: Sanitize and verify public audit artifacts (AUD-55)
+      - name: Sanitize and verify public audit artifacts (AUD-55 / AUD-61)
         id: sanitize
         shell: pwsh
         run: |
@@ -172,6 +167,7 @@ jobs:
           python scripts/sanitize_rust_audit.py --raw-dir $rawDir --out-dir $pubDir.FullName --commit-sha "${{ github.sha }}"
 
       - name: Upload sanitized public audit artifacts
+        id: upload
         if: steps.sanitize.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -180,23 +176,83 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Write GitHub Actions Job Summary
+      - name: Write GitHub Actions Job Summary (Dynamic)
         if: always()
         shell: pwsh
+        env:
+          OUTCOME_TOOLCHAIN: ${{ steps.toolchain.outcome }}
+          OUTCOME_TESTS: ${{ steps.rust-tests.outcome }}
+          OUTCOME_SUPPLY: ${{ steps.supply-chain.outcome }}
+          OUTCOME_VAULT: ${{ steps.vault.outcome }}
+          OUTCOME_SANITIZE: ${{ steps.sanitize.outcome }}
+          OUTCOME_UPLOAD: ${{ steps.upload.outcome }}
         run: |
+          function Format-Outcome([string]$raw) {
+            switch ($raw) {
+              'success'   { '成功' }
+              'failure'   { '失敗' }
+              'skipped'   { 'スキップ' }
+              'cancelled' { 'キャンセル' }
+              default     { '未実行' }
+            }
+          }
+
           $sha = "${{ github.sha }}"
-          $passed = "${{ steps.rust-tests.outputs.passed }}"
-          $failed = "${{ steps.rust-tests.outputs.failed }}"
-          $ignored = "${{ steps.rust-tests.outputs.ignored }}"
+          $rawDir = Join-Path $env:RUNNER_TEMP 'raw-audit'
+          $testSummaryPath = Join-Path $rawDir 'test-summary.json'
+          $auditJsonPath = Join-Path $rawDir 'audit.json'
+
+          $testLine = '結果取得不能'
+          $s1GroupsLine = '未実行'
+          if (Test-Path $testSummaryPath) {
+            try {
+              $ts = Get-Content -Raw -Encoding UTF8 $testSummaryPath | ConvertFrom-Json
+              $testLine = "passed=$($ts.passed), failed=$($ts.failed), ignored=$($ts.ignored), required=$($ts.required_passed)/$($ts.required_total)"
+              $pairs = @()
+              foreach ($g in 'S1-01','S1-02','S1-03','S1-04','S1-05','S1-06','S1-07') {
+                $st = $ts.groups.$g
+                if (-not $st) { $st = '結果取得不能' }
+                $pairs += "$g=$st"
+              }
+              $s1GroupsLine = ($pairs -join ', ')
+            } catch {
+              $testLine = '結果取得不能（JSON解析失敗）'
+              $s1GroupsLine = '結果取得不能'
+            }
+          } elseif ($env:OUTCOME_TESTS -eq 'skipped' -or [string]::IsNullOrEmpty($env:OUTCOME_TESTS)) {
+            $testLine = '未実行'
+          }
+
+          $auditVulnLine = '未実行'
+          if (Test-Path $auditJsonPath) {
+            try {
+              $aj = Get-Content -Raw -Encoding UTF8 $auditJsonPath | ConvertFrom-Json
+              $vc = $aj.vulnerabilities.count
+              $auditVulnLine = "vulnerabilities=$vc"
+            } catch {
+              $auditVulnLine = '結果取得不能（JSON解析失敗）'
+            }
+          } elseif ($env:OUTCOME_SUPPLY -eq 'failure') {
+            $auditVulnLine = '結果取得不能'
+          }
+
+          $stToolchain = Format-Outcome $env:OUTCOME_TOOLCHAIN
+          $stTests = Format-Outcome $env:OUTCOME_TESTS
+          $stSupply = Format-Outcome $env:OUTCOME_SUPPLY
+          $stVault = Format-Outcome $env:OUTCOME_VAULT
+          $stSanitize = Format-Outcome $env:OUTCOME_SANITIZE
+          $stUpload = Format-Outcome $env:OUTCOME_UPLOAD
+
           @"
           ## Rust Product Verification Summary (R3-S1)
 
           - **Target SHA**: ``$sha``
           - **Runner**: ``windows-2025`` (GitHub-hosted Windows Server; distinct from local Windows 11 x64 NTFS verification)
-          - **Rust Toolchain**: ``1.100.1-x86_64-pc-windows-msvc`` (pinned via ``rust/rust-toolchain.toml``)
-          - **Test Counts**: passed=``$passed``, failed=``$failed``, ignored=``$ignored``
-          - **Acceptance Tests (S1-01..S1-07)**: executed via ``cargo test --workspace --locked`` (includes S1-04 Python v2.3.0 diff, S1-05 NTFS/DACL, S1-06 ReplaceFileW 1175..1177 & Stage 8 fault injection, S1-07 generation races)
-          - **Supply Chain**: ``cargo audit`` (0 vulnerabilities), ``cargo deny`` (``AGPL-3.0-only`` first-party + permissive external crates), CycloneDX 1.5 SBOM + ``cargo about`` NOTICE verified
-          - **Vault Checks**: ``scripts/check_vault_consistency.py`` & ``--self-test`` passed (OKF v0.3 strict ``vault-lint`` runs locally and is recorded in ``vault/log.md``)
-          - **Sanitized Audit Artifact**: ``rust-product-audit-$sha`` (verified zero local paths/usernames/secrets + ``SHA256SUMS.txt``)
+          - **Toolchain Check**: $stToolchain (``1.100.1-x86_64-pc-windows-msvc``)
+          - **Rust Tests & Build**: $stTests ($testLine)
+          - **Required Acceptance Groups (S1-01..S1-07)**: $s1GroupsLine
+          - **Supply Chain (cargo audit / cargo deny / SBOM / NOTICE)**: $stSupply (``cargo audit``: $auditVulnLine)
+          - **Vault Consistency & Self-Test**: $stVault (OKF v0.3 strict ``vault-lint`` runs locally and is recorded in ``vault/log.md``)
+          - **Audit Sanitizer (AUD-55 / AUD-61)**: $stSanitize
+          - **Sanitized Audit Artifact Upload**: $stUpload (``rust-product-audit-$sha``)
           "@ >> $env:GITHUB_STEP_SUMMARY

@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Verify `cargo test --workspace --locked` output against required R3-S1 acceptance tests (AUD-61).
+
+Prevents false-pass CI runs when required tests are deleted, ignored, skipped, or unparseable.
+Outputs a machine-readable JSON summary for dynamic GitHub Actions Job Summary generation.
+
+Usage:
+  python scripts/verify_rust_test_results.py --log work/cargo-test.txt --summary-out work/test-summary.json
+  python scripts/verify_rust_test_results.py --self-test
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
+    "S1-01": (
+        "s1_01_load_synthetic_html_diagnoses_only_mismatched_section",
+        "unsupported_format_version_makes_whole_sheet_readonly",
+        "adr0016_duplicate_json_key_in_profile_makes_only_profile_readonly",
+        "s1_01_and_s1_02_open_edit_save_as_and_verify_on_real_ntfs",
+    ),
+    "S1-02": (
+        "s1_02_core_local_patch_preserves_unedited_bytes_newlines_unknown_keys_and_readonly_section",
+        "empty_profile_value_renders_placeholder_and_reloads_empty",
+        "restoring_baseline_value_clears_dirty_state",
+        "s1_01_and_s1_02_open_edit_save_as_and_verify_on_real_ntfs",
+    ),
+    "S1-03": (
+        "s1_03a_b_c_d_continuous_saves_and_undo_redo_dirty_semantics",
+    ),
+    "S1-04": (
+        "s1_04_differential_comparison_against_isolated_python_v230",
+    ),
+    "S1-05": (
+        "s1_05_ntfs_original_hardlink_lock_external_update_and_new_race",
+        "s1_05_ntfs_restricted_dacl_inheritance_and_access_denied",
+        "s1_05_win32_non_overwriting_rename_rejects_existing_and_cancel_preserves_state",
+        "s1_05_stage7_acl_merge_failure_aborts_without_ignore_retry",
+        "aud_57_overwrite_confirmation_and_destination_protection",
+    ),
+    "S1-06": (
+        "s1_06_replacefilew_partial_failures_1175_1176_1177",
+        "s1_06_stage_8_1_reload_failure_and_stage_8_2_backup_missing_or_unreadable",
+        "s1_06_stage_8_2_toctou_external_update_preserves_backup_and_warns",
+        "s1_06_stage_8_4_backup_delete_failure_after_match_is_warning_not_uncertain",
+        "aud_59_replacefilew_partial_failures_without_backup_lower_level",
+        "aud_59_stage_8_1_reload_io_diag_mismatch_and_original_pin_failure",
+        "aud_59_stage_8_2_backup_verify_interrupted_and_mid_verify_change",
+        "aud_59_stage_8_4_backup_swapped_before_delete_preserves_unrelated_file",
+        "aud_59_cancel_save_request_preserves_all_state",
+        "session::tests::aud_59_diagnostics_match_expected_detects_section_divergence",
+    ),
+    "S1-07": (
+        "s1_07_generation_changes_pre_and_post_publish",
+    ),
+}
+
+TEST_LINE_RE = re.compile(r"^test\s+([A-Za-z0-9_:]+)\s+\.\.\.\s+(ok|FAILED|ignored)(?:\s|$)")
+RESULT_LINE_RE = re.compile(
+    r"^test result:\s+(ok|FAILED)\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored;"
+)
+
+
+def read_text_auto(path: Path) -> str:
+    raw = path.read_bytes()
+    if raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
+        return raw.decode("utf-16")
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw.decode("utf-8-sig")
+    return raw.decode("utf-8")
+
+
+def verify_test_log(text: str) -> tuple[dict, list[str]]:
+    errors: list[str] = []
+    observed: dict[str, str] = {}
+    passed = 0
+    failed = 0
+    ignored = 0
+    result_blocks = 0
+
+    for line in text.splitlines():
+        s = line.strip()
+        m_test = TEST_LINE_RE.match(s)
+        if m_test:
+            observed[m_test.group(1)] = m_test.group(2)
+            continue
+        m_res = RESULT_LINE_RE.match(s)
+        if m_res:
+            result_blocks += 1
+            passed += int(m_res.group(2))
+            failed += int(m_res.group(3))
+            ignored += int(m_res.group(4))
+
+    if result_blocks == 0:
+        errors.append("[test-parse] no 'test result:' summary lines found in cargo test output")
+
+    required_all = sorted({name for names in REQUIRED_TESTS.values() for name in names})
+    missing: list[str] = []
+    not_ok: list[str] = []
+    group_status: dict[str, str] = {}
+
+    for group, names in REQUIRED_TESTS.items():
+        group_missing = [n for n in names if n not in observed]
+        group_bad = [f"{n}({observed[n]})" for n in names if n in observed and observed[n] != "ok"]
+        if group_missing or group_bad:
+            group_status[group] = "失敗"
+        else:
+            group_status[group] = "成功"
+
+    for req in required_all:
+        if req not in observed:
+            missing.append(req)
+        elif observed[req] != "ok":
+            not_ok.append(f"{req}={observed[req]}")
+
+    if missing:
+        errors.append(f"[test-missing] missing required tests: {', '.join(missing)}")
+    if not_ok:
+        errors.append(f"[test-not-ok] required tests not ok: {', '.join(not_ok)}")
+    if passed == 0:
+        errors.append("[test-zero] zero tests passed")
+    if failed != 0:
+        errors.append(f"[test-failed] {failed} test(s) failed")
+    if ignored != 0:
+        errors.append(f"[test-ignored] {ignored} test(s) ignored")
+
+    summary = {
+        "ok": len(errors) == 0,
+        "passed": passed,
+        "failed": failed,
+        "ignored": ignored,
+        "required_total": len(required_all),
+        "required_passed": len(required_all) - len(missing) - len(not_ok),
+        "missing_required": missing,
+        "not_ok_required": not_ok,
+        "groups": group_status,
+        "errors": errors,
+    }
+    return summary, errors
+
+
+def run_self_test() -> int:
+    required_all = sorted({name for names in REQUIRED_TESTS.values() for name in names})
+    good_lines = [f"test {n} ... ok" for n in required_all]
+    good_lines.append(f"test result: ok. {len(required_all)} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;")
+    summary, errs = verify_test_log("\n".join(good_lines))
+    if errs or not summary["ok"]:
+        print(f"SELF_TEST_FAILED(clean): {errs}", file=sys.stderr)
+        return 1
+
+    # 1. Missing a required test (e.g. S1-04 deleted)
+    missing_lines = [f"test {n} ... ok" for n in required_all if "s1_04" not in n]
+    missing_lines.append(f"test result: ok. {len(missing_lines)} passed; 0 failed; 0 ignored;")
+    _, errs_m = verify_test_log("\n".join(missing_lines))
+    if not any("[test-missing]" in e for e in errs_m):
+        print(f"SELF_TEST_FAILED(missing required not detected): {errs_m}", file=sys.stderr)
+        return 1
+
+    # 2. Required test ignored
+    ignored_lines = [
+        f"test {n} ... ignored" if "s1_05_ntfs_restricted_dacl" in n else f"test {n} ... ok"
+        for n in required_all
+    ]
+    ignored_lines.append(f"test result: ok. {len(required_all) - 1} passed; 0 failed; 1 ignored;")
+    _, errs_i = verify_test_log("\n".join(ignored_lines))
+    if not any("[test-ignored]" in e for e in errs_i) or not any("[test-not-ok]" in e for e in errs_i):
+        print(f"SELF_TEST_FAILED(ignored test not detected): {errs_i}", file=sys.stderr)
+        return 1
+
+    # 3. Unparseable / empty log
+    _, errs_p = verify_test_log("build failed before running tests\n")
+    if not any("[test-parse]" in e for e in errs_p):
+        print(f"SELF_TEST_FAILED(unparseable log not detected): {errs_p}", file=sys.stderr)
+        return 1
+
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (4/4 cases passed)")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Verify Rust cargo test output (AUD-61)")
+    parser.add_argument("--log", type=Path, help="Path to captured cargo test output")
+    parser.add_argument("--summary-out", type=Path, help="Optional path to write JSON summary")
+    parser.add_argument("--self-test", action="store_true", help="Run self-tests")
+    args = parser.parse_args()
+
+    if args.self_test:
+        return run_self_test()
+
+    if not args.log:
+        parser.error("--log is required unless --self-test is set")
+
+    summary, errors = verify_test_log(read_text_auto(args.log))
+    if args.summary_out:
+        args.summary_out.parent.mkdir(parents=True, exist_ok=True)
+        args.summary_out.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    if errors:
+        print("VERIFY_RUST_TEST_RESULTS_FAILED:", file=sys.stderr)
+        for e in errors:
+            print("  -", e, file=sys.stderr)
+        return 1
+
+    print(
+        f"VERIFY_RUST_TEST_RESULTS_OK: passed={summary['passed']} failed={summary['failed']} "
+        f"ignored={summary['ignored']} required={summary['required_passed']}/{summary['required_total']}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

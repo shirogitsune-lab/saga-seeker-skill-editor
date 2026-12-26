@@ -215,6 +215,42 @@ try {
         throw 'bench-aud20.ps1 modified existing CSV!'
     }
 
+    # AUD-34: Test-SavedHtmlIntegrity positive & negative checks (output != original alone is insufficient)
+    $origHtml = "<!doctype html>`r`n<html><body><div data-tab-key=`"Basic Settings`">$sample</div><script id=`"character-sheet-data`" type=`"application/json`">{`"data`":{`"profile`":{`"basicSettings`": `"$sample`"}}}</script></body></html>"
+    $origHtmlBytes = $utf8.GetBytes($origHtml)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $origHtmlSha = ([BitConverter]::ToString($sha.ComputeHash($origHtmlBytes)) -replace '-', '') } finally { $sha.Dispose() }
+    $editedProf = "Z$sample"
+    $goodSaved = $origHtml.Replace($sample, $editedProf)
+    $goodRes = Test-SavedHtmlIntegrity -OriginalBytes $origHtmlBytes -SavedBytes ($utf8.GetBytes($goodSaved)) -ExpectedOriginalSha256 $origHtmlSha -ExpectedProfile $editedProf
+    if (-not $goodRes.Ok) { throw "Test-SavedHtmlIntegrity valid case failed: $($goodRes.Reason)" }
+    # Negative 1: wrong original SHA
+    if ((Test-SavedHtmlIntegrity -OriginalBytes $origHtmlBytes -SavedBytes ($utf8.GetBytes($goodSaved)) -ExpectedOriginalSha256 $badHash -ExpectedProfile $editedProf).Ok) { throw 'Must reject original SHA mismatch' }
+    # Negative 2: untouched prefix altered
+    $badHead = $goodSaved.Replace('<!doctype html>', '<!DOCTYPE html>')
+    if ((Test-SavedHtmlIntegrity -OriginalBytes $origHtmlBytes -SavedBytes ($utf8.GetBytes($badHead)) -ExpectedOriginalSha256 $origHtmlSha -ExpectedProfile $editedProf).Ok) { throw 'Must reject altered untouched head' }
+    # Negative 3: untouched tail altered
+    $badTail = $goodSaved.Replace('</html>', '</html> ')
+    if ((Test-SavedHtmlIntegrity -OriginalBytes $origHtmlBytes -SavedBytes ($utf8.GetBytes($badTail)) -ExpectedOriginalSha256 $origHtmlSha -ExpectedProfile $editedProf).Ok) { throw 'Must reject altered untouched tail' }
+    # Negative 4: JSON disagrees with expected profile even though file != original
+    $badJson = $goodSaved.Replace("`"$editedProf`"", "`"WRONG`"")
+    if ((Test-SavedHtmlIntegrity -OriginalBytes $origHtmlBytes -SavedBytes ($utf8.GetBytes($badJson)) -ExpectedOriginalSha256 $origHtmlSha -ExpectedProfile $editedProf).Ok) { throw 'Must reject JSON profile mismatch' }
+
+    # AUD-34: bench-aud20.ps1 failure must exit non-zero, omit BENCH_AUD20_OK, and preserve diagnostic CSV
+    $failExe = Join-Path $tmpDir.FullName 'fail-target.exe'
+    Copy-Item -LiteralPath 'C:\Windows\System32\whoami.exe' -Destination $failExe
+    $failExeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $failExe).Hash
+    $diagCsv = Join-Path $tmpDir.FullName 'aud20-diag-fail.csv'
+    $failOut = & pwsh -NoProfile -File "$PSScriptRoot/bench-aud20.ps1" `
+        -ExePath $failExe -ExpectedSha256 $failExeHash -OutputCsv $diagCsv -TimeoutMs 1500 2>&1
+    if ($LASTEXITCODE -eq 0) { throw 'bench-aud20.ps1 must exit non-zero on session failure' }
+    if (($failOut | Out-String) -match 'BENCH_AUD20_OK') { throw 'bench-aud20.ps1 must NOT print BENCH_AUD20_OK on failure' }
+    if (!(Test-Path -LiteralPath $diagCsv -PathType Leaf)) { throw 'bench-aud20.ps1 must retain diagnostic CSV on failure' }
+    $diagRows = @(Import-Csv -LiteralPath $diagCsv)
+    if ($diagRows.Count -lt 1 -or -not ($diagRows | Where-Object { $_.Phase -like 'failure:*' -and $_.Ok -eq 'False' })) {
+        throw "Diagnostic CSV missing failure row: $($diagRows | ConvertTo-Json -Compress)"
+    }
+
     # AUD-26: trial.ps1 path + SHA-256 verification and exact-path launch
     $trialWork = New-Item -ItemType Directory -Force -Path (Join-Path $tmpDir.FullName 'trial-work')
     $isAdmin = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(

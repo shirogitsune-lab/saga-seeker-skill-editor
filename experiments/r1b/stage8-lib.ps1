@@ -185,6 +185,86 @@ function Read-DraftFileDirect {
     return (Test-DraftRecordBytes -RawBytes $bytes -ExpectedRevision $ExpectedRevision -ExpectedBody $ExpectedBody)
 }
 
+# AUD-34: Verify saved HTML against original bytes, re-parsed JSON, edited HTML value, and untouched byte regions.
+function Test-SavedHtmlIntegrity {
+    param(
+        [byte[]]$OriginalBytes,
+        [byte[]]$SavedBytes,
+        [string]$ExpectedOriginalSha256,
+        [string]$ExpectedProfile
+    )
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $origHash = ([BitConverter]::ToString($sha.ComputeHash($OriginalBytes)) -replace '-', '')
+    } finally {
+        $sha.Dispose()
+    }
+    if ($origHash -ine $ExpectedOriginalSha256) {
+        return [pscustomobject]@{ Ok = $false; Reason = "original_sha256_mismatch:$origHash" }
+    }
+    $utf8 = [Text.UTF8Encoding]::new($false, $true)
+    try {
+        $origText = $utf8.GetString($OriginalBytes)
+        $savedText = $utf8.GetString($SavedBytes)
+    } catch {
+        return [pscustomobject]@{ Ok = $false; Reason = 'invalid_utf8_html' }
+    }
+    $sample = Get-Stage8InitialSample
+    $sampleHtml = $sample.Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;').Replace("`n", '<br>')
+    $sampleJson = '"' + $sample + '"'
+    $idxHtml = $origText.IndexOf($sampleHtml, [StringComparison]::Ordinal)
+    if ($idxHtml -lt 0) { return [pscustomobject]@{ Ok = $false; Reason = 'original_html_marker_missing' } }
+    $idxJson = $origText.IndexOf($sampleJson, $idxHtml + $sampleHtml.Length, [StringComparison]::Ordinal)
+    if ($idxJson -lt 0) { return [pscustomobject]@{ Ok = $false; Reason = 'original_json_marker_missing' } }
+
+    $headBytes = $utf8.GetBytes($origText.Substring(0, $idxHtml))
+    $betweenBytes = $utf8.GetBytes($origText.Substring($idxHtml + $sampleHtml.Length, $idxJson - ($idxHtml + $sampleHtml.Length)))
+    $tailBytes = $utf8.GetBytes($origText.Substring($idxJson + $sampleJson.Length))
+
+    $expHtml = $ExpectedProfile.Replace("`r`n", "`n").Replace("`r", "`n").Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;').Replace("`n", '<br>')
+    $expHtmlBytes = $utf8.GetBytes($expHtml)
+
+    if ($SavedBytes.Length -lt ($headBytes.Length + $expHtmlBytes.Length + $betweenBytes.Length + $tailBytes.Length + 2)) {
+        return [pscustomobject]@{ Ok = $false; Reason = 'saved_too_short' }
+    }
+    # 1. Prefix (HEAD) exact byte match
+    $savedHead = $SavedBytes[0..($headBytes.Length - 1)]
+    if (-not [System.Linq.Enumerable]::SequenceEqual([byte[]]$savedHead, [byte[]]$headBytes)) {
+        return [pscustomobject]@{ Ok = $false; Reason = 'untouched_head_modified' }
+    }
+    # 2. Edited HTML value exact byte match
+    $htmlStart = $headBytes.Length
+    $savedHtmlSlice = $SavedBytes[$htmlStart..($htmlStart + $expHtmlBytes.Length - 1)]
+    if (-not [System.Linq.Enumerable]::SequenceEqual([byte[]]$savedHtmlSlice, [byte[]]$expHtmlBytes)) {
+        return [pscustomobject]@{ Ok = $false; Reason = 'edited_html_value_mismatch' }
+    }
+    # 3. Middle (BETWEEN) exact byte match
+    $betweenStart = $htmlStart + $expHtmlBytes.Length
+    $savedBetween = $SavedBytes[$betweenStart..($betweenStart + $betweenBytes.Length - 1)]
+    if (-not [System.Linq.Enumerable]::SequenceEqual([byte[]]$savedBetween, [byte[]]$betweenBytes)) {
+        return [pscustomobject]@{ Ok = $false; Reason = 'untouched_between_modified' }
+    }
+    # 4. Suffix (TAIL) exact byte match
+    $tailStart = $SavedBytes.Length - $tailBytes.Length
+    $savedTail = $SavedBytes[$tailStart..($SavedBytes.Length - 1)]
+    if (-not [System.Linq.Enumerable]::SequenceEqual([byte[]]$savedTail, [byte[]]$tailBytes)) {
+        return [pscustomobject]@{ Ok = $false; Reason = 'untouched_tail_modified' }
+    }
+    # 5. Re-parse embedded <script id="character-sheet-data"> JSON and check edited value
+    if ($savedText -cnotmatch '<script id="character-sheet-data" type="application/json">([\s\S]*?)</script>') {
+        return [pscustomobject]@{ Ok = $false; Reason = 'json_script_missing' }
+    }
+    try {
+        $parsed = $Matches[1] | ConvertFrom-Json -Depth 10
+    } catch {
+        return [pscustomobject]@{ Ok = $false; Reason = 'json_reparse_failed' }
+    }
+    if ($parsed.data.profile.basicSettings -cne $ExpectedProfile) {
+        return [pscustomobject]@{ Ok = $false; Reason = 'json_profile_value_mismatch' }
+    }
+    return [pscustomobject]@{ Ok = $true; Reason = '' }
+}
+
 function Summarize-ResidualSamples {
     param([object[]]$Rows)
     $valid = @($Rows | Where-Object { $null -ne $_.ResidualFiles -and $null -ne $_.ResidualBytes })

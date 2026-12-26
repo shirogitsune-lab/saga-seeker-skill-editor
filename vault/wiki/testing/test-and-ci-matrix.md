@@ -21,35 +21,57 @@ sources:
 
 # 試験ID・再現手順・CI対象SHAマトリクス
 
-確認日: 2026-12-26（独立監査基点 SHA `190f35b7eacc551bfedeb285f78bc69cfa16548b` および AUD-63〜65 ローカル修正反映時点）。
+確認日: 2026-12-26（R3-S1 正式合格基点 SHA `d31748e3d74488603ecb9f7620480ed7c174eebc` および R3-S2 ローカル実装・検証反映時点）。
 
 ## 1. 現行の実行済み試験スイート（合成データ）
 
 | スイート | 実行起点・再現コマンド | 直近の確認結果 | 除外・未判定の範囲 |
 |---|---|---|---|
 | Python v2.3.0 公開試験 | リポジトリ直下: `uv run pytest -q --basetemp=work\pytest-agent -o cache_dir=work\.pytest-agent-cache` | [CI #94 (`51932473056`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51932473056)（`190f35b`）成功（Python 3.11・3.13 各 498 件成功＝計 996 件・各 5 件除外、Windows 配布ビルドはスキップ）。新規 Rust 製品コードの CI ではない | 非公開実シート統合試験（`SAGA_SEEKER_PRIVATE_FIXTURES`）はローカル専用 |
-| Rust 製品版 R3-S1 試験 | `rust/`: `cargo test --workspace --locked` | 基点 `190f35b` で [Rust Product CI #7 (`51932467169`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51932467169)・[#8 (`51932473147`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51932473147) が必須 25/25 合格（GPT 確認済み）。AUD-63〜65 修正後はローカル Windows 11 x64 NTFS で **31/31 合格（結合/単体 28＋`compile_fail` doctest 3）・0 除外**（push 後 CI 完了確認・GPT 独立再監査待ち） | 実機 Windows 11 と GitHub-hosted `windows-2025` の差を区別して記録 |
+| Rust 製品版 R3-S1/S2 試験 | `rust/`: `cargo test --workspace --locked` | R3-S1 は基点 `d31748e` で [Rust Product CI #9 (`51935448534`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51935448534)・[#10 (`51935455549`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51935455549) 全 31 試験合格により**正式合格済み**。R3-S2 実装後はローカル Windows 11 x64 NTFS で **45/45 合格（S1 必須 28＋S2 必須 14＋`compile_fail` doctest 3）・0 除外**（push 後 CI・GPT 独立監査待ち） | 実機 Windows 11 と GitHub-hosted `windows-2025` の差を区別して記録 |
 | Rust R1-A 通常試験 | `experiments/gpui`: `cargo test --locked --example r1a` | 3 件成功（[Rust R0 #28 (`51910577203`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51910577203) 組み込み済み） | 対話・描画系は対象外 |
 | Rust R1-B 通常試験 | `experiments/gpui`: `cargo test --locked --example r1b` | 18 件成功・10 件除外（[Rust R0 #28 (`51910577203`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51910577203)） | 対話型デスクトップ・模擬異常終了（終了値 73）は個別実行 |
 | R1-B ハーネス自己試験 | リポジトリ直下から `pwsh -NoProfile` で `$ErrorActionPreference = 'Stop'`, `$PSNativeCommandUseErrorActionPreference = $true`, `$env:CARGO_PROFILE_DEV_DEBUG = '0'`, `$env:CARGO_INCREMENTAL = '0'` を設定し `experiments/gpui` へ移動して `../r1b/test-bench-stage8.ps1` を実行（本体: `experiments/r1b/test-bench-stage8.ps1`・`experiments/r1b/bench-aud20.ps1`・`experiments/r1b/stage8-lib.ps1`） | 修正後（`20750f8`）でローカル 5/5 回合格および [Rust R0 #28 (`51910577203`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51910577203) 全 4 ジョブ成功（`TEST_BENCH_STAGE8_OK`、AUD-41 解決済み） | 過去の Rust #26・#27 失敗は履歴として保持 |
-| Vault・監査スクリプト検査 | リポジトリ直下: `python scripts/check_vault_consistency.py --self-test`、`sanitize_rust_audit.py --self-test`、`verify_rust_test_results.py --self-test` | **AUD-53・AUD-61・AUD-62 は GPT 独立監査合格**（基点 `190f35b`）。AUD-63〜65 後の `verify_rust_test_results.py`（必須 28 試験＋`compile_fail` doctest 3 件、自己試験 5/5）もローカル合格 | AUD-63〜65 は GPT 独立再監査待ち（[AUD-63〜65 監査記録](../audits/AUD-63-65.md)） |
+| Vault・監査スクリプト検査 | リポジトリ直下: `python scripts/check_vault_consistency.py --self-test`、`sanitize_rust_audit.py --self-test`、`verify_rust_test_results.py --self-test` | **AUD-53・AUD-61・AUD-62・AUD-63〜65 は GPT 独立監査合格**（基点 `d31748e`）。R3-S2 拡張後の `verify_rust_test_results.py`（S1 28＋S2 14＋doctest 3、自己試験 6/6）もローカル合格 | R3-S2 拡張分は GPT 独立監査待ち |
 
-## 2. R3-S1 受け入れ試験 ID（正本照合済み・AUD-63〜65 反映後ローカル 31 試験合格／GPT 再監査待ち）
+## 2. R3-S1 受け入れ試験 ID（正式合格済み `d31748e`・R3-S2 回帰確認済み）
 
-正本は [r2-ui-and-plan.md](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/blob/64bb3a60dcb07fbcddcbeba30b6035f8b6248f0e/docs/rust-migration/r2-ui-and-plan.md#L77-L86)（AUD-52 追記済み）。基点 `190f35b` の 25 試験は Rust Product CI #7・#8 で合格したが、AUD-63〜65 により結合試験 3 件（`AUD63-01..07`・`AUD64-01..10`・`AUD65-01..08`）と所有権 `compile_fail` doctest 3 件を追加し、ローカル Windows 11 x64 NTFS で全 31 試験合格を確認した。R3-S1 正式合格は保留（GPT 独立再監査待ち）である。復旧直後の再障害は R3-S5 の `T-SAFE-07b` へ割り当てる。
+正本は [r2-ui-and-plan.md](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/blob/64bb3a60dcb07fbcddcbeba30b6035f8b6248f0e/docs/rust-migration/r2-ui-and-plan.md#L77-L86)（AUD-52 追記済み）。基点 `d31748e` の 31 試験は Rust Product CI #9・#10 および GPT 独立監査に合格し、2026-12-26 に R3-S1 正式合格が確定した。R3-S2 実装後も全 31 試験のローカル回帰合格を確認済みである。復旧直後の再障害は R3-S5 の `T-SAFE-07b` へ割り当てる。
 
 | 試験 ID | 正本の試験目的 | 対応する監査 ID | 状態 |
 |---|---|---|---|
-| `S1-01` | 合成 HTML の読込、診断、異常区画の保護 | AUD-40 | ローカル合格（CI #7・#8 合格／AUD-63〜65 後再監査待ち） |
-| `S1-02` | プロフィール編集、別名保存、未編集区間の保持 | AUD-40 | ローカル合格（Windows 実機／AUD-63〜65 後再監査待ち） |
-| `S1-03a` | B から C への無編集連続保存（全バイト一致） | AUD-35・46 | ローカル合格（Windows 実機／AUD-63〜65 後再監査待ち） |
-| `S1-03b` | B 保存後に同一項目を再編集して C へ保存（B・原本不変） | AUD-35・46 | ローカル合格（Windows 実機／AUD-63〜65 後再監査待ち） |
-| `S1-03c` | B 保存直後の保存基準（B）に対する Undo・Redo と未保存判定 | AUD-35・46 | ローカル合格（AUD-63〜65 後再監査待ち） |
-| `S1-03d` | C 保存直後の保存基準（C）に対する Undo・Redo と未保存判定 | AUD-35・46 | ローカル合格（AUD-63〜65 後再監査待ち） |
-| `S1-04` | v2.3.0 とのバイト差分・診断差分の比較 | ADR 0016・AUD-40・60 | 合格（AUD-60 GPT 独立監査合格済み・`27b38bf9` 固定隔離比較 0 差分） |
-| `S1-05` | 原本・既存宛先の保護、DACL（`dwReplaceFlags = 0`）、公開前の外部変更 | AUD-37・43・44・57・65 | ローカル合格（`SaveDestination`＋`InitialOriginalPin` 単一ハンドル 4 項目照合／GPT 再監査待ち） |
-| `S1-06` | 置換の部分失敗（`1175`/`1176`/`1177`）、退避内容の照合（8-1〜8-4）、結果不明時の再保存禁止 | AUD-36・42・43・44・52・59 | 合格（AUD-59 GPT 独立監査合格済み・AUD-63〜65 後回帰確認済み） |
-| `S1-07` | 非同期保存中の世代変更、後続編集の保護 | AUD-39・52・58・63・64 | ローカル合格（`stale_published_profile`・`SessionId`/`SaveRequestId`/値消費所有権＋doctest 3 件／GPT 再監査待ち） |
+| `S1-01` | 合成 HTML の読込、診断、異常区画の保護 | AUD-40 | 正式合格済み（`d31748e`・R3-S2 回帰合格） |
+| `S1-02` | プロフィール編集、別名保存、未編集区間の保持 | AUD-40 | 正式合格済み（`d31748e`・R3-S2 回帰合格） |
+| `S1-03a` | B から C への無編集連続保存（全バイト一致） | AUD-35・46 | 正式合格済み（`d31748e`・R3-S2 回帰合格） |
+| `S1-03b` | B 保存後に同一項目を再編集して C へ保存（B・原本不変） | AUD-35・46 | 正式合格済み（`d31748e`・R3-S2 回帰合格） |
+| `S1-03c` | B 保存直後の保存基準（B）に対する Undo・Redo と未保存判定 | AUD-35・46 | 正式合格済み（`d31748e`・R3-S2 回帰合格） |
+| `S1-03d` | C 保存直後の保存基準（C）に対する Undo・Redo と未保存判定 | AUD-35・46 | 正式合格済み（`d31748e`・R3-S2 回帰合格） |
+| `S1-04` | v2.3.0 とのバイト差分・診断差分の比較 | ADR 0016・AUD-40・60 | 正式合格済み（`27b38bf9` 固定隔離比較 0 差分・R3-S2 回帰合格） |
+| `S1-05` | 原本・既存宛先の保護、DACL（`dwReplaceFlags = 0`）、公開前の外部変更 | AUD-37・43・44・57・65 | 正式合格済み（`d31748e`・R3-S2 回帰合格） |
+| `S1-06` | 置換の部分失敗（`1175`/`1176`/`1177`）、退避内容の照合（8-1〜8-4）、結果不明時の再保存禁止 | AUD-36・42・43・44・52・59 | 正式合格済み（`d31748e`・R3-S2 回帰合格） |
+| `S1-07` | 非同期保存中の世代変更、後続編集の保護 | AUD-39・52・58・63・64 | 正式合格済み（`d31748e`・R3-S2 回帰合格） |
+
+## 2.5. R3-S2 受け入れ試験 ID（ローカル 15 項目検証済み・GPT 独立監査待ち）
+
+正本は `docs/rust-migration/r3-s2-compatibility-matrix.md`。R3-S2 の新規 14 試験および R3-S1 全 31 試験の回帰検証はローカル Windows 11 x64 NTFS で全件合格している（GPT 独立監査・正式合格待ち）。
+
+| 試験 ID | 正本の試験目的 | 対応する試験関数 | 状態 |
+|---|---|---|---|
+| `S2-01` | 全 9 区画の正常解析 | `s2_01_parse_all_nine_sections_and_accessors` | ローカル合格（GPT 独立監査待ち） |
+| `S2-02` | 区画ごとの構造不一致と編集可否 | `s2_02_per_section_mismatch_and_readonly_isolation` | ローカル合格（GPT 独立監査待ち） |
+| `S2-03` | 全 9 区画の重複 JSON キー検出 | `s2_03_duplicate_json_key_detection_all_nine_sections` | ローカル合格（GPT 独立監査待ち） |
+| `S2-04` | HTML・JSON 局所パッチと未編集区間保持 | `s2_04_local_patch_preserves_unedited_bytes_and_escapes` | ローカル合格（GPT 独立監査待ち） |
+| `S2-05` | 名前・プロフィールの複数項目編集と連続保存 | `s2_05_name_and_profile_multi_edit_and_continuous_save` | ローカル合格（GPT 独立監査待ち） |
+| `S2-06` | スキルの枠、ID、分類、並び順 | `s2_06_skills_classification_id_repair_and_reorder` | ローカル合格（GPT 独立監査待ち） |
+| `S2-07` | 性格キーワードとスキルの独立判定 | `s2_07_personalities_independent_of_skills_and_patching` | ローカル合格（GPT 独立監査待ち） |
+| `S2-08` | 思い出の表示境界・件数・タグ | `s2_08_memories_display_boundary_limits_and_tags` | ローカル合格（GPT 独立監査待ち） |
+| `S2-09` | ステータスの構造と編集契約 | `s2_09_status_structure_and_local_patch` | ローカル合格（GPT 独立監査待ち） |
+| `S2-10` | 画像・追加アイコン・ボイスの既存値保持 | `s2_10_icon_subicons_voice_preservation` | ローカル合格（GPT 独立監査待ち） |
+| `S2-11` | 319 件由来の合成回帰試験（`T-SURVEY-01`〜`08`） | `s2_11_survey_319_synthetic_regression_suite` | ローカル合格（GPT 独立監査待ち） |
+| `S2-12` | Python v2.3.0 との差分比較（固定 SHA `27b38bf9`） | `s2_12_differential_comparison_all_sections_against_v230` | ローカル合格（0 差分・GPT 独立監査待ち） |
+| `S2-13` | 複数区画編集と Undo/Redo | `s2_13_multi_section_session_undo_redo_dirty_and_stale_save` | ローカル合格（GPT 独立監査待ち） |
+| `S2-14` | 不正入力・上限値・パッチ競合 | `s2_14_invalid_inputs_bounds_and_patch_conflicts` | ローカル合格（GPT 独立監査待ち） |
+| `S2-15` | R3-S1 保存基盤の回帰検証 | R3-S1 全 31 試験（結合/単体 28＋doctest 3） | ローカル合格（GPT 独立監査待ち） |
 
 ## 3. 直近の GitHub Actions 実行マトリクス
 

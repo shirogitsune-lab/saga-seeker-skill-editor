@@ -33,7 +33,8 @@ sources:
 - **混在改行と `<br>`**: LF+CRLF 混在 275 件（86.2%）、LF のみ 44 件、`<br>` 含有 318 件 → `T-SURVEY-01`
 - **未知キーと任意キー**: 未知キー `nameReading` 4 件、`characterId` 欠落 142 件 → `T-SURVEY-02`, `T-SURVEY-03`
 - **スキル多様性（1,741 件）**: 非 `skN` ID 1,130 件、`skN` 561 件、空/null ID 50 件（10 シート）、重複 ID 1 シート、`key` 欠落 6 件、末尾空枠等による `ul#skills-value > li` 件数差 51 シート → `T-SURVEY-04`〜`06`
-- **思い出・画像**: 15 件上限シート 59 件（`T-SURVEY-07`）、埋込画像 WebP 702 件＋PNG 1 件（`T-SURVEY-08`）
+- **思い出・画像**: 15 件上限シート 59 件（`T-SURVEY-07`）、埋込画像 WebP 702 件＋PNG 1 件（`T-SURVEY-08`：R3-S2 では既存 PNG 保持を検証済み、512×512 WebP 変換は R3-S3 へ移管）
+- **R3-S2 実装・検証状況**: 全 9 区画の解析・局所パッチ（`docs/rust-migration/r3-s2-compatibility-matrix.md`）、`T-SURVEY-01`〜`08` 合成回帰（`s2_11_survey_319_synthetic_regression_suite`）、および固定 SHA `27b38bf9` Python v2.3.0 との複数区画差分比較（`s2_12_differential_comparison_all_sections_against_v230`、未説明差分 0 件）をローカル検証済み（GPT 独立監査待ち）。
 
 ## 2026-12-26 承認済みの v2.3.0 からの互換性変更 3 件
 

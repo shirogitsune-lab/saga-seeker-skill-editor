@@ -28,20 +28,22 @@ Python 版 v2.3.0 との間で ADR 0016 により正式承認されている挙�
 
 ## 3. R3-S2 受け入れ試験 ID（S2-01〜S2-15）
 
-| 試験 ID | 検証対象 | 対応する主な試験関数 |
-|---|---|---|
-| `S2-01` | 全 9 区画の正常解析 | `s2_01_parse_all_nine_sections_and_accessors` |
-| `S2-02` | 区画ごとの構造不一致と編集可否 | `s2_02_per_section_mismatch_and_readonly_isolation` |
-| `S2-03` | 全 9 区画の重複 JSON キー検出 | `s2_03_duplicate_json_key_detection_all_nine_sections` |
-| `S2-04` | HTML・JSON 局所パッチと未編集区間保持 | `s2_04_local_patch_preserves_unedited_bytes_and_escapes` |
-| `S2-05` | 名前・プロフィールの複数項目編集と連続保存 | `s2_05_name_and_profile_multi_edit_and_continuous_save` |
-| `S2-06` | スキルの枠、ID、分類、並び順 | `s2_06_skills_classification_id_repair_and_reorder` |
-| `S2-07` | 性格キーワードとスキルの独立判定 | `s2_07_personalities_independent_of_skills_and_patching` |
-| `S2-08` | 思い出の表示境界・件数・タグ | `s2_08_memories_display_boundary_limits_and_tags` |
-| `S2-09` | ステータスの構造と編集契約 | `s2_09_status_structure_and_local_patch` |
-| `S2-10` | 画像・追加アイコン・ボイスの既存値保持 | `s2_10_icon_subicons_voice_preservation` |
-| `S2-11` | 319 件由来の合成回帰試験（`T-SURVEY-01`〜`08`） | `s2_11_survey_319_synthetic_regression_suite` |
-| `S2-12` | Python v2.3.0 との差分比較（固定 SHA `27b38bf9`） | `s2_12_differential_comparison_all_sections_against_v230` |
-| `S2-13` | 複数区画編集と Undo/Redo | `s2_13_multi_section_session_undo_redo_dirty_and_stale_save` |
-| `S2-14` | 不正入力・上限値・パッチ競合 | `s2_14_invalid_inputs_bounds_and_patch_conflicts` |
-| `S2-15` | R3-S1 保存基盤の回帰検証 | 既存 R3-S1 全 31 試験（結合/単体 28＋`compile_fail` doctest 3） |
+全 15 項目はローカル Windows 11 x64 NTFS 環境で実装・検証済み（GPT 独立監査・R3-S2 正式合格待ち）。`T-SURVEY-08` の既存 PNG 保持は本工程で検証済みであり、512×512 WebP 変換は R3-S3 へ明示移管する。
+
+| 試験 ID | 検証対象 | 対応する主な試験関数 | 状態 |
+|---|---|---|---|
+| `S2-01` | 全 9 区画の正常解析 | `s2_01_parse_all_nine_sections_and_accessors` | ローカル検証済み（GPT 独立監査待ち） |
+| `S2-02` | 区画ごとの構造不一致と編集可否 | `s2_02_per_section_mismatch_and_readonly_isolation` | ローカル検証済み（GPT 独立監査待ち） |
+| `S2-03` | 全 9 区画の重複 JSON キー検出 | `s2_03_duplicate_json_key_detection_all_nine_sections` | ローカル検証済み（GPT 独立監査待ち） |
+| `S2-04` | HTML・JSON 局所パッチと未編集区間保持 | `s2_04_local_patch_preserves_unedited_bytes_and_escapes` | ローカル検証済み（GPT 独立監査待ち） |
+| `S2-05` | 名前・プロフィールの複数項目編集と連続保存 | `s2_05_name_and_profile_multi_edit_and_continuous_save` | ローカル検証済み（GPT 独立監査待ち） |
+| `S2-06` | スキルの枠、ID、分類、並び順 | `s2_06_skills_classification_id_repair_and_reorder` | ローカル検証済み（GPT 独立監査待ち） |
+| `S2-07` | 性格キーワードとスキルの独立判定 | `s2_07_personalities_independent_of_skills_and_patching` | ローカル検証済み（GPT 独立監査待ち） |
+| `S2-08` | 思い出の表示境界・件数・タグ | `s2_08_memories_display_boundary_limits_and_tags` | ローカル検証済み（GPT 独立監査待ち） |
+| `S2-09` | ステータスの構造と編集契約 | `s2_09_status_structure_and_local_patch` | ローカル検証済み（GPT 独立監査待ち） |
+| `S2-10` | 画像・追加アイコン・ボイスの既存値保持 | `s2_10_icon_subicons_voice_preservation` | ローカル検証済み（GPT 独立監査待ち） |
+| `S2-11` | 319 件由来の合成回帰試験（`T-SURVEY-01`〜`08`） | `s2_11_survey_319_synthetic_regression_suite` | ローカル検証済み（GPT 独立監査待ち） |
+| `S2-12` | Python v2.3.0 との差分比較（固定 SHA `27b38bf9`） | `s2_12_differential_comparison_all_sections_against_v230` | ローカル検証済み（0 差分・GPT 独立監査待ち） |
+| `S2-13` | 複数区画編集と Undo/Redo | `s2_13_multi_section_session_undo_redo_dirty_and_stale_save` | ローカル検証済み（GPT 独立監査待ち） |
+| `S2-14` | 不正入力・上限値・パッチ競合 | `s2_14_invalid_inputs_bounds_and_patch_conflicts` | ローカル検証済み（GPT 独立監査待ち） |
+| `S2-15` | R3-S1 保存基盤の回帰検証 | 既存 R3-S1 全 31 試験（結合/単体 28＋`compile_fail` doctest 3） | ローカル回帰合格（GPT 独立監査待ち） |

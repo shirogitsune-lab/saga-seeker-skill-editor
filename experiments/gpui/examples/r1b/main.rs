@@ -9,11 +9,12 @@
 )]
 mod trial;
 
+use gpui_kit::base::StyledExt;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     component::{
         ActiveTheme, Disableable, Theme, ThemeMode, WindowExt,
-        button::Button,
+        button::{Button, ButtonVariants},
         dialog::DialogEntrance,
         input::{
             IndentInline, Input, InputEvent, InputState, OutdentInline, Textarea, TextareaState,
@@ -98,7 +99,7 @@ fn profile_input(field: &Entity<TextareaState>) -> impl IntoElement {
                 window.focus_prev(cx);
             }
         })
-        .child(Textarea::new(field).aria_label("基本設定").h_32())
+        .child(Textarea::new(field).aria_label("基本設定").h_40())
 }
 
 struct DragPlace(&'static str);
@@ -456,18 +457,60 @@ impl Render for Probe {
             "● 正常（変更なし）"
         };
         let hc = self.appearance == Appearance::HighContrast;
-        let card_bg = if hc {
-            cx.theme().background
-        } else {
-            cx.theme().secondary
-        };
-        let border_col = if hc {
-            cx.theme().foreground
-        } else {
-            cx.theme().border
-        };
+        // Inherit v2.3.0 semantic palette tokens (theme_manager.py) for Light / Dark / HighContrast.
+        let (canvas_bg, panel_bg, card_bg, inner_bg, border_col, accent_col, muted_col, status_col) =
+            match self.appearance {
+                Appearance::Light => (
+                    rgb(0xeaf1f8),
+                    rgb(0xf6faff),
+                    rgb(0xffffff),
+                    rgb(0xf8fbfd),
+                    rgb(0x6f7d88),
+                    rgb(0x006f89),
+                    rgb(0x4d5a66),
+                    if self.run.is_none() || self.save_uncertain() {
+                        rgb(0xa32135)
+                    } else if dirty {
+                        rgb(0x835600)
+                    } else {
+                        rgb(0x176b3a)
+                    },
+                ),
+                Appearance::Dark => (
+                    rgb(0x111725),
+                    rgb(0x1b2634),
+                    rgb(0x233142),
+                    rgb(0x1a2533),
+                    rgb(0x6e7d8b),
+                    rgb(0x2697b1),
+                    rgb(0xb0bec5),
+                    if self.run.is_none() || self.save_uncertain() {
+                        rgb(0xff7b89)
+                    } else if dirty {
+                        rgb(0xf5c156)
+                    } else {
+                        rgb(0x82d19d)
+                    },
+                ),
+                Appearance::HighContrast => (
+                    rgb(0x030303),
+                    rgb(0x0c0c0c),
+                    rgb(0x000000),
+                    rgb(0x000000),
+                    rgb(0xffffff),
+                    rgb(0x00d7ff),
+                    rgb(0xe0e0e0),
+                    if self.run.is_none() || self.save_uncertain() {
+                        rgb(0xff5c77)
+                    } else if dirty {
+                        rgb(0xffea00)
+                    } else {
+                        rgb(0x67ff91)
+                    },
+                ),
+            };
 
-        // Top summary & file-operations bar (v2.3.0 hierarchy)
+        // Top summary & file-operations bar (v2.3.0 hierarchy; Theme toggle moved here to avoid Save As mis-clicks)
         let top_bar = div()
             .flex()
             .flex_wrap()
@@ -475,29 +518,55 @@ impl Render for Probe {
             .justify_between()
             .gap_3()
             .p_3()
-            .rounded_md()
-            .border_1()
+            .rounded_lg()
+            .when(hc, |d| d.border_2())
+            .when(!hc, |d| d.border_1())
             .border_color(border_col)
-            .bg(card_bg)
+            .bg(panel_bg)
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(Label::new("合成キャラクター（R1-B 代表画面試作）"))
-                    .child(Label::new(
-                        "合成シート（基本設定1項目のみ保存対象） | スキル枠: 1/6（読み取り専用） | 性格キーワード: 0/6 件",
-                    )),
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_bold()
+                            .child(Label::new("合成キャラクター（R1-B 代表画面試作）")),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(muted_col)
+                            .child(Label::new(
+                                "合成シート（基本設定1項目のみ保存対象） | スキル枠: 1/6（読み取り専用） | 性格キーワード: 0/6 件",
+                            )),
+                    ),
             )
             .child(
                 div()
                     .flex()
                     .flex_wrap()
+                    .items_center()
                     .gap_2()
                     .child(Button::new("open-html").label("HTMLファイルを開く").disabled(true))
                     .child(Button::new("new-sheet").label("新規作成").disabled(true))
                     .child(Button::new("import-md").label("Markdownから新規作成").disabled(true))
-                    .child(Button::new("export-md").label("Markdownを書き出す").disabled(true)),
+                    .child(Button::new("export-md").label("Markdownを書き出す").disabled(true))
+                    .child(
+                        Button::new("theme")
+                            .label(self.appearance.button_label())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.appearance = this.appearance.next();
+                                let mode = match this.appearance {
+                                    Appearance::Light => ThemeMode::Light,
+                                    Appearance::Dark | Appearance::HighContrast => ThemeMode::Dark,
+                                };
+                                Theme::change(mode, Some(window), cx);
+                                cx.refresh_windows();
+                                cx.notify();
+                            })),
+                    ),
             );
 
         // 6-tab bar in exact v2.3.0 order (only 基本情報 is active)
@@ -510,8 +579,9 @@ impl Render for Probe {
                         .py_1()
                         .rounded_md()
                         .border_2()
-                        .border_color(cx.theme().primary)
+                        .border_color(accent_col)
                         .bg(card_bg)
+                        .font_bold()
                         .child(Label::new(tab_name)),
                 );
             } else {
@@ -519,19 +589,18 @@ impl Render for Probe {
             }
         }
 
-        // Left column: read-only character name + profile comparison + trial search/reorder
-        let inner_bg = cx.theme().background;
+        // Left column: read-only character name + profile comparison + separate auxiliary trial card
         let name_card = div()
             .flex()
             .flex_col()
             .gap_2()
             .p_3()
-            .rounded_md()
+            .rounded_xl()
             .when(hc, |d| d.border_2())
             .when(!hc, |d| d.border_1())
             .border_color(border_col)
             .bg(card_bg)
-            .child(Label::new("キャラクター"))
+            .child(div().font_bold().child(Label::new("キャラクター")))
             .child(
                 div()
                     .px_2()
@@ -550,7 +619,7 @@ impl Render for Probe {
             .flex_col()
             .gap_3()
             .p_3()
-            .rounded_md()
+            .rounded_xl()
             .when(hc, |d| d.border_2())
             .when(!hc, |d| d.border_1())
             .border_color(border_col)
@@ -562,7 +631,11 @@ impl Render for Probe {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(Label::new("プロフィール比較（基本設定のみ編集・保存可能）")),
+                    .child(
+                        div()
+                            .font_bold()
+                            .child(Label::new("プロフィール比較（基本設定のみ編集・保存可能）")),
+                    ),
             )
             .child(
                 div()
@@ -571,12 +644,12 @@ impl Render for Probe {
                     .gap_3()
                     .child(
                         div()
-                            .flex_1()
-                            .min_w(px(220.))
+                            .flex_grow(2.0)
+                            .min_w(px(280.))
                             .flex()
                             .flex_col()
                             .gap_2()
-                            .child(Label::new("基本設定（編集対象）"))
+                            .child(div().font_bold().child(Label::new("基本設定（編集対象）")))
                             .child(profile_input(&self.field))
                             .child(
                                 div()
@@ -606,7 +679,7 @@ impl Render for Probe {
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(150.))
+                            .min_w(px(160.))
                             .flex()
                             .flex_col()
                             .gap_1()
@@ -615,13 +688,18 @@ impl Render for Probe {
                             .border_1()
                             .border_color(border_col)
                             .bg(inner_bg)
-                            .child(Label::new("右側の項目: 性格"))
-                            .child(Label::new("（読み取り専用・R1-B対象外）")),
+                            .child(div().font_bold().child(Label::new("右側の項目: 性格")))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(muted_col)
+                                    .child(Label::new("（読み取り専用・R1-B対象外）")),
+                            ),
                     )
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(150.))
+                            .min_w(px(160.))
                             .flex()
                             .flex_col()
                             .gap_1()
@@ -630,10 +708,31 @@ impl Render for Probe {
                             .border_1()
                             .border_color(border_col)
                             .bg(inner_bg)
-                            .child(Label::new("選択中の性格キーワード"))
-                            .child(Label::new("（参照表示・未選択 0/6）")),
+                            .child(
+                                div()
+                                    .font_bold()
+                                    .child(Label::new("選択中の性格キーワード")),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(muted_col)
+                                    .child(Label::new("（参照表示・未選択 0/6）")),
+                            ),
                     ),
-            )
+            );
+
+        // Separate auxiliary card so trial search/reorder does not crowd the profile comparison editor
+        let aux_card = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded_xl()
+            .when(hc, |d| d.border_2())
+            .when(!hc, |d| d.border_1())
+            .border_color(border_col)
+            .bg(panel_bg)
             .child(self.places(cx));
 
         // Right column: character image card (synthetic preview only; replacement disabled)
@@ -644,12 +743,12 @@ impl Render for Probe {
             .flex_col()
             .gap_2()
             .p_3()
-            .rounded_md()
+            .rounded_xl()
             .when(hc, |d| d.border_2())
             .when(!hc, |d| d.border_1())
             .border_color(border_col)
             .bg(card_bg)
-            .child(Label::new("キャラクター画像"));
+            .child(div().font_bold().child(Label::new("キャラクター画像")));
         if let Some(image) = self.preview_image.clone() {
             image_card = image_card.child(
                 div()
@@ -665,7 +764,12 @@ impl Render for Probe {
             );
         }
         image_card = image_card
-            .child(Label::new("合成画像（読み取り専用・保存対象外）"))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(muted_col)
+                    .child(Label::new("合成画像（読み取り専用・保存対象外）")),
+            )
             .child(
                 Button::new("replace-img")
                     .label("画像を差し替える")
@@ -741,12 +845,13 @@ impl Render for Probe {
                             .flex_col()
                             .gap_3()
                             .child(name_card)
-                            .child(profile_card),
+                            .child(profile_card)
+                            .child(aux_card),
                     )
                     .child(image_card),
             );
 
-        // Fixed bottom status bar with Save As on the right (v2.3.0 layout)
+        // Fixed bottom status bar with prominent Save As CTA on the far right (v2.3.0 layout)
         let status_bar = div()
             .flex()
             .flex_wrap()
@@ -757,14 +862,19 @@ impl Render for Probe {
             .py_2()
             .border_t_1()
             .border_color(border_col)
-            .bg(card_bg)
+            .bg(panel_bg)
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .gap_3()
-                    .child(Label::new(status_badge))
+                    .child(
+                        div()
+                            .font_bold()
+                            .text_color(status_col)
+                            .child(Label::new(status_badge)),
+                    )
                     .child(Label::new(self.result)),
             )
             .child(
@@ -786,26 +896,13 @@ impl Render for Probe {
                     .child(
                         Button::new("別名で保存…")
                             .label("別名で保存…")
+                            .primary()
                             .disabled(!self.can_start_save())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if this.dialog.busy() {
                                     return;
                                 }
                                 this.pick(Pick::Save, window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("theme")
-                            .label(self.appearance.button_label())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.appearance = this.appearance.next();
-                                let mode = match this.appearance {
-                                    Appearance::Light => ThemeMode::Light,
-                                    Appearance::Dark | Appearance::HighContrast => ThemeMode::Dark,
-                                };
-                                Theme::change(mode, Some(window), cx);
-                                cx.refresh_windows();
-                                cx.notify();
                             })),
                     ),
             );
@@ -814,7 +911,7 @@ impl Render for Probe {
             .size_full()
             .flex()
             .flex_col()
-            .bg(cx.theme().background)
+            .bg(canvas_bg)
             .text_color(cx.theme().foreground)
             .child(main_body)
             .child(status_bar)

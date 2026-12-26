@@ -203,45 +203,73 @@ function Start-R1bSession {
     $psi.Environment['TMP'] = $psi.Environment['TEMP'] = $CaseDir
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $p = [Diagnostics.Process]::Start($psi)
-    while (!$p.MainWindowHandle -and !$p.HasExited -and $sw.ElapsedMilliseconds -lt $TimeoutMs) {
-        Start-Sleep -Milliseconds 10; $p.Refresh()
-    }
-    if ($p.HasExited -or !$p.MainWindowHandle) { throw "window_open_failed:exited=$($p.HasExited)" }
-    $profileEl = $null
-    $searchEl = $null
-    while (!$p.HasExited -and $sw.ElapsedMilliseconds -lt $TimeoutMs) {
-        try {
-            $el = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
-            $edits = @($el.FindAll([System.Windows.Automation.TreeScope]::Descendants,
-                [System.Windows.Automation.PropertyCondition]::new(
-                    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-                    [System.Windows.Automation.ControlType]::Edit)))
-            $wrapped = @($edits | ForEach-Object { [pscustomobject]@{ Name = $_.Current.Name; Element = $_ } })
-            $picked = Select-ProfileEditControl -EditControls $wrapped
-            $sPicked = @($wrapped | Where-Object { $_.Name -eq '場所を検索' })
-            if ($null -ne $picked -and $sPicked.Count -eq 1) {
-                $profileEl = $picked.Element
-                $searchEl = $sPicked[0].Element
+    $returned = $false
+    try {
+        $hwnd = [IntPtr]::Zero
+        while (-not $p.HasExited -and $sw.ElapsedMilliseconds -lt $TimeoutMs) {
+            $p.Refresh()
+            if ($p.MainWindowHandle -ne [IntPtr]::Zero) {
+                $hwnd = $p.MainWindowHandle
                 break
             }
-        } catch {}
-        Start-Sleep -Milliseconds 15; $p.Refresh()
-    }
-    if ($null -eq $profileEl) { throw 'timeout_controls' }
-    $sub = $null
-    $dl = [Diagnostics.Stopwatch]::StartNew()
-    while ($null -eq $sub -and $dl.ElapsedMilliseconds -lt $TimeoutMs) {
-        $sub = Get-ChildItem -LiteralPath $CaseDir -Directory -Filter "r1b-$($p.Id)-*" -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($null -eq $sub) { Start-Sleep -Milliseconds 15 }
-    }
-    if ($null -eq $sub) { throw 'timeout_session_dir' }
-    return [pscustomobject]@{
-        Process   = $p
-        Stopwatch = $sw
-        ProfileEl = $profileEl
-        SearchEl  = $searchEl
-        SubDir    = $sub.FullName
-        SubName   = $sub.Name
+            Start-Sleep -Milliseconds 10
+        }
+        $p.Refresh()
+        $hasWindow = ($hwnd -ne [IntPtr]::Zero)
+        if ($p.HasExited -or -not $hasWindow) {
+            $st = Resolve-SessionStartStatus -HasWindow $hasWindow -HasExited $p.HasExited `
+                -ControlsFound $false -TimedOut ($sw.ElapsedMilliseconds -ge $TimeoutMs) `
+                -ElapsedMs $sw.Elapsed.TotalMilliseconds
+            throw $st.Detail
+        }
+        $profileEl = $null
+        $searchEl = $null
+        while (-not $p.HasExited -and $sw.ElapsedMilliseconds -lt $TimeoutMs) {
+            try {
+                $el = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+                $edits = @($el.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                    [System.Windows.Automation.PropertyCondition]::new(
+                        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                        [System.Windows.Automation.ControlType]::Edit)))
+                $wrapped = @($edits | ForEach-Object { [pscustomobject]@{ Name = $_.Current.Name; Element = $_ } })
+                $picked = Select-ProfileEditControl -EditControls $wrapped
+                $sPicked = @($wrapped | Where-Object { $_.Name -eq '場所を検索' })
+                if ($null -ne $picked -and $sPicked.Count -eq 1) {
+                    $profileEl = $picked.Element
+                    $searchEl = $sPicked[0].Element
+                    break
+                }
+            } catch {}
+            Start-Sleep -Milliseconds 15; $p.Refresh()
+        }
+        $p.Refresh()
+        if ($null -eq $profileEl) {
+            $st = Resolve-SessionStartStatus -HasWindow $true -HasExited $p.HasExited `
+                -ControlsFound $false -TimedOut ($sw.ElapsedMilliseconds -ge $TimeoutMs) `
+                -ElapsedMs $sw.Elapsed.TotalMilliseconds
+            throw $st.Detail
+        }
+        $sub = $null
+        $dl = [Diagnostics.Stopwatch]::StartNew()
+        while ($null -eq $sub -and $dl.ElapsedMilliseconds -lt $TimeoutMs) {
+            $sub = Get-ChildItem -LiteralPath $CaseDir -Directory -Filter "r1b-$($p.Id)-*" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($null -eq $sub) { Start-Sleep -Milliseconds 15 }
+        }
+        if ($null -eq $sub) { throw 'timeout_session_dir' }
+        $returned = $true
+        return [pscustomobject]@{
+            Process   = $p
+            Stopwatch = $sw
+            ProfileEl = $profileEl
+            SearchEl  = $searchEl
+            SubDir    = $sub.FullName
+            SubName   = $sub.Name
+        }
+    } finally {
+        if (-not $returned -and $null -ne $p) {
+            if (-not $p.HasExited) { try { $p.Kill(); [void]$p.WaitForExit(5000) } catch {} }
+            $p.Dispose()
+        }
     }
 }
 

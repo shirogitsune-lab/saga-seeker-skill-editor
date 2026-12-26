@@ -56,6 +56,59 @@ function Select-ProfileEditControl {
     return $matches[0]
 }
 
+# AUD-41: Deterministic session-start status classifier.
+# Distinguishes process exit from control/window timeout with fixed priority
+# (process exit takes precedence over timeout when both hold).
+function Resolve-SessionStartStatus {
+    param(
+        [bool]$HasWindow,
+        [bool]$HasExited,
+        [bool]$ControlsFound,
+        [bool]$TimedOut,
+        [double]$ElapsedMs = 0
+    )
+    $elapsedRounded = [math]::Round($ElapsedMs, 1)
+    if ($ControlsFound) {
+        return [pscustomobject]@{
+            Ok            = $true
+            Reason        = 'ok'
+            HasWindow     = $HasWindow
+            HasExited     = $HasExited
+            ControlsFound = $true
+            TimedOut      = $TimedOut
+            ElapsedMs     = $elapsedRounded
+            Detail        = "ok:window=$HasWindow;exited=$HasExited;timed_out=$TimedOut;elapsed_ms=$elapsedRounded"
+        }
+    }
+    if (-not $HasWindow) {
+        $reason = if ($HasExited) {
+            'process_exited_before_window'
+        } elseif ($TimedOut) {
+            'timeout_window'
+        } else {
+            'window_open_failed'
+        }
+    } else {
+        $reason = if ($HasExited) {
+            'process_exited_before_controls'
+        } elseif ($TimedOut) {
+            'timeout_controls'
+        } else {
+            'controls_not_found'
+        }
+    }
+    return [pscustomobject]@{
+        Ok            = $false
+        Reason        = $reason
+        HasWindow     = $HasWindow
+        HasExited     = $HasExited
+        ControlsFound = $false
+        TimedOut      = $TimedOut
+        ElapsedMs     = $elapsedRounded
+        Detail        = "${reason}:window=$HasWindow;exited=$HasExited;timed_out=$TimedOut;elapsed_ms=$elapsedRounded"
+    }
+}
+
 function Convert-IoCountersResult {
     param(
         [bool]$Succeeded,

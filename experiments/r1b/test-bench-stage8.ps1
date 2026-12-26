@@ -261,6 +261,26 @@ try {
         }
     }
 
+    # AUD-41: Unit tests for Resolve-SessionStartStatus (exit vs timeout distinction and fixed priority)
+    $stCases = @(
+        @{ Name = 'exit-before-window';          W = $false; E = $true;  C = $false; T = $false; Ok = $false; Reason = 'process_exited_before_window' },
+        @{ Name = 'timeout-before-window';       W = $false; E = $false; C = $false; T = $true;  Ok = $false; Reason = 'timeout_window' },
+        @{ Name = 'exit-and-timeout-no-window';  W = $false; E = $true;  C = $false; T = $true;  Ok = $false; Reason = 'process_exited_before_window' },
+        @{ Name = 'exit-after-window';           W = $true;  E = $true;  C = $false; T = $false; Ok = $false; Reason = 'process_exited_before_controls' },
+        @{ Name = 'timeout-controls-alive';      W = $true;  E = $false; C = $false; T = $true;  Ok = $false; Reason = 'timeout_controls' },
+        @{ Name = 'exit-and-timeout-controls';   W = $true;  E = $true;  C = $false; T = $true;  Ok = $false; Reason = 'process_exited_before_controls' },
+        @{ Name = 'controls-acquired';           W = $true;  E = $false; C = $true;  T = $false; Ok = $true;  Reason = 'ok' }
+    )
+    foreach ($sc in $stCases) {
+        $got = Resolve-SessionStartStatus -HasWindow $sc.W -HasExited $sc.E -ControlsFound $sc.C -TimedOut $sc.T -ElapsedMs 12.5
+        if ($got.Ok -ne $sc.Ok -or $got.Reason -cne $sc.Reason) {
+            throw "Resolve-SessionStartStatus mismatch ($($sc.Name)): expected Ok=$($sc.Ok) Reason=$($sc.Reason), got $($got | ConvertTo-Json -Compress)"
+        }
+        if ($got.Detail -cnotmatch "^$([regex]::Escape($sc.Reason)):window=$($sc.W);exited=$($sc.E);timed_out=$($sc.T);elapsed_ms=12\.5$") {
+            throw "Resolve-SessionStartStatus detail mismatch ($($sc.Name)): $($got.Detail)"
+        }
+    }
+
     function Assert-BenchAud20FailureResult {
         param(
             [int]$ExitCode,
@@ -270,44 +290,74 @@ try {
             [string]$ExpectedPhase,
             [string]$ExpectedReasonPattern
         )
-        if ($ExitCode -ne 1) { throw "Expected exit code 1, got $ExitCode" }
-        if ($StdOut -cmatch 'BENCH_AUD20_OK' -or $StdErr -cmatch 'BENCH_AUD20_OK') {
-            throw 'BENCH_AUD20_OK must not appear in stdout or stderr on failure'
+        if ($ExitCode -ne 1) { throw "FAIL_CHECK_EXIT: Expected exit code 1, got $ExitCode" }
+        if ($StdOut -cmatch 'BENCH_AUD20_OK') {
+            throw 'FAIL_CHECK_STDOUT_OK: BENCH_AUD20_OK must not appear in stdout on failure'
+        }
+        if ($StdErr -cmatch 'BENCH_AUD20_OK') {
+            throw 'FAIL_CHECK_STDERR_OK: BENCH_AUD20_OK must not appear in stderr on failure'
         }
         if (!(Test-Path -LiteralPath $DiagCsvPath -PathType Leaf)) {
-            throw "Diagnostic CSV missing: $DiagCsvPath"
+            throw "FAIL_CHECK_CSV_MISSING: Diagnostic CSV missing: $DiagCsvPath"
         }
         $diagRows = @(Import-Csv -LiteralPath $DiagCsvPath)
-        $hit = @($diagRows | Where-Object {
-            $_.Phase -ceq $ExpectedPhase -and $_.Ok -ceq 'False' -and $_.Note -cmatch $ExpectedReasonPattern
-        })
+        $phaseRows = @($diagRows | Where-Object { $_.Phase -ceq $ExpectedPhase })
+        if ($phaseRows.Count -lt 1) {
+            throw "FAIL_CHECK_PHASE: Diagnostic CSV missing expected phase ($ExpectedPhase): $($diagRows | ConvertTo-Json -Compress)"
+        }
+        $okRows = @($phaseRows | Where-Object { $_.Ok -ceq 'False' })
+        if ($okRows.Count -lt 1) {
+            throw "FAIL_CHECK_OK_FLAG: Diagnostic CSV expected Ok=False for phase ($ExpectedPhase): $($phaseRows | ConvertTo-Json -Compress)"
+        }
+        $hit = @($okRows | Where-Object { $_.Note -cmatch $ExpectedReasonPattern })
         if ($hit.Count -lt 1) {
-            throw "Diagnostic CSV missing expected failure ($ExpectedPhase / $ExpectedReasonPattern): $($diagRows | ConvertTo-Json -Compress)"
+            throw "FAIL_CHECK_REASON: Diagnostic CSV missing expected reason ($ExpectedReasonPattern): $($okRows | ConvertTo-Json -Compress)"
         }
     }
 
-    # AUD-41: Verify validator rejects exit 0, false BENCH_AUD20_OK, missing CSV, and wrong failure reason
+    # AUD-41: Single-field negative tests for Assert-BenchAud20FailureResult.
+    # Each case mutates exactly one field from a valid failure record and verifies the intended check rejects it.
+    $validNote = 'error=process_exited_before_window:window=False;exited=True;timed_out=False;elapsed_ms=10.0'
+    $validReasonRegex = '^error=(process_exited_before_window:window=False|process_exited_before_controls:window=True);exited=True;timed_out=(True|False);elapsed_ms=[0-9.]+$'
     $valCsvOk = Join-Path $tmpDir.FullName 'val-ok.csv'
-    [IO.File]::WriteAllText($valCsvOk, "Phase,Step,Ok,Note`n`"failure:session1_start`",`"0`",`"False`",`"error=window_open_failed:exited=True`"`n")
-    $valCsvWrong = Join-Path $tmpDir.FullName 'val-wrong.csv'
-    [IO.File]::WriteAllText($valCsvWrong, "Phase,Step,Ok,Note`n`"failure:other_phase`",`"0`",`"False`",`"error=unrelated_error`"`n")
+    [IO.File]::WriteAllText($valCsvOk, "Phase,Step,Ok,Note`n`"failure:session1_start`",`"0`",`"False`",`"$validNote`"`n")
+    $valCsvBadPhase = Join-Path $tmpDir.FullName 'val-bad-phase.csv'
+    [IO.File]::WriteAllText($valCsvBadPhase, "Phase,Step,Ok,Note`n`"failure:other_phase`",`"0`",`"False`",`"$validNote`"`n")
+    $valCsvBadOk = Join-Path $tmpDir.FullName 'val-bad-ok.csv'
+    [IO.File]::WriteAllText($valCsvBadOk, "Phase,Step,Ok,Note`n`"failure:session1_start`",`"0`",`"True`",`"$validNote`"`n")
+    $valCsvBadReason = Join-Path $tmpDir.FullName 'val-bad-reason.csv'
+    [IO.File]::WriteAllText($valCsvBadReason, "Phase,Step,Ok,Note`n`"failure:session1_start`",`"0`",`"False`",`"error=timeout_controls:window=True;exited=False;timed_out=True;elapsed_ms=1500.0`"`n")
+
+    # Sanity check: valid record passes
+    Assert-BenchAud20FailureResult -ExitCode 1 -StdOut '' -StdErr '' `
+        -DiagCsvPath $valCsvOk -ExpectedPhase 'failure:session1_start' -ExpectedReasonPattern $validReasonRegex
+
     foreach ($neg in @(
-        @{ Name = 'exit-zero'; Code = 0; Out = ''; Err = ''; Csv = $valCsvOk },
-        @{ Name = 'false-ok-stdout'; Code = 1; Out = 'BENCH_AUD20_OK'; Err = ''; Csv = $valCsvOk },
-        @{ Name = 'false-ok-stderr'; Code = 1; Out = ''; Err = 'BENCH_AUD20_OK'; Csv = $valCsvOk },
-        @{ Name = 'missing-csv'; Code = 1; Out = ''; Err = ''; Csv = (Join-Path $tmpDir.FullName 'absent.csv') },
-        @{ Name = 'wrong-reason'; Code = 1; Out = ''; Err = ''; Csv = $valCsvWrong }
+        @{ Name = 'phase-only-mismatch';  Code = 1; Out = '';               Err = '';               Csv = $valCsvBadPhase;  ExpectErr = '^FAIL_CHECK_PHASE:' },
+        @{ Name = 'reason-only-mismatch'; Code = 1; Out = '';               Err = '';               Csv = $valCsvBadReason; ExpectErr = '^FAIL_CHECK_REASON:' },
+        @{ Name = 'ok-flag-wrong';        Code = 1; Out = '';               Err = '';               Csv = $valCsvBadOk;     ExpectErr = '^FAIL_CHECK_OK_FLAG:' },
+        @{ Name = 'exit-zero';            Code = 0; Out = '';               Err = '';               Csv = $valCsvOk;        ExpectErr = '^FAIL_CHECK_EXIT:' },
+        @{ Name = 'false-ok-stdout';      Code = 1; Out = 'BENCH_AUD20_OK'; Err = '';               Csv = $valCsvOk;        ExpectErr = '^FAIL_CHECK_STDOUT_OK:' },
+        @{ Name = 'false-ok-stderr';      Code = 1; Out = '';               Err = 'BENCH_AUD20_OK'; Csv = $valCsvOk;        ExpectErr = '^FAIL_CHECK_STDERR_OK:' },
+        @{ Name = 'missing-csv';          Code = 1; Out = '';               Err = '';               Csv = (Join-Path $tmpDir.FullName 'absent.csv'); ExpectErr = '^FAIL_CHECK_CSV_MISSING:' }
     )) {
-        $rejected = $false
+        $errMsg = $null
         try {
             Assert-BenchAud20FailureResult -ExitCode $neg.Code -StdOut $neg.Out -StdErr $neg.Err `
-                -DiagCsvPath $neg.Csv -ExpectedPhase 'failure:session1_start' -ExpectedReasonPattern 'window_open_failed'
-        } catch { $rejected = $true }
-        if (-not $rejected) { throw "Failure validator failed to reject case: $($neg.Name)" }
+                -DiagCsvPath $neg.Csv -ExpectedPhase 'failure:session1_start' -ExpectedReasonPattern $validReasonRegex
+        } catch {
+            $errMsg = $_.Exception.Message
+        }
+        if ($null -eq $errMsg) { throw "Failure validator failed to reject case: $($neg.Name)" }
+        if ($errMsg -cnotmatch $neg.ExpectErr) {
+            throw "Failure validator rejected $($neg.Name) with unexpected error: $errMsg (expected $($neg.ExpectErr))"
+        }
     }
 
-    # AUD-34 & AUD-41: bench-aud20.ps1 failure (with space in path) must exit 1, omit BENCH_AUD20_OK in both
-    # stdout & stderr, and retain diagnostic CSV with expected phase & reason
+    # AUD-34 & AUD-41: Real-process integration test (space in path).
+    # Exiting non-GUI child (whoami.exe) must exit 1, omit BENCH_AUD20_OK in stdout & stderr,
+    # retain diagnostic CSV with failure:session1_start, Ok=False, exited=True, and a reason
+    # matching the observed window state (never timeout_controls or timeout_window).
     $failDir = New-Item -ItemType Directory -Force -Path (Join-Path $tmpDir.FullName 'fail target dir')
     $failExe = Join-Path $failDir.FullName 'fail-target.exe'
     Copy-Item -LiteralPath 'C:\Windows\System32\whoami.exe' -Destination $failExe
@@ -319,7 +369,11 @@ try {
         '-OutputCsv', $diagCsv, '-TimeoutMs', '1500'
     )
     Assert-BenchAud20FailureResult -ExitCode $failRes.ExitCode -StdOut $failRes.StdOut -StdErr $failRes.StdErr `
-        -DiagCsvPath $diagCsv -ExpectedPhase 'failure:session1_start' -ExpectedReasonPattern 'window_open_failed'
+        -DiagCsvPath $diagCsv -ExpectedPhase 'failure:session1_start' -ExpectedReasonPattern $validReasonRegex
+    $lingering = @(Get-Process -Name 'fail-target' -ErrorAction SilentlyContinue)
+    if ($lingering.Count -gt 0) {
+        throw "Lingering child process detected after failure test: $($lingering.Id -join ',')"
+    }
 
     # AUD-26: trial.ps1 path + SHA-256 verification and exact-path launch
     $trialWork = New-Item -ItemType Directory -Force -Path (Join-Path $tmpDir.FullName 'trial-work')

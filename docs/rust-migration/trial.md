@@ -2,6 +2,80 @@
 
 <a id="current-ad"></a>
 
+## 2026-12-26　代表画面Cの正式合格記録・AUD-26～29・版DのUI/UX改善・AUD-20補完と最適化採否
+
+**正式判定（2026-12-26 開発者承認）: 基本情報の代表画面（版C `ccc29f8e`・EXE `34760756…`）を、合成シート1枚・プロフィール1項目の編集と別名保存・ライト100%の画面構成という試作範囲で正式合格とした。段階6～8の合格も維持する。実IME・ダーク150%・200%・ハイコントラストの実機結果は未判定のまま維持する。**
+
+### AUD-26～29 の修正と検証
+
+- **AUD-26**: [trial.ps1](../../experiments/r1b/trial.ps1) の通常起動で `-ExePath` と `-ExpectedSha256` を必須化し、照合成功した絶対パスをそのまま起動・記録するよう改めた。不一致・指定漏れ・不在時は起動前に拒否し、保管先とビルド先に別ファイルを置いた自己試験で指定版のみ起動することを確認した。`-DeviceLoss` の診断対象制限と標準権限チェックを維持している。
+- **AUD-27**: [stage8-lib.ps1](../../experiments/r1b/stage8-lib.ps1)・[bench-stage8.ps1](../../experiments/r1b/bench-stage8.ps1)・[compare-profile-perf.ps1](../../experiments/r1b/compare-profile-perf.ps1) で、入力前に `VK_HOME` で挿入位置を先頭固定し、`Test-DraftRecordBytes` によるヘッダー・世代・宣言バイト数・厳格UTF-8・改行含む本文全文の完全一致照合へ改めた。旧世代・途中書込（再試行可）と本文不一致・不正UTF-8（即失敗）を分離し、全9パターンの単体試験を通過した。
+- **AUD-28**: 操作直後（`PostInputSampleAtMs` / `PostInputSinceInputMs`）とプロセス起動3,000 ms固定時点（許容差250 ms、`FixedSampleAtMs` / `FixedSampleDelayed`）の2系列を分離集計した。前回の9件で観測された約2秒遅延区間は本文欄特定後からUIA `SetFocus()` 復帰までであり、フォアグラウンド待機の根本原因は未確定である（旧版記述の「OSファイル更新遅延説」は当時の仮説として棄却済み）。また `KEY_TO_DRAFT_MS`（キー送信→控え検出）と同期完了・描画完了を区別して記録する。
+- **AUD-29**: [test-bench-stage8.ps1](../../experiments/r1b/test-bench-stage8.ps1) にハッシュ不一致時のCLI非ゼロ終了・無生成試験（`bench-stage8.ps1` / `compare-profile-perf.ps1` / `trial.ps1`）、既存CSV保護、残存全件比較、タイムアウト引数保持、控え全文検証を統合し、[.github/workflows/rust-r0.yml](../../.github/workflows/rust-r0.yml) の `gpui` ジョブへ1回実行のCIステップとして組み込んだ。
+
+### 版D（v2.3.0デザイン継承とUI/UX改善、コミット `4e7510d`）
+
+- **版D EXE**: `work/r1b/profile-d/r1b.exe`、SHA-256 `162C9370B0485381B04E21B30BC7CEDDB72FCFC4CB294EDC8419E5B0E888A13B`、容量 `25,077,248` B（`check-pe.ps1` 通常26・遅延0・静的CRT合格）。
+- **変更前後の合成画面画像（ライト100%・1552×1100・合成データのみ）**: 版C [r1b-profile-c-light-100.png](assets/r1b-profile-c-light-100.png) → 版D [r1b-profile-d-light-100.png](assets/r1b-profile-d-light-100.png)（SHA-256 `03BFE2900A1FCA950AED32B1AFA69BEC0EE5DA806B303ABBE4BB4C45F2E74C10`）。
+- **背景画像に関する記録**: v2.3.0リポジトリ内には公開可能な背景画像ファイルが含まれていないため、ライト・ダークではv2.3.0 `theme_manager.py` の淡い青系／濃紺キャンバス色（`#eaf1f8` / `#111725`）を継承し、ハイコントラストでは装飾を排した黒背景（`#030303`）と白2px枠線を採用した。
+
+| 画面・部品 | v2.3.0の仕様 | 版Cの状態 | 今回の変更（版D） | 改善を見込む理由 | 確認方法と結果 | 採否・残件 |
+|---|---|---|---|---|---|---|
+| 全体配色とカード区切り（旧版継承） | 淡い青系キャンバス `#eaf1f8` に白カード `#ffffff`・`#6f7d88` 枠・角丸12px・太字見出し | 標準グレー基調でキャンバスとカードの境界が弱い | `theme_manager.py` 準拠の3テーマ配色・`rounded_xl()`・`font_bold()` 見出しを適用 | カード境界と情報階層の視認性向上 | 版Dライト100%画像で目視確認、回帰全件合格 | **採用**（ダーク150%・200%・HC実機目視は未判定） |
+| テーマ切替と右下保存CTA（独自UI/UX改善） | 右下に青緑の主要「別名で保存」ボタン、表示切替は上部メニュー | 下部バーで「別名で保存…」と「テーマ」が隣接し同色 | 「テーマ」を上段バー右端へ移し、「別名で保存…」を右下端 `.primary()` CTAへ分離・強調 | テーマ切替と保存の押し違い防止および主要操作の即時識別 | `dialog-regression.ps1`・`close.ps1`・画像で位置と操作を確認 | **採用** |
+| 試験用検索・並べ替え（独自UI/UX改善） | v2.3.0では性格キーワードタブに独立 | プロフィール比較カード内下部に同居し編集欄を圧迫 | プロフィール比較カード下の独立補助カードへ分離し、`基本設定` を `flex_grow(2.0)`・`h_40()` へ拡大 | 編集領域の確保とv2.3.0比較3列構成の明瞭化 | `keyboard_round_trip`（全26操作・Tab/Shift+Tab順維持）合格 | **採用** |
+| 状態バッジ配色（旧版継承） | 正常=緑・変更=橙・異常=赤 | 文字色固定で識別が弱い | 状態別にv2.3.0セマンティック色（緑・橙・赤）を適用 | 未保存・保存結果不明の異常状態を即座に判別 | 単体試験・画像で正常表示を確認 | **採用** |
+
+### 版C対版D 交互30回比較（AUD-26～28採取時刻統一ハーネス）
+
+全標本: [C対D CSV](data/r1b-cd-comparison.csv)（各30/30成功、予熱1別、`FIXED_TARGET_MS=3000` / 許容差250 ms、`DELAYED=0`）。
+
+| 指標（中央値 / p95） | 版C（`34760756…`） | 版D（`162C9370…`） | 差（D−C） |
+|---|---:|---:|---:|
+| EXEサイズ | 25,042,944 B | 25,077,248 B | +34,304 B |
+| `WINDOW_MS` | 2.208 ms (3.334) | 2.281 ms (3.310) | +0.073 ms |
+| `PROFILE_EDIT_MS` | 257.870 ms (376.354) | 258.098 ms (368.905) | +0.228 ms |
+| `INPUT_REFLECTED_MS` | 318.105 ms (443.291) | 322.791 ms (437.114) | +4.686 ms |
+| `KEY_TO_DRAFT_MS` | 4.099 ms (7.615) | 4.146 ms (8.109) | +0.047 ms |
+| 操作直後 `WS_MIB` / `PRIV_MIB` | 66.738 / 86.194 MiB | 67.156 / 86.406 MiB | +0.418 / +0.212 MiB |
+| 起動3s固定 `FIXED_WS_MIB` / `FIXED_PRIV_MIB` | 64.934 / 84.273 MiB | 65.272 / 84.450 MiB | +0.338 / +0.177 MiB |
+| 起動3s固定 `FIXED_HANDLES` | 592 (594) | 594 (594) | +2 |
+| `UNEDITED_CLOSE_MS`（残存3件/1,371 B全一致） | 26.603 ms (28.638) | 26.921 ms (28.791) | +0.318 ms |
+
+### 初期メモリ増加（A→B +5.86 MiB）の原因特定と最適化の採否
+
+版Dを基準に同一レイアウトのまま単一要因の診断ビルド2種（`no_img`: `preview_image: None`、`gen_only`: `Picture::sample_image()` 生成・保持のみで `img()` 未描画）を作成し、各10対交互・3,000 ms固定時点で比較した（[no_img対gen_only CSV](data/r1b-diag-noimg-vs-genonly.csv) / [gen_only対ver_d CSV](data/r1b-diag-genonly-vs-verd.csv)）。
+
+| 条件（各10/10成功、`DELAYED=0`） | 操作直後 `PRIV_MIB` 中央値 | 起動3s固定 `FIXED_PRIV_MIB` 中央値 | 起動3s固定 `FIXED_WS_MIB` 中央値 |
+|---|---:|---:|---:|
+| `no_img`（生成なし・描画なし） | 82.246 MiB | 80.234 MiB | 64.990 MiB |
+| `gen_only`（生成あり・`img()` 未描画） | 82.203 / 82.113 MiB | 79.862 / 80.022 MiB | 64.743 / 64.858 MiB |
+| `ver_d_full`（生成あり・`img()` 描画あり） | 86.494 MiB | 83.984 MiB | 65.041 MiB |
+
+- **原因の確定**: `Picture::sample_image()` の24 KiB BMP生成自体の寄与は **0.0 MiB** であり、増加分の主因（**+3.96～4.38 MiB**）は**初回 `img()` 描画時に `gpui_renderer_d3d11` が確保する固定サイズD3D11ポリクローム画像アトラス**である。残余（約1.5～1.8 MiB）は代表画面のカード・タブ・追加字形キャッシュによる。
+- **最適化の採否（不採用）**: アプリ側の重複生成や不要保持は認められず、キャラクター画像表示を維持する限りD3D11ポリクロームアトラス確保は必須の一回限りコストである。100回反復後の継続増加（リーク）もないため、**R1-Bでは機能・安全性を保ったまま有意な削減を得られる小規模最適化なし（不採用）**と判断した。同期チェックポイント（`Run::checkpoint()`）は復旧性維持のため現状維持とする。
+
+### AUD-20 残件測定（版D `162C9370…`）
+
+全標本: [AUD-20拡張CSV](data/r1b-d-aud20-extended.csv) / [ビルド3回計測CSV](data/r1b-d-build-times.csv)。
+
+- **静止時CPU・GPU（初期描画後30秒静止→60秒平均）**: CPU `4.3113%`（1コア基準）/ **`0.1796%`**（24論理コア基準）、GPU（`\GPU Engine(pid_<PID>_*)\Utilization Percentage`、60標本）平均 **`0.0491%`**・最大 `0.2788%`、90秒静止後 WS `62.590 MiB`・Private `82.605 MiB`・Handles `570`。
+- **長文貼り付け（13,091 B、120行・改行含む合成日本語）**: `Ctrl+A`→`Ctrl+V` から控え全文・改行完全一致まで **`202.751 ms`**（WS `69.402 MiB` / Private `88.309 MiB`）、`Ctrl+Z` Undo で初期 `SAMPLE`（rev=2）へ完全復帰 **`47.259 ms`**。
+- **100回反復操作＋30秒再静止**: 100回完了 `3,821.6 ms`（直後 WS `70.699 MiB` / Private `85.832 MiB` / Handles `597`）→ 30秒再静止後 WS `69.254 MiB` / Private **`84.348 MiB`** / Handles `600`（起動3s基準 `84.450 MiB` へ収束、継続増加なし）。
+- **クリーン／1行差分releaseビルド各3回（専用 `CARGO_TARGET_DIR=work/r1b/bench-build-target`、`CARGO_INCREMENTAL=0`、オフラインキャッシュ済、共有 `target` 非変更）**:
+  - クリーン: `195.29s` / `206.95s` / `192.02s`（中央値 **`195.29s`**、出力先 `1,644.74–1,644.75 MiB`、EXE `25,077,248 B`）
+  - 1行コメント差分（`main.rs`）: `49.74s` / `52.25s` / `50.49s`（中央値 **`50.49s`**、出力先 `1,644.75 MiB`、EXE `25,077,248 B`）
+
+### 版D 完全回帰試験結果（全件合格）
+
+- `cargo fmt --all -- --check`: 合格 / `cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings`: 合格（警告0）
+- `cargo test --locked --offline --example r1a`: 3 passed / 0 failed
+- `cargo test --locked --offline --example r1b`: **18 passed / 0 failed / 10 ignored**
+- `save::tests::compare_v230`: 合格（`original ca06854f…` / `edited 9598a055…`）
+- 個別GUI試験7件（`keyboard_round_trip`・`shared_history`・`unsaved_close`・`uncertain_save_ui_guard`・`compare_window_lifecycle`・`graphics_failure`・`window_failure`、診断EXE `56722DEF…`）: 全件合格
+- 模擬終了73（`trial.ps1 -DeviceLoss`）: 合格（`exit 73` / `Device loss recovery OK`）
+- `dialog-regression.ps1`・`close.ps1`・`close.ps1 -Discard`（原本不変）・`test-bench-stage8.ps1`（`TEST_BENCH_STAGE8_OK`）: 全件合格
+
 ## 2026-12-24　AUD-20～25補完・外観調整後（版C）とA/B・B/C交互比較
 
 AUD-21～25の監査指摘に基づき、測定器の既存CSV保護（AUD-22）、欠測・リトライ・残存集計・引数分離（AUD-23）、約2秒差の原因特定（AUD-21）、基本情報代表画面の外観・狭幅折返し・ハイコントラスト枠調整（版C、AUD-24）、およびA対B・B対Cの交互30回再測定と最適化候補の切り分け（AUD-25）を実施した。

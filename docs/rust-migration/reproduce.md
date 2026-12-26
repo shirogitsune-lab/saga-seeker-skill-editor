@@ -1,13 +1,37 @@
 # 実験の再現手順
 
-## 2026-12-24　現行の基本情報代表画面（版C `34760756…`）の起動・照合手順
+## 2026-12-26　現行の基本情報代表画面（版D `162C9370…`）の起動・照合手順
 
-外観調整後の代表画面（版C、コミット `ccc29f8e39aab96cf7b17d15b94b4db9db98e721`）は `work/r1b/profile-c/r1b.exe`（または最新の `work/r1b/target/x86_64-pc-windows-msvc/release/examples/r1b.exe`）である。起動前に以下のSHA-256を照合する。版A（`EF17CD06…`）と版B（`91119459…`）は比較用として別保管している。
+v2.3.0配色継承・保存CTA分離・補助領域分離を反映した現行代表画面（版D、コミット `4e7510d`）は `work/r1b/profile-d/r1b.exe`（SHA-256 `162C9370B0485381B04E21B30BC7CEDDB72FCFC4CB294EDC8419E5B0E888A13B`、25,077,248 B）である。AUD-26対応後の [trial.ps1](../../experiments/r1b/trial.ps1) は `-ExePath` と `-ExpectedSha256` を必須とし、照合に成功した絶対パスのみを起動・記録する。
 
 ```powershell
-$exe = 'work/r1b/profile-c/r1b.exe'
-if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -ne '34760756C3425649336004844F5477F26A6E3F6173A79B0D532747840B8F1965') { throw '現行の版C EXEではありません' }
-pwsh -NoProfile -File ./experiments/r1b/trial.ps1
+pwsh -NoProfile -File ./experiments/r1b/trial.ps1 `
+    -ExePath 'work/r1b/profile-d/r1b.exe' `
+    -ExpectedSha256 '162C9370B0485381B04E21B30BC7CEDDB72FCFC4CB294EDC8419E5B0E888A13B'
+```
+
+採取時刻統一（3,000 ms固定・許容差250 ms）の交互測定および測定器自己試験の再現コマンド（既存CSVの上書きを防ぐため毎回新しい `-OutputCsv` を指定する）:
+
+```powershell
+pwsh -NoProfile -File ./experiments/r1b/test-bench-stage8.ps1
+pwsh -NoProfile -File ./experiments/r1b/compare-profile-perf.ps1 `
+    -BeforeExe 'work/r1b/profile-c/r1b.exe' `
+    -BeforeSha256 '34760756C3425649336004844F5477F26A6E3F6173A79B0D532747840B8F1965' `
+    -AfterExe 'work/r1b/profile-d/r1b.exe' `
+    -AfterSha256 '162C9370B0485381B04E21B30BC7CEDDB72FCFC4CB294EDC8419E5B0E888A13B' `
+    -BeforeLabel 'ver_c' -AfterLabel 'ver_d' `
+    -OutputCsv "work/r1b/stage8/cd-$(Get-Date -Format 'yyyyMMdd-HHmmss').csv" `
+    -Runs 30 -FixedSampleTargetMs 3000 -FixedSampleToleranceMs 250
+```
+
+## 2026-12-24　代表画面（版C `34760756…`）の履歴手順
+
+外観調整後の代表画面（版C、コミット `ccc29f8e39aab96cf7b17d15b94b4db9db98e721`、正式合格版）は `work/r1b/profile-c/r1b.exe` に保全している。版A（`EF17CD06…`）と版B（`91119459…`）も別保管している。
+
+```powershell
+pwsh -NoProfile -File ./experiments/r1b/trial.ps1 `
+    -ExePath 'work/r1b/profile-c/r1b.exe' `
+    -ExpectedSha256 '34760756C3425649336004844F5477F26A6E3F6173A79B0D532747840B8F1965'
 ```
 
 交互測定および自己試験の再現コマンド（既存CSVの上書きを防ぐため毎回新しい `-OutputCsv` を指定する）:

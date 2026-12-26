@@ -1,6 +1,16 @@
 # Rust移行実験の再開案内
 
-## 2026-12-24　段階6～8正式合格（移管確定）・基本情報代表画面の実装と比較
+## 2026-12-26　代表画面C正式合格・AUD-26～29・版D UI/UX改善・AUD-20完了と最適化採否
+
+[Draft PR #13](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/pull/13) の `experimental/rust-gpui` について、開発者の判断により**基本情報の代表画面（版C `ccc29f8e`）を試作範囲（合成シート1枚・1項目編集/保存・ライト100%）で正式合格**とし、段階6～8の合格も維持した。実IME・ダーク150%・200%・ハイコントラストの実機結果は未判定のまま維持する。
+
+1. **AUD-26～29（`d04bc38`）**: `trial.ps1` の `-ExePath` / `-ExpectedSha256` 必須照合起動、控え全文・世代・厳格UTF-8検証、起動3,000 ms固定時点と操作直後の資源採取分離、および `test-bench-stage8.ps1` のCI組み込み（`rust-r0.yml` の `gpui` ジョブ1回実行）を完了した。
+2. **版D UI/UX改善（`4e7510d`）**: v2.3.0 `theme_manager.py` の淡い青系キャンバス・白カード・太字見出し・状態色を継承し、テーマ切替を上段バーへ移して右下 `別名で保存…` を `.primary()` CTAへ強調、試験用検索・並べ替えを独立補助カードへ分離した（EXE `162C9370…`、25,077,248 B、合成画像 [r1b-profile-d-light-100.png](assets/r1b-profile-d-light-100.png)、C対D交互30回比較 [r1b-cd-comparison.csv](data/r1b-cd-comparison.csv)、完全回帰全件合格）。
+3. **初期メモリ原因特定と最適化採否・AUD-20補完**: 単一要因比較（[no_img対gen_only](data/r1b-diag-noimg-vs-genonly.csv)・[gen_only対ver_d](data/r1b-diag-genonly-vs-verd.csv)）により、A→BのPrivate Bytes増加（+5.86 MiB）の主因（+4.0～4.4 MiB）が初回 `img()` 描画時のD3D11ポリクロームアトラス確保であることを確定し、アプリ側に不要保持がないためR1-Bでの最適化は見送り（不採用）とした。静止時CPU/GPU・13 KiB長文貼付＋Undo・100回反復＋再静止（[r1b-d-aud20-extended.csv](data/r1b-d-aud20-extended.csv)）およびクリーン/1行差分ビルド各3回（[r1b-d-build-times.csv](data/r1b-d-build-times.csv)）を完了した。
+4. **次期アプリアイコン準備**: `assets/app_icon_v3.png`（`E9AA94B9…`）からローカル限定で7サイズICO・`.res`・単一EXE埋め込み試作まで完了し、外部ICOなしでの自動HICON読込を確認した（詳細は [delivery.md](delivery.md)）。原画・派生資材は公開条件確定までローカルに限定する。
+5. **次工程（R2移行判断）**: 今回の差分とCI結果に対するGPT独立再監査、および開発者のR2移行判断待ち。R2以降の実装やライセンス変更は未着手。
+
+## 2026-12-24　段階6～8正式合格（移管確定）・基本情報代表画面の実装と比較（履歴）
 
 [Draft PR #13](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/pull/13) の `experimental/rust-gpui` について、開発者の判断により段階6～8の残件を後続工程へ正式移管し、**段階6・7・8を試作範囲で正式合格**とした（再監査基点 `e3e0d632d5748f76d4d76cc9321da451301a70fa`）。製品の配布可否やR5の性能目標達成を意味するものではない。
 

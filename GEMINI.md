@@ -25,7 +25,7 @@ Always open and read [AGENTS.md](AGENTS.md) first at the start of every session.
 
 1. Confirm that `vault/index.md`, `vault/wiki/index.md`, domain `index.md` files, relative links, and `vault/log.md` are consistent with the updated primary documents.
 2. Verify no private files, personal paths/usernames, or excluded vault directories (`vault/raw/`, `vault/wiki/entities/`, `vault/.obsidian/`, `vault/.ingest_cache.json`, exports, caches) are staged.
-3. Run consistency checks and strict OKF v0.3 lint and confirm zero errors before committing and pushing (normal commits and pushes to `experimental/rust-gpui` within approved phases are continuously approved per `AGENTS.md`; verify GitHub Actions results after push):
+3. Run consistency checks and strict OKF v0.3 lint and confirm zero errors before committing and pushing (normal commits and pushes to `experimental/rust-gpui` within approved phases are continuously approved per `AGENTS.md`). After pushing, **confirm only that GitHub Actions workflows launched for the pushed SHA** and stop to report completion. Do **not** wait for CI completion, poll CI, analyze CI logs, verify CI Artifacts, re-run CI, or auto-fix CI failures; those steps belong to GPT's independent audit:
 
 ```powershell
 $env:KC_VAULT_PATH = (Resolve-Path ./vault).Path

@@ -24,7 +24,7 @@ sources:
 
 # CI 自己試験・Windows 置換・IME/表示条件の障害記録
 
-確認日: 2026-12-26（AUD-41 解決済み・AUD-53〜54 反映時点）。
+確認日: 2026-12-26（AUD-41 解決済み・Rust Product CI #1〜6 履歴および AUD-59 反映時点）。
 
 ## 1. Rust CI 異常系自己試験の失敗（AUD-41）
 
@@ -46,7 +46,12 @@ sources:
   - `experiments/r1b/test-bench-stage8.ps1` に単体試験 7 ケース、1 項目ずつ改変する否定試験 7 ケース（意図した検査エラー一致まで確認）、空白パスでの実プロセス結合試験および残留プロセス確認を追加。
 - **再発確認**: 修正後のローカル `pwsh -NoProfile`（7.7.1、CI 同一環境変数・`experiments/gpui` 起点）で 5/5 回連続合格・残留物 0 件に加え、GitHub Actions の [Rust R0 #28 (`51910577203`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51910577203) で全 4 ジョブ成功（`TEST_BENCH_STAGE8_OK`）を確認し AUD-41 を解決済みとした。過去の Rust #26・#27 の失敗は履歴として保持する。
 
-## 2. Windows `ReplaceFileW` 部分失敗エラー（AUD-42〜44・49・52：製品未検証）
+### 1.3. 事象 C：Rust Product CI #1〜#4 の `Get-Acl` 失敗（修正済み・CI #5・#6 で解決確認）
+
+- **症状（履歴）**: 製品用ワークフロー `.github/workflows/rust-product.yml` の初回投入（`553f55f`・`0290fe5`）において、GitHub-hosted `windows-2025` ランナー上で `s1_05_ntfs_restricted_dacl_inheritance_and_access_denied` が `powershell -Command "(Get-Acl ...).Sddl"` の失敗により中断（CI #1〜#4）。
+- **対処（`11fd35a`）**: Windows PowerShell の `Get-Acl` 依存を廃止し、ネイティブ `icacls` の出力直接比較へ変更。続く [Rust Product CI #5 (`51929023087`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51929023087) および [#6 (`51929030644`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51929030644) で全 18 試験合格を確認した。
+
+## 2. Windows `ReplaceFileW` 部分失敗と退避ファイル削除 TOCTOU 保護（AUD-42〜44・49・52・59）
 
 Microsoft 公式仕様 [ReplaceFileW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew) および正本詳細表（[r2-domain-and-safety.md](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/blob/8ecb4a4ad865cfef1a7012de5327a13ab36a9692/docs/rust-migration/r2-domain-and-safety.md) 節 4.4）に従い、**API が規定する期待状態** と **アプリが実行時に実測確認した事実** を明確に区別する。
 
@@ -56,6 +61,10 @@ Microsoft 公式仕様 [ReplaceFileW](https://learn.microsoft.com/en-us/windows/
 | `1176`（`ERROR_UNABLE_TO_MOVE_REPLACEMENT`） | `lpBackupFileName` 指定時は旧宛先・置換元とも元の名前で残る。未指定時は旧宛先が消失し、置換元は元の名前で残る | 即時保存したエラーコード `1176` と旧宛先・置換元・退避パスの実在を照合。**残存ファイルを一切削除せず保全**し `SaveUncertain` を維持（`S1-06`） |
 | `1177`（`ERROR_UNABLE_TO_MOVE_REPLACEMENT_2`） | 旧宛先は別名（`lpBackupFileName` 指定時はその名前、未指定時は OS 付与名）で残る。置換元は元の名前で残り、旧宛先のストリームと属性を引き継ぐ | 即時保存したエラーコード `1177` と置換元・退避パスの実在・ハッシュを照合（旧宛先の別名を特定できない場合は「別名特定不可」と記録）。**置換元・退避とも削除せず保全**し `SaveUncertain` を維持（`S1-06`） |
 | `ERROR_ACCESS_DENIED`（`5`）等 | 新規宛先か既存宛先か判定不能（置換未実行） | 新規作成へフォールバックせず公開前中止（`S1-05`） |
+
+### 2.1. 段階 8-4 退避ファイル削除の TOCTOU 保護（AUD-59）
+
+段階 8-2 の照合後から段階 8-4 の削除直前までの間に、退避パスへ無関係な別ファイルが差し替えられるリスクを防止するため、`platform::windows::remove_file_if_snapshot_matches`（`2a5e2b7`）を実装した。排他共有モード（`dwShareMode = 0`）でハンドルを開き、同一ハンドル上で `BY_HANDLE_FILE_INFORMATION`（物理識別子・サイズ・更新時刻）とストリーム SHA-256 を再照合し、完全一致した場合のみ `SetFileInformationByHandle(FileDispositionInfo)` で削除する。不一致または判定不能時は削除せず保全し、`SavedWithBackupDeleteWarning` を返す。
 
 ## 3. 原因未確定の観測事象と実機未判定条件（R1-B 段階5〜移管）
 

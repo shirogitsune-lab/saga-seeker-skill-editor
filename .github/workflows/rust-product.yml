@@ -225,7 +225,7 @@ jobs:
               }
               $s2GroupsLine = ($s2Pairs -join ', ')
               $s3Pairs = @()
-              foreach ($g in 'S3-01','S3-03','S3-04','S3-05','S3-06','S3-07','S3-08') {
+              foreach ($g in 'S3-01','S3-03','S3-04','S3-05','S3-06','S3-07','S3-08','S3-09') {
                 $st = $ts.groups.$g
                 if (-not $st) { $st = '結果取得不能' }
                 $s3Pairs += "$g=$st"
@@ -270,7 +270,7 @@ jobs:
           - **Rust Tests & Build**: $stTests ($testLine)
           - **Required S1 Groups (S1-01..S1-07)**: $s1GroupsLine
           - **Required S2 Groups (S2-01..S2-15)**: $s2GroupsLine
-          - **Required S3 Groups (S3-01..S3-08)**: $s3GroupsLine
+          - **Required S3 Groups (S3-01..S3-09)**: $s3GroupsLine
           - **Supply Chain (cargo audit / cargo deny / SBOM / NOTICE)**: $stSupply (``cargo audit``: $auditVulnLine)
           - **Vault Consistency & Self-Test**: $stVault (OKF v0.3 strict ``vault-lint`` runs locally and is recorded in ``vault/log.md``)
           - **Audit Sanitizer (AUD-55 / AUD-61)**: $stSanitize

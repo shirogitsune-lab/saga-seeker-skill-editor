@@ -1,31 +1,46 @@
 # R3-S3 要件・試験 ID 対応表および画像コーデック主要依存の評価
 
-作成日: 2026-12-26（R3-S2 正式合格基点 `39490bc6633f46a27cf6faae9a425c38f998338a`、互換性基準 Python v2.3.0 `27b38bf9e85b216e183fd66ac2367c9b1ce6e4cd`）。
+作成日: 2026-12-26（R3-S2 正式合格基点 `39490bc6633f46a27cf6faae9a425c38f998338a`、監査基点 `fc04c0f22fca5ff2fbe0084eec561a64e0ec8379`、互換性基準 Python v2.3.0 `27b38bf9e85b216e183fd66ac2367c9b1ce6e4cd`）。
 
-本書は R3-S3 の初期移管項目（AUD-70・71・73）、非 GUI の 3 カタログ（デフォルトスキル 96 件・性格キーワード 150 件・ボイス CSV）、画像展開前検査・`icon`/`voiceId`/`subIcons` 局所パッチ、および主要依存追加の承認待ち項目（512×512 WebP 品質 90 への実画素デコード・変換）の対応表を定める。
+本書は R3-S3 の初期移管項目（AUD-70・71・73）、非 GUI の 3 カタログ（デフォルトスキル 96 件・性格キーワード 150 件・ボイス CSV）、画像展開前検査・`icon`/`voiceId`/`subIcons` 局所パッチ（AUD-74・75 修正含む）、および開発者により案 A 採用が承認された 512×512 WebP 品質 90 実画素デコード・変換（`S3-09`）の対応表を定める。
 
 ## 1. R3-S3 要件・試験 ID・合格条件対応表
 
 | 試験 ID | 要件・対象 | 対応する主な試験関数 / スクリプト | 合格条件 | 状態 |
 |---|---|---|---|---|
-| `S3-01` | AUD-70 固定版 Python v2.3.0 比較の拡張 | `s2_12_differential_comparison_all_sections_against_v230` | `name`・`profile`・`status`・`memories` に加え、`skills`・`personalities`・`memories` の 6↔7 双方向移動を固定 SHA `27b38bf9` と比較し、差異の有無と理由を記録する | 今回実装・検証 |
-| `S3-02` | AUD-71 Vault 双方向整合性検査の S2 拡張 | `scripts/check_vault_consistency.py` (`--self-test`) | 正本と Vault の `S2-01`〜`S2-15` を双方向検査し、片側目的変更・欠落・重複・取り違えを自己試験で検出する（`S2-13` 複数関数・`S2-15` S1 回帰群に対応） | 今回実装・検証 |
-| `S3-03` | AUD-73 `null`・重複スキル ID と保存後 Undo 連続拒否 | `aud_73_null_and_duplicate_skill_id_repair_and_repeated_undo` | `null`・重複 ID の片方修復でもう一方の分類が再読込後に `Original` へ揃うこと、未編集バイト保持、および保存後 Undo 拒否後の再 Undo で履歴・世代・現在値・`dirty`・`recovery_retained` が変化しないことを確認する | 今回実装・検証 |
-| `S3-04` | デフォルトスキル 96 件・性格キーワード 150 件カタログ | `s3_04_default_skills_and_personality_catalogs` | `default_skills.csv`（96 件・3 種別各 32 件・ID `"1".."96"`・5 項目不可分）と `personality_keywords.csv`（150 件・4 項目厳密一致）の読込・検証・検索・絞り込み・選択値照合を確認し、未知値を改変しない | 今回実装・検証 |
-| `S3-05` | ボイス CSV カタログ（1 MiB 上限・8 列厳格）と `voiceId` パッチ | `s3_05_voice_catalog_csv_bounds_and_voice_id_patch` | UTF-8/UTF-8-SIG・NUL 禁止・厳格引用・8 列・許容列挙値・重複 ID 拒否・1 MiB 境界（ちょうど 1 MiB 許容／1 MiB+1 拒否）・欠損時の既存 `voiceId` 保持、および `voiceId` 設定・解除の局所 JSON パッチを確認する | 今回実装・検証 |
-| `S3-06` | 画像展開前セキュリティ検査（PNG/JPEG/WebP・EXIF・正方形切抜計算） | `s3_06_image_pre_decode_bounds_exif_and_crop_validation` | 符号化 ≤64 MiB、各辺 1..16,384 px、≤6,400 万画素、推定ピーク ≤256 MiB、乗算オーバーフロー、破損、形式偽装、外部 URL、SVG 拒否、EXIF Orientation（1..8）解析、および正方形切抜座標検証を確認する | 今回実装・検証 |
-| `S3-07` | 追加アイコン（`subIcons` 最大 8 件・WebP 検証・用途規則・最後 1 件削除） | `s3_07_sub_icons_validation_and_local_patch` | RIFF/WEBP コンテナ検証、新規・変更時の 20 UTF-16 単位・空白のみ禁止・サロゲート禁止、既存未編集 20 コードポイント保持、最大 8 件上限、最後 1 件削除時の `subIcons` メンバーとコンマ除去、未編集区間保持を確認する | 今回実装・検証 |
-| `S3-08` | メイン画像（`icon`）の非展開保持と WebP 差替出力（`T-SURVEY-08`） | `s3_08_main_icon_png_preservation_and_webp_replacement` | 既存未編集 PNG を読込時に展開・再符号化せず保持し、検証済み WebP での差替後に `data.icon.{mime,dataUri}` と `img#icon-value[src]` が更新され未編集区間が保持されることを確認する | 今回実装・検証 |
-| `S3-09` | PNG/JPEG/WebP 実画素デコード・EXIF 回転適用・512×512 WebP 品質 90 変換 | （主要依存承認後に追加） | 透過・EXIF 回転 1..8・境界サイズ・512×512 WebP 品質 90 出力と再読込を検証する | **主要依存の承認待ち**（下記 2 節参照） |
+| `S3-01` | AUD-70 固定版 Python v2.3.0 比較の拡張 | `s3_01_aud70_v230_diff_skills_personalities_and_memory_boundary` | `skills`・`personalities`・`memories` の 6↔7 双方向移動を固定 SHA `27b38bf9` と比較し、差異の有無と理由を記録する | `fc04c0f` CI #17・#18 合格（回帰維持） |
+| `S3-02` | AUD-71 Vault 双方向整合性検査の S2 拡張 | `scripts/check_vault_consistency.py` (`--self-test`) | 正本と Vault の `S2-01`〜`S2-15` を双方向検査し、片側目的変更・欠落・重複・取り違えを自己試験で検出する（`S2-13` 複数関数・`S2-15` S1 回帰群に対応。S2/S3 関数名機械照合は AUD-76 として R3-S4 初期移管） | `fc04c0f` 監査確認済み（回帰維持） |
+| `S3-03` | AUD-73 `null`・重複スキル ID と保存後 Undo 連続拒否 | `aud_73_null_and_duplicate_skill_id_repair_and_repeated_undo` | `null`・重複 ID の片方修復でもう一方の分類が再読込後に `Original` へ揃うこと、未編集バイト保持、および保存後 Undo 拒否後の再 Undo で履歴・世代・現在値・`dirty`・`recovery_retained` が変化しないことを確認する | `fc04c0f` CI #17・#18 合格（回帰維持） |
+| `S3-04` | デフォルトスキル 96 件・性格キーワード 150 件カタログ | `s3_04_default_skills_and_personality_catalogs` | `default_skills.csv`（96 件・3 種別各 32 件・ID `"1".."96"`・5 項目不可分）と `personality_keywords.csv`（150 件・4 項目厳密一致）の読込・検証・検索・絞り込み・選択値照合を確認し、未知値を改変しない | `fc04c0f` CI #17・#18 合格（回帰維持） |
+| `S3-05` | ボイス CSV カタログ（1 MiB 上限・8 列厳格） | `s3_05_voice_catalog_csv_bounds_and_validation`（`voiceId` 設定・解除の局所 JSON パッチは `S3-08` の `s3_08_main_icon_png_preservation_and_webp_replacement_and_voice_patch` で検証） | UTF-8/UTF-8-SIG・NUL 禁止・厳格引用・8 列・許容列挙値・重複 ID 拒否・1 MiB 境界（ちょうど 1 MiB 許容／1 MiB+1 拒否）・欠損時の既存 `voiceId` 保持を確認する | `fc04c0f` CI #17・#18 合格（回帰維持） |
+| `S3-06` | 画像展開前セキュリティ検査（PNG/JPEG/WebP・EXIF・正方形切抜計算） | `s3_06_image_pre_decode_bounds_exif_and_crop_validation` | 符号化 ≤64 MiB、各辺 1..16,384 px、≤6,400 万画素、推定ピーク ≤256 MiB、乗算オーバーフロー、破損、形式偽装、外部 URL、SVG 拒否、EXIF Orientation（1..8）解析、および正方形切抜座標検証を確認する | `fc04c0f` CI #17・#18 合格（回帰維持） |
+| `S3-07` | 追加アイコン（`subIcons` 最大 8 件・読込時検証・未知キー保持・`voiceId` 同時削除） | `s3_07_sub_icons_validation_and_local_patch`, `aud_74_simultaneous_voice_and_sub_icons_removal`, `aud_75_sub_icons_load_validation_and_unknown_key_preservation` | 読込時 Base64・RIFF/WEBP 検証（非展開）、新規・変更時の 20 UTF-16 単位・空白のみ禁止・サロゲート禁止、外側/内側未知キー保持、最後 1 件削除および `voiceId` 同時削除時のコンマ重複回避と未編集区間保持を確認する | ローカル検証済み（AUD-74・75 修正済み・独立再監査待ち） |
+| `S3-08` | メイン画像（`icon`）の非展開保持・既成 1×1 WebP 差替・`voiceId` 局所パッチ（`T-SURVEY-08`） | `s3_08_main_icon_png_preservation_and_webp_replacement_and_voice_patch` | 既存未編集 PNG を読込時に展開・再符号化せず保持し、既成 1×1 WebP 差替および `voiceId` 設定・解除で `data.icon.{mime,dataUri}`・`img#icon-value[src]`・`data.voiceId` が局所更新され未編集区間が保持されることを確認する | `fc04c0f` CI #17・#18 合格（回帰維持） |
+| `S3-09` | PNG/JPEG/WebP 実画素デコード・EXIF 回転 1..8・切抜・512×512 WebP 品質 90 変換 | `s3_09_real_image_decode_exif_crop_and_512_webp_q90` | 展開前制限＋デコーダ `Limits`・実寸/色深度整合、透過 RGBA PNG・EXIF 1..8 JPEG・明示切抜 WebP の 512×512 WebP 品質 90 変換（スパイで `quality == 90.0` 検証）、破損/切断/形式不一致拒否、シート反映・再読込・未編集 PNG 非再符号化を確認する | 案 A 承認済み・ローカル実装/検証済み（独立再監査待ち） |
 
-## 2. 主要依存追加の承認申請（512×512 WebP 品質 90 エンコード）
+## 2. 主要依存追加の承認結果と検証（案 A 正式採用・2026-12-26）
 
-現行の `rust/Cargo.lock`（29 クレート）には画像デコーダおよび WebP エンコーダが含まれていない。展開前ヘッダー検証・EXIF 解析・RIFF/WEBP コンテナ検証・局所パッチは依存追加なしで実装済みだが、PNG/JPEG/WebP の実画素デコード・EXIF 回転/切抜・512×512 **非可逆 WebP 品質 90** エンコードには主要依存の追加が必要である。
+2026-12-26 の開発者決定により、以下の条件付きで **案 A（`image`＋`webp`＋`libwebp-sys` および必要な推移的依存）の採用が正式承認** された。
 
-| 候補 | 構成クレート | 採用理由・機能適合 | ライセンス | ネイティブ依存 | 配布・保守への影響 |
-|---|---|---|---|---|---|
-| **案 A（推奨）** | `image`（`default-features = false`, `png`/`jpeg`/`webp`）＋ `webp`（`libwebp-sys`） | PNG/JPEG/WebP デコード、Lanczos3 縮小、**WebP 品質 90 非可逆エンコード**を v2.3.0 と同等に満たす | `image`: MIT OR Apache-2.0、`webp`: MIT、`libwebp`: BSD-3-Clause | あり（`cc` クレートによる MSVC での `libwebp` 静的コンパイル） | ビルド時間増（初回のみ数秒〜十数秒）、単一 EXE に静的リンク（追加 DLL なし）。`cargo audit`/`deny`/NOTICE へ収録 |
-| **案 B（純 Rust・品質 90 不可）** | `image`（`default-features = false`, `png`/`jpeg`/`webp`）＋ `image-webp` | C 依存なしで PNG/JPEG/WebP デコードと可逆 WebP 出力が可能 | MIT OR Apache-2.0 | なし（純 Rust） | `image-webp` は**可逆 WebP 出力のみ**で非可逆品質 90 に対応しないため、写真・イラスト系アイコンでファイル容量が大幅に増大する（v2.3.0 仕様と差分あり） |
-| **案 C（純 Rust 非可逆）** | `image` ＋ `zenwebp` 等 | 純 Rust で非可逆 WebP を試みる案 | クレート別に要監査 | なし | 成熟度・画質・監査実績が `libwebp` より浅く、R3-S3 段階での供給網審査負荷が高い |
+- **分離条件**: `libwebp` への依存は `sheet-core/src/image_pipeline.rs` の `WebpEncoder` トレイト実装（`LibwebpEncoder`）に限定し、将来的に純 Rust 製エンコーダへ差し替え可能な構造を維持する。`sheet-core` の `#![forbid(unsafe_code)]` を維持する。
+- **導入したクレートと機能制限**:
+  - `image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }`（解決版 `0.25.10`、ライセンス `MIT OR Apache-2.0`）
+  - `webp = { version = "0.3", default-features = false }`（解決版 `0.3.1`、ライセンス `MIT OR Apache-2.0`）
+  - `libwebp-sys`（解決版 `0.9.6`、クレート宣言 `MIT`・内包する上流 `libwebp` C ソースは `BSD-3-Clause`、`cc` クレートによる MSVC 静的コンパイル）
+  - ロック総数: `rust/Cargo.lock` 29 → 57 クレート（＋28 クレート。`flate2 1.1.8` 固定により未コンパイルの弱依存 `zlib-rs` と `miniz_oxide` 重複版を排除し、SBOM・NOTICE・`cargo deny` の全集合が完全一致）
+- **供給網・実行時 DLL・容量検証結果（ローカル Windows 11 x64 MSVC）**:
+  - `cargo audit`: 57 クレート中 脆弱性 0 件
+  - `cargo deny --locked --config deny.toml check licenses bans sources`: `bans ok, licenses ok, sources ok`（重複警告 0 件）
+  - `cargo about generate --locked --fail`: NOTICE 生成成功
+  - Windows 実行時 DLL（PE インポート表検査）: `SagaSeekerSkillEditor.exe`（release 123,904 B）および `libwebp` を実リンクした `s3_image_pipeline` 試験バイナリ（6,279,680 B）ともに追加サードパーティ DLL 依存なし（標準 Windows / MSVC UCRT DLL のみ。`libwebp` は完全静的リンク）
+  - 生成 512×512 非可逆 WebP（品質 90）実測サイズ: 4 象限非対称 RGBA PNG（半透過含む）→ `1,322 bytes`、明示切抜 WebP → `828 bytes`
 
-開発者の承認（案 A の採用、または案 B への仕様変更）を得るまで、`rust/Cargo.lock` への画像クレート追加は保留し、上記 `S3-01`〜`S3-08` の独立作業を完了して引き渡す。
+| 候補 | 構成クレート | 判定 | ライセンス・ネイティブ依存 |
+|---|---|---|---|
+| **案 A（正式採用）** | `image`（`png`/`jpeg`/`webp` のみ）＋ `webp`（`libwebp-sys`） | **2026-12-26 承認・実装済み** | `MIT`/`Apache-2.0`（上流 `libwebp` は `BSD-3-Clause`）。`cc` による静的リンク・追加 DLL なし。`WebpEncoder` で隔離 |
+| 案 B（不採用） | `image` ＋ `image-webp` | 不採用 | 純 Rust だが可逆 WebP のみで品質 90 非可逆仕様を満たせない |
+| 案 C（不採用） | `image` ＋ `zenwebp` 等 | 不採用 | 成熟度・監査実績が `libwebp` より浅く現時点の供給網審査負荷が高い |
+
+## 3. 後続工程への移管事項（AUD-76）
+
+- **AUD-76（R3-S4 初期へ移管）**: `scripts/check_vault_consistency.py` による `S2`・`S3` の試験 ID と試験関数名の機械照合（目的欄を残したまま関数名だけを交換した変異を自己試験で検出する。`S2-15` の S1 回帰群および `S3-02` の Python スクリプト例外を明示的に扱う）。今回 `S3-01`・`S3-05`・`S3-08` の正本関数名および `S3-05` の `voiceId` 編集確認箇所は本書 1 節で同期済みである。

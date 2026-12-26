@@ -1,5 +1,5 @@
 ---
-title: "AUD-01〜72 全体台帳"
+title: "AUD-01〜76 全体台帳"
 type: concept
 status: active
 generated: 2026-12-26
@@ -15,9 +15,9 @@ sources:
     resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/135d070"
 ---
 
-# AUD-01〜72 全体台帳
+# AUD-01〜76 全体台帳
 
-確認日: 2026-12-26（監査基点 SHA `7271e01e9cf6064fda8b9ab26f5328fec02a86c3` および AUD-72 修正反映時点）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
+確認日: 2026-12-26（監査基点 SHA `fc04c0f22fca5ff2fbe0084eec561a64e0ec8379` および AUD-74〜76・S3-09 反映時点）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
 
 ## 監査フェーズ別サマリー
 
@@ -36,7 +36,8 @@ sources:
 | `AUD-63`〜`65` | 結果反映前 Undo 未保存判定・保存要求識別/所有権・初回原本フルメタデータ照合 | `70c677c`・`5e73cfd`・`ff99ed2`・`b5bcd8d`・`d31748e` | **GPT 独立監査合格・R3-S1 正式合格**（Rust Product CI #9・#10 全 31 試験合格、通常 CI #95 Python 996 試験合格） | [AUD-63〜65 記録](AUD-63-65.md) |
 | `AUD-66`〜`68` | 誤配送回収（R4 継続）・原本読込競合記述（AUD-67 確認済み）・Node.js 20 警告（AUD-68 確認済み） | `ee33642`・`de0d19c`・`platform/windows.rs`・`.github/workflows/rust-product.yml` | AUD-67・68 は基点 `5225813`（CI #11・#12）で確認済み、AUD-66 は R4 実装前まで継続 | [AUD-66〜68 記録](AUD-66-68.md) |
 | `AUD-69`〜`71` | 保存後 Undo・遅延スキル保存（AUD-69）、S2-12 比較拡張（AUD-70）、Vault S2 機械検査拡張（AUD-71） | `2b382c5`・`7271e01`・`session.rs`・`s2_session_multi_section.rs` | AUD-69 の通常スキル・思い出・遅延保存・複数区画回帰は基点 `7271e01`（CI #13・#14・#97）で確認済み。ID 修復経路は AUD-72 へ分離。AUD-70・71 は R3-S3 初期移管を維持 | [AUD-69〜71 記録](AUD-69-71.md) |
-| `AUD-72` | スキル ID 修復時の履歴整合・同一枠非再採番・保存後 Undo 保護 | `9046ec9`・`39490bc`・`docs/adr/0003-classify-skills-and-repair-ids-conservatively.md` | **正式採用・R3-S2 正式合格**（CI #15・#16 各 47 件成功、成果物 20 件 SHA 一致、CI #98 Python 498×2 成功）。追加試験 AUD-73 は R3-S3 でローカル検証済み・独立監査待ち | [AUD-72 記録](AUD-72.md) |
+| `AUD-72` | スキル ID 修復時の履歴整合・同一枠非再採番・保存後 Undo 保護 | `9046ec9`・`39490bc`・`docs/adr/0003-classify-skills-and-repair-ids-conservatively.md` | **正式採用・R3-S2 正式合格**（CI #15・#16 各 47 件成功、成果物 20 件 SHA 一致、CI #98 Python 498×2 成功）。追加試験 AUD-73 は基点 `fc04c0f`（CI #17・#18）で回帰維持確認済み | [AUD-72 記録](AUD-72.md) |
+| `AUD-74`〜`76` | `voiceId`/`subIcons` 同時削除（AUD-74）、`subIcons` 読込検証と未知キー保持（AUD-75）、S2/S3 関数名機械照合の R3-S4 移管（AUD-76）＋案 A 承認・S3-09 | `f683875`・`4d788f5`・`95bec70`・`docs/rust-migration/r3-s3-plan-and-matrix.md` | AUD-74・75・S3-09 はローカル検証済み・**独立再監査待ち**（R3-S3 正式合格保留）。AUD-76 は正本関数名同期済み・機械照合を R3-S4 初期へ移管 | [AUD-74〜76 記録](AUD-74-76.md) |
 
 ## 公開根拠が残る初期監査（AUD-01〜33）の要点
 
@@ -68,5 +69,6 @@ sources:
 - [AUD-66〜68 移管・改善記録](AUD-66-68.md)
 - [AUD-69〜71 監査記録・移管台帳](AUD-69-71.md)
 - [AUD-72 監査記録](AUD-72.md)
+- [AUD-74〜76 監査記録および S3-09 実装記録](AUD-74-76.md)
 - [試験ID・再現手順・CIマトリクス](../testing/test-and-ci-matrix.md)
 - [移行状況と R3-S1 計画](../roadmap/migration-status-and-r3-s1.md)

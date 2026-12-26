@@ -28,7 +28,7 @@ Python 版 v2.3.0 との間で ADR 0016 により正式承認されている挙�
 
 ## 3. R3-S2 受け入れ試験 ID（S2-01〜S2-15）
 
-全 15 項目はローカル Windows 11 x64 NTFS 環境で実装・検証済み（GPT 独立監査・R3-S2 正式合格待ち）。`T-SURVEY-08` の既存 PNG 保持は本工程で検証済みであり、512×512 WebP 変換は R3-S3 へ明示移管する。
+**2026-12-26 正式合格済み（基点 `39490bc6633f46a27cf6faae9a425c38f998338a`、Rust Product CI #15・#16 各 47 件成功、通常 CI #98 Python 498×2 成功）**。以下は各試験 ID の対応表および過去の時点記録である（`T-SURVEY-08` の 512×512 WebP 品質 90 変換および `AUD-70` の比較拡張は [r3-s3-plan-and-matrix.md](r3-s3-plan-and-matrix.md) へ移管・実施済み）。
 
 | 試験 ID | 検証対象 | 対応する主な試験関数 | 状態 |
 |---|---|---|---|
@@ -43,7 +43,7 @@ Python 版 v2.3.0 との間で ADR 0016 により正式承認されている挙�
 | `S2-09` | ステータスの構造と編集契約 | `s2_09_status_structure_and_local_patch` | ローカル検証済み（GPT 独立監査待ち） |
 | `S2-10` | 画像・追加アイコン・ボイスの既存値保持 | `s2_10_icon_subicons_voice_preservation` | ローカル検証済み（GPT 独立監査待ち） |
 | `S2-11` | 319 件由来の合成回帰試験（`T-SURVEY-01`〜`08`） | `s2_11_survey_319_synthetic_regression_suite` | ローカル検証済み（GPT 独立監査待ち） |
-| `S2-12` | Python v2.3.0 との差分比較（固定 SHA `27b38bf9`） | `s2_12_differential_comparison_all_sections_against_v230` | ローカル検証済み（合成入力 1 件の 9 区画診断および名前・プロフィール・ステータス・思い出タイトル/タグ編集の出力比較で 0 差分。スキル・性格・思い出 6↔7 移動への比較拡張は AUD-70 として R3-S3 初期へ移管） |
-| `S2-13` | 複数区画編集と Undo/Redo | `s2_13_multi_section_session_undo_redo_dirty_and_stale_save`, `aud_69_post_save_undo_redo_and_delayed_skill_save`, `aud_72_skill_id_repair_history_and_post_save_undo` | AUD-69 確認済み・AUD-72 修正済み・ローカル検証済み（独立再監査待ち） |
+| `S2-12` | Python v2.3.0 との差分比較（固定 SHA `27b38bf9`） | `s2_12_differential_comparison_all_sections_against_v230` | **R3-S2 正式合格済み（`39490bc`）**（`5225813` 時点の履歴: 合成入力 1 件の 9 区画診断および名前・プロフィール・ステータス・思い出タイトル/タグ編集の出力比較で 0 差分。スキル・性格・思い出 6↔7 移動への比較拡張は AUD-70 として R3-S3 の `S3-01` で実装済み → [r3-s3-plan-and-matrix.md](r3-s3-plan-and-matrix.md)） |
+| `S2-13` | 複数区画編集と Undo/Redo | `s2_13_multi_section_session_undo_redo_dirty_and_stale_save`, `aud_69_post_save_undo_redo_and_delayed_skill_save`, `aud_72_skill_id_repair_history_and_post_save_undo` | **R3-S2 正式合格済み（`39490bc`）**（履歴: `7271e01` 時点で AUD-69 確認・AUD-72 分離、`39490bc` で AUD-72 正式採用・CI #15/#16 合格。`null`/重複 ID と連続 Undo 拒否の追加検証は AUD-73 として R3-S3 の `S3-03` で実施 → [r3-s3-plan-and-matrix.md](r3-s3-plan-and-matrix.md)） |
 | `S2-14` | 不正入力・上限値・パッチ競合 | `s2_14_invalid_inputs_bounds_and_patch_conflicts` | ローカル検証済み（GPT 独立監査待ち） |
 | `S2-15` | R3-S1 保存基盤の回帰検証 | 既存 R3-S1 全 31 試験（結合/単体 28＋`compile_fail` doctest 3） | ローカル回帰合格（GPT 独立監査待ち） |

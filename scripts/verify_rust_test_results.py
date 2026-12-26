@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Verify `cargo test --workspace --locked` output against required R3-S1 and R3-S2 acceptance tests (AUD-61).
+"""Verify `cargo test --workspace --locked` output against required R3-S1, R3-S2, and R3-S3 acceptance tests (AUD-61).
 
 Prevents false-pass CI runs when required tests are deleted, ignored, skipped, or unparseable.
 Separately tracks R3-S1 (28 tests + 3 compile_fail doctests), R3-S2 (16 tests + S1 regression),
-and R3-S3 (7 tests: AUD-70, AUD-73, 3 catalogs, pre-decode image checks, icon/voiceId/subIcons)
-and outputs a machine-readable JSON summary for dynamic GitHub Actions Job Summary generation.
+and R3-S3 (10 tests: AUD-70, AUD-73, 3 catalogs, pre-decode image checks, AUD-74/75 subIcons/voice,
+icon/voiceId patch, and S3-09 real 512x512 WebP q90 pipeline) and outputs a machine-readable JSON
+summary for dynamic GitHub Actions Job Summary generation.
 
 Usage:
   python scripts/verify_rust_test_results.py --log work/cargo-test.txt --summary-out work/test-summary.json
@@ -86,8 +87,13 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
     "S3-04": ("s3_04_default_skills_and_personality_catalogs",),
     "S3-05": ("s3_05_voice_catalog_csv_bounds_and_validation",),
     "S3-06": ("s3_06_image_pre_decode_bounds_exif_and_crop_validation",),
-    "S3-07": ("s3_07_sub_icons_validation_and_local_patch",),
+    "S3-07": (
+        "s3_07_sub_icons_validation_and_local_patch",
+        "aud_74_simultaneous_voice_and_sub_icons_removal",
+        "aud_75_sub_icons_load_validation_and_unknown_key_preservation",
+    ),
     "S3-08": ("s3_08_main_icon_png_preservation_and_webp_replacement_and_voice_patch",),
+    "S3-09": ("s3_09_real_image_decode_exif_crop_and_512_webp_q90",),
 }
 
 S1_GROUPS = ("S1-01", "S1-02", "S1-03", "S1-04", "S1-05", "S1-06", "S1-07")
@@ -107,7 +113,7 @@ S2_GROUPS = (
     "S2-13",
     "S2-14",
 )
-S3_GROUPS = ("S3-01", "S3-03", "S3-04", "S3-05", "S3-06", "S3-07", "S3-08")
+S3_GROUPS = ("S3-01", "S3-03", "S3-04", "S3-05", "S3-06", "S3-07", "S3-08", "S3-09")
 
 REQUIRED_COMPILE_FAIL_DOCTESTS = 3
 DOCTEST_COMPILE_FAIL_RE = re.compile(
@@ -312,7 +318,20 @@ def run_self_test() -> int:
         print(f"SELF_TEST_FAILED(missing S3 required not detected): {errs_s3}", file=sys.stderr)
         return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (9/9 cases passed)")
+    # 9. Missing S3-09 / AUD-74 / AUD-75 tests must fail their groups
+    for needle, group in (
+        ("s3_09", "S3-09"),
+        ("aud_74", "S3-07"),
+        ("aud_75", "S3-07"),
+    ):
+        missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
+        missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
+        c_sum, errs_c = verify_test_log("\n".join(missing_case))
+        if not any("[test-missing]" in e and needle in e for e in errs_c) or c_sum["groups"][group] != "失敗":
+            print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
+            return 1
+
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (10/10 cases passed)")
     return 0
 
 

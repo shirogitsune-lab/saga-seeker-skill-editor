@@ -253,6 +253,20 @@ def verify_sbom_union_matches_notices(
         errors.append(
             f"[sbom-notice-extra] crate {name} {version} in notices.txt is absent from SBOM union"
         )
+
+    # AUD-78: When libwebp-sys is present in the SBOM union, notices.txt must also include
+    # the upstream vendored libwebp copyright and BSD-3-Clause license text (not only the MIT wrapper).
+    if any(name == "libwebp-sys" for name, _version in sbom_external_crates):
+        required_snippets = (
+            "Copyright (c) 2010, Google Inc. All rights reserved.",
+            "Redistribution and use in source and binary forms",
+            "Neither the name of Google nor the names of its contributors",
+        )
+        for snippet in required_snippets:
+            if snippet not in notices_text:
+                errors.append(
+                    f"[notice-upstream-libwebp-missing] libwebp-sys is in SBOM union but notices.txt is missing upstream libwebp BSD-3-Clause text ({snippet!r})"
+                )
     return errors
 
 
@@ -536,10 +550,37 @@ def run_self_test() -> int:
         if not any("[sbom-dup-ref]" in e for e in errs_dup):
             print(f"SELF_TEST_FAILED(duplicate bom-ref not detected): {errs_dup}", file=sys.stderr)
             return 1
+
+        # 11. AUD-78: libwebp-sys without upstream libwebp BSD-3-Clause text in notices.txt must fail
+        raw_lws = tmp / "raw_lws"
+        out_lws = tmp / "out_lws"
+        raw_lws.mkdir()
+        _make_sample_workspace_sboms(raw_lws, external_deps=[("libwebp-sys", "0.9.6")])
+        (raw_lws / "notices.txt").write_text(
+            "MIT License (MIT)\n- libwebp-sys 0.9.6\n", encoding="utf-8"
+        )
+        errs_lws = sanitize_directory(raw_lws, out_lws, commit_sha="0" * 40)
+        if not any("[notice-upstream-libwebp-missing]" in e for e in errs_lws):
+            print(
+                f"SELF_TEST_FAILED(missing upstream libwebp notice not detected): {errs_lws}",
+                file=sys.stderr,
+            )
+            return 1
+        (raw_lws / "notices.txt").write_text(
+            "MIT License (MIT)\n- libwebp-sys 0.9.6\n\n"
+            "Copyright (c) 2010, Google Inc. All rights reserved.\n"
+            "Redistribution and use in source and binary forms\n"
+            "Neither the name of Google nor the names of its contributors\n",
+            encoding="utf-8",
+        )
+        errs_lws_ok = sanitize_directory(raw_lws, out_lws, commit_sha="0" * 40)
+        if errs_lws_ok:
+            print(f"SELF_TEST_FAILED(valid upstream libwebp notice failed): {errs_lws_ok}", file=sys.stderr)
+            return 1
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    print("SANITIZE_RUST_AUDIT_SELFTEST_OK (10/10 cases passed)")
+    print("SANITIZE_RUST_AUDIT_SELFTEST_OK (11/11 cases passed)")
     return 0
 
 

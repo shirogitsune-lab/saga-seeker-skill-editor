@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Collect anonymized Windows PE DLL import tables and S3-09 synthetic WebP q90 sizes (AUD-78).
+
+Explicitly distinguishes:
+- `product_binary`: `SagaSeekerSkillEditor.exe` (must be re-verified before final release once GUI/WebP are linked)
+- `encoder_linked_test_binary`: `s3_image_pipeline` test executable (actually links `image` + `webp` + `libwebp-sys`)
+
+Outputs only anonymized relative/basename identifiers (zero absolute local paths).
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import re
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+WEBP_SIZE_RE = re.compile(
+    r"S3-09 measured WebP q90 sizes:\s*png_quadrants_512=(\d+)\s*bytes,\s*cropped_webp_512=(\d+)\s*bytes"
+)
+
+
+def parse_pe_imports(path: Path) -> list[str]:
+    """Parse Windows PE32+ Import Directory DLL names using pure stdlib."""
+    data = path.read_bytes()
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        raise ValueError(f"{path.name}: not a valid MZ/PE binary")
+    pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+    if data[pe_off : pe_off + 4] != b"PE\0\0":
+        raise ValueError(f"{path.name}: missing PE signature")
+    num_sec = struct.unpack_from("<H", data, pe_off + 6)[0]
+    opt_size = struct.unpack_from("<H", data, pe_off + 20)[0]
+    opt_off = pe_off + 24
+    magic = struct.unpack_from("<H", data, opt_off)[0]
+    if magic != 0x20B:
+        raise ValueError(f"{path.name}: expected PE32+ (0x20b), got {magic:#x}")
+    imp_rva, _imp_size = struct.unpack_from("<II", data, opt_off + 112 + 8)
+    if imp_rva == 0:
+        return []
+    sec_off = opt_off + opt_size
+    secs: list[tuple[int, int, int]] = []
+    for i in range(num_sec):
+        s = sec_off + i * 40
+        vsize, va, rsize, roff = struct.unpack_from("<IIII", data, s + 8)
+        secs.append((va, max(vsize, rsize), roff))
+
+    def rva2off(rva: int) -> int:
+        for va, sz, roff in secs:
+            if va <= rva < va + sz:
+                return roff + (rva - va)
+        raise ValueError(f"{path.name}: unmapped RVA {rva:#x}")
+
+    off = rva2off(imp_rva)
+    dlls: list[str] = []
+    while True:
+        _, _, _, name_rva, _ = struct.unpack_from("<IIIII", data, off)
+        if name_rva == 0:
+            break
+        noff = rva2off(name_rva)
+        end = data.index(b"\0", noff)
+        dlls.append(data[noff:end].decode("ascii"))
+        off += 20
+    return dlls
+
+
+def is_standard_windows_dll(dll: str) -> bool:
+    low = dll.lower()
+    return (
+        low
+        in {
+            "kernel32.dll",
+            "ntdll.dll",
+            "user32.dll",
+            "advapi32.dll",
+            "bcryptprimitives.dll",
+            "userenv.dll",
+            "ws2_32.dll",
+            "vcruntime140.dll",
+            "vcruntime140_1.dll",
+            "ucrtbase.dll",
+        }
+        or low.startswith("api-ms-win-")
+    )
+
+
+def inspect_binary(path: Path, *, role: str) -> dict:
+    dlls = parse_pe_imports(path)
+    non_standard = [d for d in dlls if not is_standard_windows_dll(d)]
+    return {
+        "binary_name": path.name,
+        "role": role,
+        "size_bytes": path.stat().st_size,
+        "imported_dlls": dlls,
+        "non_standard_third_party_dlls": non_standard,
+    }
+
+
+def find_latest_matching(patterns: list[str]) -> Path | None:
+    candidates: list[Path] = []
+    for pat in patterns:
+        for hit in glob.glob(pat):
+            p = Path(hit)
+            if p.is_file():
+                candidates.append(p)
+    if not candidates:
+        return None
+    candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    return candidates[0]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Collect anonymized Windows PE imports and S3-09 WebP size metrics (AUD-78)"
+    )
+    parser.add_argument("--rust-dir", type=Path, required=True, help="Path to rust/ workspace")
+    parser.add_argument("--out", type=Path, required=True, help="Output JSON path")
+    parser.add_argument(
+        "--run-size-probe",
+        action="store_true",
+        help="Run `cargo test -p sheet-core --test s3_image_pipeline --locked -- --nocapture` to capture S3-09 sizes",
+    )
+    args = parser.parse_args()
+
+    rust_dir = args.rust_dir.resolve()
+    webp_sizes: dict[str, int] | None = None
+    if args.run_size_probe:
+        proc = subprocess.run(
+            [
+                "cargo",
+                "test",
+                "-p",
+                "sheet-core",
+                "--test",
+                "s3_image_pipeline",
+                "s3_09_real_image_decode_exif_crop_and_512_webp_q90",
+                "--locked",
+                "--",
+                "--nocapture",
+            ],
+            cwd=rust_dir,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if proc.returncode != 0:
+            print(proc.stdout, file=sys.stderr)
+            print(proc.stderr, file=sys.stderr)
+            return proc.returncode
+        m = WEBP_SIZE_RE.search(proc.stdout)
+        if not m:
+            print("COLLECT_BINARY_REPORT_FAILED: S3-09 WebP size line not found", file=sys.stderr)
+            return 1
+        webp_sizes = {
+            "png_quadrants_512x512_webp_q90_bytes": int(m.group(1)),
+            "cropped_webp_512x512_webp_q90_bytes": int(m.group(2)),
+        }
+
+    binaries: list[dict] = []
+    prod_debug = rust_dir / "target" / "debug" / "SagaSeekerSkillEditor.exe"
+    if prod_debug.is_file():
+        binaries.append(
+            inspect_binary(
+                prod_debug,
+                role="product_binary_debug (pre-GUI; re-verify product release binary before distribution)",
+            )
+        )
+    prod_release = rust_dir / "target" / "release" / "SagaSeekerSkillEditor.exe"
+    if prod_release.is_file():
+        binaries.append(
+            inspect_binary(
+                prod_release,
+                role="product_binary_release (pre-GUI; re-verify product release binary before distribution)",
+            )
+        )
+
+    s3_test_exe = find_latest_matching(
+        [
+            str(rust_dir / "target" / "debug" / "build" / "sheet-core" / "*" / "out" / "s3_image_pipeline-*.exe"),
+            str(rust_dir / "target" / "debug" / "deps" / "s3_image_pipeline-*.exe"),
+        ]
+    )
+    if s3_test_exe is None:
+        print(
+            "COLLECT_BINARY_REPORT_FAILED: encoder-linked s3_image_pipeline test binary not found",
+            file=sys.stderr,
+        )
+        return 1
+    binaries.append(
+        inspect_binary(
+            s3_test_exe,
+            role="encoder_linked_test_binary (links image + webp + libwebp-sys)",
+        )
+    )
+
+    for b in binaries:
+        if b["non_standard_third_party_dlls"]:
+            print(
+                f"COLLECT_BINARY_REPORT_FAILED: unexpected third-party DLLs in {b['binary_name']}: {b['non_standard_third_party_dlls']}",
+                file=sys.stderr,
+            )
+            return 1
+
+    report = {
+        "schema": "aud-78-binary-and-size-report-v1",
+        "reproduce_commands": [
+            "cd rust && cargo build --workspace --locked",
+            "python scripts/collect_rust_binary_report.py --rust-dir rust --run-size-probe --out work/binary-and-size-report.json",
+        ],
+        "pre_release_note": "Product binary must be re-verified after R4 GUI and release packaging link all final crates.",
+        "binaries": binaries,
+        "synthetic_webp_q90_sizes": webp_sizes,
+    }
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    print(f"COLLECT_BINARY_REPORT_OK: {len(binaries)} binaries verified, 0 third-party DLLs")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

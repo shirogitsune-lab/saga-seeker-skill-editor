@@ -7,6 +7,7 @@ on:
       - 'rust/**'
       - '.github/workflows/rust-product.yml'
       - 'scripts/check_vault_consistency.py'
+      - 'scripts/collect_rust_binary_report.py'
       - 'scripts/sanitize_rust_audit.py'
       - 'scripts/verify_rust_test_results.py'
       - 'vault/**'
@@ -19,6 +20,7 @@ on:
       - 'rust/**'
       - '.github/workflows/rust-product.yml'
       - 'scripts/check_vault_consistency.py'
+      - 'scripts/collect_rust_binary_report.py'
       - 'scripts/sanitize_rust_audit.py'
       - 'scripts/verify_rust_test_results.py'
       - 'vault/**'
@@ -141,6 +143,7 @@ jobs:
             Move-Item "crates/$c/r3-s1.json" (Join-Path $rawDir "$c.cdx.json") -Force
           }
           cargo about generate --locked --fail --config about.toml -o (Join-Path $rawDir 'notices.txt') ..\experiments\notices.hbs
+          python ..\scripts\collect_rust_binary_report.py --rust-dir . --run-size-probe --out (Join-Path $rawDir 'binary-and-size-report.json')
 
       - name: Run Vault consistency checks and self-tests
         id: vault

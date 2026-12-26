@@ -29,3 +29,9 @@
   - **更新したノート**: `vault/index.md`、`vault/purpose.md`、`vault/log.md`、`vault/wiki/architecture/{save-and-recovery-contract.md,three-crate-workspace.md}`、`vault/wiki/audits/{index.md,audit-overview.md,AUD-53-54.md,AUD-55-56.md}`、`vault/wiki/testing/test-and-ci-matrix.md`、`vault/wiki/roadmap/migration-status-and-r3-s1.md`。
   - **検証結果**: `scripts/check_vault_consistency.py`・`--self-test`（S1-03a/b・S1-03c/d・S1-04/06・S1-01/02 交換、S1-08 片側/両側追加、表記揺れ、履歴未取得/不一致含む全否定・肯定試験）および `vault-lint --strict --json` 合格。
   - **未解決事項**: Commit 2（AGPL 正式適用＋R3-S1 製品コード）、Commit 3（AUD-55 サニタイザ＋AUD-56 製品用 CI）、push 後の GitHub Actions 確認および GPT 独立監査。
+
+- **aud-55-56-ci (Commit 3)** | 公開用監査成果物サニタイザ（AUD-55）および製品用 Rust GitHub Actions（AUD-56）の構築
+  - **変更理由**: 公開用 SBOM・`features.txt` からローカルユーザー名・worktree 絶対パスを除去して整合性を自動検証し、GitHub Actions 上で R3-S1 製品試験・v2.3.0 比較・供給網検査・Vault 整合性検査・サニタイズ済み Artifacts・Job Summary を完結させるため。
+  - **追加・更新ファイル**: `scripts/sanitize_rust_audit.py`、`.github/workflows/rust-product.yml`、`vault/wiki/audits/{AUD-55-56.md,audit-overview.md}`、`vault/log.md`。
+  - **検証結果**: `scripts/sanitize_rust_audit.py --self-test` およびローカル実データサニタイズ合格、`scripts/check_vault_consistency.py`・`--self-test`・`vault-lint --strict --json` 合格。
+  - **未解決事項**: `experimental/rust-gpui` への push 後の GitHub Actions（`Rust Product (R3-S1)`）実行結果確認および GPT 独立監査。

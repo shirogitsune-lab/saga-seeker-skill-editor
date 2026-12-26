@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use sheet_core::{
-    CharacterSheet, CharacterSheetDraft, ProfileField, load_character_sheet, render_and_verify,
+    CharacterSheet, CharacterSheetDraft, MemoryField, MemoryRecord, PersonalityKeywordRecord,
+    ProfileField, StatusField, StatusRank, load_character_sheet, render_and_verify,
 };
 
 use crate::identity::{
@@ -305,25 +306,40 @@ impl SaveResult {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SemanticState {
+    name: Option<String>,
+    profile: BTreeMap<ProfileField, String>,
+    status: BTreeMap<StatusField, StatusRank>,
+    personalities: Vec<PersonalityKeywordRecord>,
+    memories: Vec<MemoryRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EditSnapshot {
+    semantic: SemanticState,
+    baseline_sha: Sha256Digest,
+    draft: CharacterSheetDraft,
+}
+
 /// Active editing session for one loaded character sheet.
 pub struct Session {
     session_id: SessionId,
     gate: ProcessSaveGate,
     initial_original: InitialOriginalPin,
     verified_baseline: VerifiedBaseline,
-    current_profile: BTreeMap<ProfileField, String>,
-    draft: CharacterSheetDraft,
-    undo_stack: Vec<BTreeMap<ProfileField, String>>,
-    redo_stack: Vec<BTreeMap<ProfileField, String>>,
+    current: EditSnapshot,
+    undo_stack: Vec<EditSnapshot>,
+    redo_stack: Vec<EditSnapshot>,
     last_saved_dir: Option<PathBuf>,
     generation: SessionGeneration,
     in_flight_request: Option<SaveRequestId>,
     recovery_retained: bool,
-    /// Profile values of the most recent published save whose generation mismatched the live
+    /// Semantic state of the most recent published save whose generation mismatched the live
     /// session (AUD-63). Keeps `dirty()` true whenever the live editor differs from what was
     /// published to disk, even if Undo returned the draft to the old `VerifiedBaseline`.
     /// Cleared on the next generation-matched verified save.
-    stale_published_profile: Option<BTreeMap<ProfileField, String>>,
+    stale_published_state: Option<SemanticState>,
 }
 
 impl Session {
@@ -339,7 +355,11 @@ impl Session {
         let sha256 = snapshot.sha256;
         let sheet = load_character_sheet(bytes)?;
         let initial_original = InitialOriginalPin::new(path.clone(), snapshot);
-        let current_profile = snapshot_profile(&sheet);
+        let current = EditSnapshot {
+            semantic: snapshot_semantic(&sheet),
+            baseline_sha: sha256,
+            draft: CharacterSheetDraft::new(),
+        };
         let verified_baseline = VerifiedBaseline {
             sheet,
             sha256,
@@ -351,15 +371,14 @@ impl Session {
             gate,
             initial_original,
             verified_baseline,
-            current_profile,
-            draft: CharacterSheetDraft::new(),
+            current,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             last_saved_dir: None,
             generation: SessionGeneration::new(1),
             in_flight_request: None,
             recovery_retained: false,
-            stale_published_profile: None,
+            stale_published_state: None,
         })
     }
 
@@ -400,18 +419,60 @@ impl Session {
         self.recovery_retained
     }
 
-    /// Returns `true` if current profile values differ from `VerifiedBaseline` OR from the
+    /// Returns `true` if current edited state differs from `VerifiedBaseline` OR from the
     /// last generation-mismatched published save (AUD-35 / AUD-63).
     pub fn dirty(&self) -> bool {
-        self.draft.has_changes()
+        self.current.draft.has_changes()
             || self
-                .stale_published_profile
+                .stale_published_state
                 .as_ref()
-                .is_some_and(|published| published != &self.current_profile)
+                .is_some_and(|published| published != &self.current.semantic)
+    }
+
+    pub fn name_value(&self) -> Option<&str> {
+        self.current.semantic.name.as_deref()
     }
 
     pub fn profile_value(&self, field: ProfileField) -> Option<&str> {
-        self.current_profile.get(&field).map(String::as_str)
+        self.current
+            .semantic
+            .profile
+            .get(&field)
+            .map(String::as_str)
+    }
+
+    pub fn status_rank(&self, field: StatusField) -> Option<StatusRank> {
+        self.current.semantic.status.get(&field).copied()
+    }
+
+    pub fn personalities(&self) -> &[PersonalityKeywordRecord] {
+        &self.current.semantic.personalities
+    }
+
+    pub fn memories(&self) -> &[MemoryRecord] {
+        &self.current.semantic.memories
+    }
+
+    fn commit_edit(&mut self, next: EditSnapshot) {
+        self.undo_stack.push(self.current.clone());
+        self.redo_stack.clear();
+        self.current = next;
+        self.generation = self.generation.next();
+        self.recovery_retained = self.dirty() || !self.gate.is_available();
+    }
+
+    /// Edits `data.name`, recording Undo history and updating sparse draft against `VerifiedBaseline`.
+    pub fn edit_name(&mut self, new_name: impl Into<String>) -> Result<(), AppError> {
+        let new_name = new_name.into();
+        if self.current.semantic.name.as_deref() == Some(new_name.as_str()) {
+            return Ok(());
+        }
+        let mut next = self.current.clone();
+        next.draft
+            .set_name(self.verified_baseline.sheet(), new_name.clone())?;
+        next.semantic.name = Some(new_name);
+        self.commit_edit(next);
+        Ok(())
     }
 
     /// Edits a profile field, recording Undo history and updating sparse draft against `VerifiedBaseline`.
@@ -421,46 +482,147 @@ impl Session {
         new_value: impl Into<String>,
     ) -> Result<(), AppError> {
         let new_value = new_value.into();
-        if self.current_profile.get(&field) == Some(&new_value) {
+        if self.current.semantic.profile.get(&field) == Some(&new_value) {
             return Ok(());
         }
-        let mut next_draft = self.draft.clone();
-        next_draft.set_profile_field(self.verified_baseline.sheet(), field, new_value.clone())?;
-
-        self.undo_stack.push(self.current_profile.clone());
-        self.redo_stack.clear();
-        self.current_profile.insert(field, new_value);
-        self.draft = next_draft;
-        self.generation = self.generation.next();
-        self.recovery_retained = self.dirty() || !self.gate.is_available();
+        let mut next = self.current.clone();
+        next.draft
+            .set_profile_field(self.verified_baseline.sheet(), field, new_value.clone())?;
+        next.semantic.profile.insert(field, new_value);
+        self.commit_edit(next);
         Ok(())
     }
 
-    /// Undoes the last profile edit. Works across verified saves while preserving `dirty` accuracy.
+    /// Edits one visible status ability rank, recording Undo history.
+    pub fn edit_status_rank(
+        &mut self,
+        field: StatusField,
+        new_rank: StatusRank,
+    ) -> Result<(), AppError> {
+        if self.current.semantic.status.get(&field) == Some(&new_rank) {
+            return Ok(());
+        }
+        let mut next = self.current.clone();
+        next.draft
+            .set_status_rank(self.verified_baseline.sheet(), field, new_rank)?;
+        next.semantic.status.insert(field, new_rank);
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Edits an existing original skill's name and description, recording Undo history.
+    pub fn edit_original_skill(
+        &mut self,
+        index: usize,
+        name: impl Into<String>,
+        description: impl Into<String>,
+        repair_id_confirmed: bool,
+    ) -> Result<(), AppError> {
+        let mut next = self.current.clone();
+        next.draft.edit_original_skill(
+            self.verified_baseline.sheet(),
+            index,
+            name,
+            description,
+            repair_id_confirmed,
+        )?;
+        if next.draft == self.current.draft {
+            return Ok(());
+        }
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Updates the contiguous personality keyword slots (0..=6), recording Undo history.
+    pub fn set_personalities(
+        &mut self,
+        keywords: Vec<PersonalityKeywordRecord>,
+    ) -> Result<(), AppError> {
+        if self.current.semantic.personalities == keywords {
+            return Ok(());
+        }
+        let mut next = self.current.clone();
+        next.draft
+            .set_personalities(self.verified_baseline.sheet(), keywords.clone())?;
+        next.semantic.personalities = keywords;
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Edits one text field of a normal memory at `pos`, recording Undo history.
+    pub fn edit_memory_field(
+        &mut self,
+        pos: usize,
+        field: MemoryField,
+        value: impl Into<String>,
+    ) -> Result<(), AppError> {
+        let value = value.into();
+        let mut next = self.current.clone();
+        next.draft
+            .set_memory_field(self.verified_baseline.sheet(), pos, field, value.clone())?;
+        if next.draft == self.current.draft {
+            return Ok(());
+        }
+        if let Some(rec) = next.semantic.memories.get_mut(pos) {
+            rec.set_field_value(field, value);
+        }
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Moves a memory from `from_pos` to `to_pos`, recording Undo history.
+    pub fn move_memory(&mut self, from_pos: usize, to_pos: usize) -> Result<(), AppError> {
+        if from_pos == to_pos {
+            return Ok(());
+        }
+        let mut next = self.current.clone();
+        next.draft
+            .move_memory(self.verified_baseline.sheet(), from_pos, to_pos)?;
+        let moved = next.semantic.memories.remove(from_pos);
+        next.semantic.memories.insert(to_pos, moved);
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Undoes the last edit across any section. Works across verified saves while preserving `dirty` accuracy.
     /// Never clears `recovery_retained` while `SaveUncertain` is active (AUD-36 / AUD-52).
     pub fn undo(&mut self) -> Result<bool, AppError> {
         let Some(prev) = self.undo_stack.pop() else {
             return Ok(false);
         };
-        let next_draft = rebuild_draft(self.verified_baseline.sheet(), &prev)?;
-        self.redo_stack.push(self.current_profile.clone());
-        self.current_profile = prev;
-        self.draft = next_draft;
+        let next_draft = rebuild_draft(
+            self.verified_baseline.sheet(),
+            self.verified_baseline.sha256,
+            &prev,
+        )?;
+        self.redo_stack.push(self.current.clone());
+        self.current = EditSnapshot {
+            semantic: prev.semantic,
+            baseline_sha: self.verified_baseline.sha256,
+            draft: next_draft,
+        };
         self.generation = self.generation.next();
         self.recovery_retained = self.dirty() || !self.gate.is_available();
         Ok(true)
     }
 
-    /// Redoes the last undone profile edit.
+    /// Redoes the last undone edit across any section.
     /// Never clears `recovery_retained` while `SaveUncertain` is active (AUD-36 / AUD-52).
     pub fn redo(&mut self) -> Result<bool, AppError> {
         let Some(next) = self.redo_stack.pop() else {
             return Ok(false);
         };
-        let next_draft = rebuild_draft(self.verified_baseline.sheet(), &next)?;
-        self.undo_stack.push(self.current_profile.clone());
-        self.current_profile = next;
-        self.draft = next_draft;
+        let next_draft = rebuild_draft(
+            self.verified_baseline.sheet(),
+            self.verified_baseline.sha256,
+            &next,
+        )?;
+        self.undo_stack.push(self.current.clone());
+        self.current = EditSnapshot {
+            semantic: next.semantic,
+            baseline_sha: self.verified_baseline.sha256,
+            draft: next_draft,
+        };
         self.generation = self.generation.next();
         self.recovery_retained = self.dirty() || !self.gate.is_available();
         Ok(true)
@@ -497,7 +659,7 @@ impl Session {
             destination,
             initial_original: self.initial_original.clone(),
             baseline_sheet: self.verified_baseline.sheet().clone(),
-            draft: self.draft.clone(),
+            draft: self.current.draft.clone(),
             gate: self.gate.clone(),
         })
     }
@@ -541,11 +703,11 @@ impl Session {
 
         // Stage 8-3: Compare current live session generation with the pinned saved_generation.
         // If subsequent edits/undos occurred while the save was executing, NEVER overwrite them,
-        // keep old VerifiedBaseline, record stale_published_profile so dirty() stays true when
+        // keep old VerifiedBaseline, record stale_published_state so dirty() stays true when
         // live != published, and retain recovery_retained.
         let post_publish_edit_pending = self.generation != result.saved_generation;
         if post_publish_edit_pending {
-            self.stale_published_profile = Some(snapshot_profile(&exec.reloaded_sheet));
+            self.stale_published_state = Some(snapshot_semantic(&exec.reloaded_sheet));
             self.recovery_retained = self.dirty() || !self.gate.is_available();
         } else {
             self.verified_baseline = VerifiedBaseline {
@@ -554,9 +716,12 @@ impl Session {
                 path: exec.dest.clone(),
             };
             self.last_saved_dir = Some(exec.dest_dir);
-            self.stale_published_profile = None;
-            self.draft = rebuild_draft(self.verified_baseline.sheet(), &self.current_profile)
-                .unwrap_or_default();
+            self.stale_published_state = None;
+            self.current = EditSnapshot {
+                semantic: snapshot_semantic(self.verified_baseline.sheet()),
+                baseline_sha: self.verified_baseline.sha256,
+                draft: CharacterSheetDraft::new(),
+            };
             self.recovery_retained = self.dirty() || !self.gate.is_available();
             self.generation = self.generation.next();
         }
@@ -1110,25 +1275,63 @@ fn diagnostics_match_expected(
     })
 }
 
-fn snapshot_profile(sheet: &CharacterSheet) -> BTreeMap<ProfileField, String> {
-    let mut map = BTreeMap::new();
+fn snapshot_semantic(sheet: &CharacterSheet) -> SemanticState {
+    let mut profile = BTreeMap::new();
     for &field in &ProfileField::ALL {
         if let Some(val) = sheet.profile_value(field) {
-            map.insert(field, val.to_owned());
+            profile.insert(field, val.to_owned());
         }
     }
-    map
+    let mut status = BTreeMap::new();
+    for &field in &StatusField::ALL {
+        if let Some(rank) = sheet.status_rank(field) {
+            status.insert(field, rank);
+        }
+    }
+    SemanticState {
+        name: sheet.name_value().map(str::to_owned),
+        profile,
+        status,
+        personalities: sheet
+            .personalities()
+            .iter()
+            .map(|e| e.keyword.clone())
+            .collect(),
+        memories: sheet.memories().iter().map(|e| e.record.clone()).collect(),
+    }
 }
 
 fn rebuild_draft(
     baseline: &CharacterSheet,
-    values: &BTreeMap<ProfileField, String>,
+    baseline_sha: Sha256Digest,
+    snapshot: &EditSnapshot,
 ) -> Result<CharacterSheetDraft, AppError> {
+    if snapshot.baseline_sha == baseline_sha {
+        return Ok(snapshot.draft.clone());
+    }
     let mut draft = CharacterSheetDraft::new();
-    for (&field, val) in values {
+    if let Some(name) = &snapshot.semantic.name
+        && baseline.name_value() != Some(name.as_str())
+    {
+        draft.set_name(baseline, name.clone())?;
+    }
+    for (&field, val) in &snapshot.semantic.profile {
         if baseline.profile_value(field) != Some(val.as_str()) {
             draft.set_profile_field(baseline, field, val.clone())?;
         }
+    }
+    for (&field, &rank) in &snapshot.semantic.status {
+        if baseline.status_rank(field) != Some(rank) {
+            draft.set_status_rank(baseline, field, rank)?;
+        }
+    }
+    let base_personalities: Vec<PersonalityKeywordRecord> = baseline
+        .personalities()
+        .iter()
+        .map(|e| e.keyword.clone())
+        .collect();
+    if snapshot.semantic.personalities != base_personalities {
+        draft.set_personalities(baseline, snapshot.semantic.personalities.clone())?;
     }
     Ok(draft)
 }

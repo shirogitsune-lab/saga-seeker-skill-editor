@@ -7,6 +7,7 @@
 //! Memory profile: allocation-conscious with explicit input size (`MAX_HTML_BYTES`)
 //! and JSON nesting depth (`MAX_JSON_DEPTH`) bounds.
 
+mod catalog;
 mod escape;
 mod html;
 mod json;
@@ -17,6 +18,11 @@ mod span;
 
 use thiserror::Error;
 
+pub use crate::catalog::{
+    DefaultSkillCatalog, DefaultSkillRecord, MAX_VOICE_CSV_BYTES, PersonalityCatalog, VoiceCatalog,
+    VoicePresetRecord, bundled_default_skill_catalog, bundled_personality_catalog,
+    parse_default_skills_csv, parse_personality_catalog_csv, parse_voice_catalog_csv,
+};
 pub use crate::escape::{
     encode_html_attr, encode_html_text, encode_profile_html, encode_script_safe_json_string,
 };

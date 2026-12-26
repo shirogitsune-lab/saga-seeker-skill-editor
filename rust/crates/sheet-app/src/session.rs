@@ -1,0 +1,1567 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 shirogitsune-lab
+
+//! Session state, Undo/Redo, `VerifiedBaseline`, `SaveCapability`, and 8-stage atomic save.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use sheet_core::{
+    CharacterSheet, CharacterSheetDraft, CoreError, MemoryField, MemoryRecord,
+    PersonalityKeywordRecord, ProfileField, SkillKind, StatusField, StatusRank,
+    load_character_sheet, render_and_verify,
+};
+
+use crate::identity::{
+    InitialOriginalPin, SaveDestination, Sha256Digest, TargetProbe, TargetSnapshot,
+};
+use crate::ops::{SaveOps, SaveStage};
+use crate::{AppError, SaveFailure, Win32Error};
+
+pub const ERROR_UNABLE_TO_REMOVE_REPLACED: u32 = 1175;
+pub const ERROR_UNABLE_TO_MOVE_REPLACEMENT: u32 = 1176;
+pub const ERROR_UNABLE_TO_MOVE_REPLACEMENT_2: u32 = 1177;
+
+static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_SAVE_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Unique identifier for one editing [`Session`] instance (AUD-64).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SessionId(u64);
+
+impl SessionId {
+    fn next_unique() -> Self {
+        Self(NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed))
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// Unique identifier for one in-flight [`SaveRequest`] issued by a [`Session`] (AUD-64).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SaveRequestId(u64);
+
+impl SaveRequestId {
+    fn next_unique() -> Self {
+        Self(NEXT_SAVE_REQUEST_ID.fetch_add(1, Ordering::Relaxed))
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// Monotonic session generation counter used to guard pre-publish and post-publish races (AUD-39).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SessionGeneration(u64);
+
+impl SessionGeneration {
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+
+    fn next(self) -> Self {
+        Self(self.0.saturating_add(1))
+    }
+}
+
+/// Process-wide save capability axis, independent of `EditState` (AUD-36).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveCapability {
+    Available,
+    SaveUncertain {
+        cause: String,
+        preserved_paths: Vec<PathBuf>,
+    },
+    SetupFailed(String),
+}
+
+/// Shared process-level gate enforcing that `SaveUncertain` persists across edits, Undo/Redo,
+/// and sheet switches for the remainder of the process lifetime (AUD-36).
+#[derive(Debug, Clone)]
+pub struct ProcessSaveGate {
+    state: Arc<Mutex<SaveCapability>>,
+}
+
+impl Default for ProcessSaveGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ProcessSaveGate {
+    pub fn new() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(SaveCapability::Available)),
+        }
+    }
+
+    pub fn capability(&self) -> SaveCapability {
+        match self.state.lock() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    pub fn is_available(&self) -> bool {
+        matches!(self.capability(), SaveCapability::Available)
+    }
+
+    /// Latches the process into `SaveUncertain`. Irreversible within the process (AUD-36).
+    pub fn latch_uncertain(&self, cause: impl Into<String>, preserved_paths: Vec<PathBuf>) {
+        let mut guard = match self.state.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        if !matches!(*guard, SaveCapability::SaveUncertain { .. }) {
+            *guard = SaveCapability::SaveUncertain {
+                cause: cause.into(),
+                preserved_paths,
+            };
+        }
+    }
+}
+
+/// Verified baseline sheet used as the base for subsequent local patches and `dirty` comparison.
+#[derive(Debug, Clone)]
+pub struct VerifiedBaseline {
+    sheet: CharacterSheet,
+    sha256: Sha256Digest,
+    path: PathBuf,
+}
+
+impl VerifiedBaseline {
+    pub fn sheet(&self) -> &CharacterSheet {
+        &self.sheet
+    }
+
+    pub fn sha256(&self) -> Sha256Digest {
+        self.sha256
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// Outcome of a completed `save_as` operation (Stage 8-3 / 8-4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveOutcome {
+    /// Normal verified save (new destination, or existing destination with matching backup deleted).
+    Saved {
+        dest: PathBuf,
+        post_publish_edit_pending: bool,
+    },
+    /// Output and backup hash match were verified, but deleting the unneeded backup failed.
+    /// Distinct from `SaveUncertain`: `SaveCapability` remains `Available` (AUD-52).
+    SavedWithBackupDeleteWarning {
+        dest: PathBuf,
+        backup_path: PathBuf,
+        delete_error: String,
+        post_publish_edit_pending: bool,
+    },
+    /// Output verified, but backup hash differed from `H_pre` (TOCTOU external update detected).
+    /// Backup is preserved and NOT deleted; both paths are reported (AUD-44 / AUD-52).
+    ExternalUpdateDetected {
+        dest: PathBuf,
+        backup_path: PathBuf,
+        post_publish_edit_pending: bool,
+    },
+}
+
+/// Single-use, non-`Clone` save request snapshot pinning `session_id`, `request_id`, and
+/// `saved_generation` at save start (AUD-58 / AUD-64).
+///
+/// Ownership enforces at compile time that a cancelled request cannot be executed (AUD64-03)
+/// and that the same request cannot be executed twice (AUD64-04):
+///
+/// ```compile_fail
+/// use sheet_app::{SaveRequest, Session, WindowsSaveOps, execute_save};
+/// fn cannot_execute_cancelled(session: &mut Session, req: SaveRequest) {
+///     let _ = session.cancel_save(req);
+///     let g = session.generation();
+///     let _ = execute_save(req, |_| g, &WindowsSaveOps);
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use sheet_app::{SaveRequest, Session, WindowsSaveOps, execute_save};
+/// fn cannot_execute_twice(session: &Session, req: SaveRequest) {
+///     let g = session.generation();
+///     let _ = execute_save(req, |_| g, &WindowsSaveOps);
+///     let _ = execute_save(req, |_| g, &WindowsSaveOps);
+/// }
+/// ```
+#[derive(Debug)]
+pub struct SaveRequest {
+    session_id: SessionId,
+    request_id: SaveRequestId,
+    saved_generation: SessionGeneration,
+    dest: PathBuf,
+    dest_dir: PathBuf,
+    destination: SaveDestination,
+    initial_original: InitialOriginalPin,
+    baseline_sheet: CharacterSheet,
+    draft: CharacterSheetDraft,
+    gate: ProcessSaveGate,
+}
+
+impl SaveRequest {
+    pub fn session_id(&self) -> SessionId {
+        self.session_id
+    }
+
+    pub fn request_id(&self) -> SaveRequestId {
+        self.request_id
+    }
+
+    pub fn saved_generation(&self) -> SessionGeneration {
+        self.saved_generation
+    }
+
+    pub fn dest(&self) -> &Path {
+        &self.dest
+    }
+
+    pub fn destination(&self) -> &SaveDestination {
+        &self.destination
+    }
+}
+
+#[derive(Debug)]
+enum BackupDisposition {
+    None,
+    Deleted,
+    DeleteWarning {
+        backup_path: PathBuf,
+        delete_error: String,
+    },
+    ExternalUpdate {
+        backup_path: PathBuf,
+    },
+}
+
+/// Completed file-system save payload embedded inside [`SaveResult`] (AUD-58 / AUD-64).
+#[derive(Debug)]
+pub struct SaveExecution {
+    dest: PathBuf,
+    dest_dir: PathBuf,
+    reloaded_sheet: CharacterSheet,
+    rendered_sha: Sha256Digest,
+    backup_disposition: BackupDisposition,
+}
+
+impl SaveExecution {
+    pub fn dest(&self) -> &Path {
+        &self.dest
+    }
+}
+
+/// Single-use, non-`Clone` result of [`execute_save`] correlated to its originating
+/// [`SessionId`], [`SaveRequestId`], and [`SessionGeneration`] on both success and failure (AUD-64).
+///
+/// Ownership enforces at compile time that the same result cannot be applied twice (AUD64-05):
+///
+/// ```compile_fail
+/// use sheet_app::{SaveResult, Session};
+/// fn cannot_apply_twice(session: &mut Session, res: SaveResult) {
+///     let _ = session.apply_save_result(res);
+///     let _ = session.apply_save_result(res);
+/// }
+/// ```
+#[derive(Debug)]
+pub struct SaveResult {
+    session_id: SessionId,
+    request_id: SaveRequestId,
+    saved_generation: SessionGeneration,
+    outcome: Result<SaveExecution, SaveFailure>,
+}
+
+impl SaveResult {
+    pub fn session_id(&self) -> SessionId {
+        self.session_id
+    }
+
+    pub fn request_id(&self) -> SaveRequestId {
+        self.request_id
+    }
+
+    pub fn saved_generation(&self) -> SessionGeneration {
+        self.saved_generation
+    }
+
+    pub fn is_ok(&self) -> bool {
+        self.outcome.is_ok()
+    }
+
+    pub fn is_err(&self) -> bool {
+        self.outcome.is_err()
+    }
+}
+
+/// Semantic snapshot of one skill slot tracked in Undo/Redo and stale-save checks (AUD-69).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillSnapshot {
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub kind: SkillKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SemanticState {
+    name: Option<String>,
+    profile: BTreeMap<ProfileField, String>,
+    status: BTreeMap<StatusField, StatusRank>,
+    skills: Vec<SkillSnapshot>,
+    personalities: Vec<PersonalityKeywordRecord>,
+    memories: Vec<MemoryRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EditSnapshot {
+    semantic: SemanticState,
+    baseline_sha: Sha256Digest,
+    draft: CharacterSheetDraft,
+}
+
+/// Active editing session for one loaded character sheet.
+pub struct Session {
+    session_id: SessionId,
+    gate: ProcessSaveGate,
+    initial_original: InitialOriginalPin,
+    verified_baseline: VerifiedBaseline,
+    current: EditSnapshot,
+    undo_stack: Vec<EditSnapshot>,
+    redo_stack: Vec<EditSnapshot>,
+    last_saved_dir: Option<PathBuf>,
+    generation: SessionGeneration,
+    in_flight_request: Option<SaveRequestId>,
+    recovery_retained: bool,
+    /// Semantic state of the most recent published save whose generation mismatched the live
+    /// session (AUD-63). Keeps `dirty()` true whenever the live editor differs from what was
+    /// published to disk, even if Undo returned the draft to the old `VerifiedBaseline`.
+    /// Cleared on the next generation-matched verified save.
+    stale_published_state: Option<SemanticState>,
+}
+
+impl Session {
+    /// Opens an HTML character sheet file, pinning `InitialOriginalPin` (identity, size,
+    /// last-write time, and SHA-256 from a single handle) and `VerifiedBaseline` (AUD-35 / AUD-65).
+    pub fn open_file(
+        path: impl AsRef<Path>,
+        gate: ProcessSaveGate,
+        ops: &dyn SaveOps,
+    ) -> Result<Self, AppError> {
+        let path = path.as_ref().to_path_buf();
+        let (bytes, snapshot) = ops.read_file_with_snapshot(&path)?;
+        let sha256 = snapshot.sha256;
+        let sheet = load_character_sheet(bytes)?;
+        let initial_original = InitialOriginalPin::new(path.clone(), snapshot);
+        let current = EditSnapshot {
+            semantic: snapshot_semantic(&sheet),
+            baseline_sha: sha256,
+            draft: CharacterSheetDraft::new(),
+        };
+        let verified_baseline = VerifiedBaseline {
+            sheet,
+            sha256,
+            path,
+        };
+
+        Ok(Self {
+            session_id: SessionId::next_unique(),
+            gate,
+            initial_original,
+            verified_baseline,
+            current,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            last_saved_dir: None,
+            generation: SessionGeneration::new(1),
+            in_flight_request: None,
+            recovery_retained: false,
+            stale_published_state: None,
+        })
+    }
+
+    pub fn session_id(&self) -> SessionId {
+        self.session_id
+    }
+
+    pub fn in_flight_request_id(&self) -> Option<SaveRequestId> {
+        self.in_flight_request
+    }
+
+    pub fn initial_original(&self) -> &InitialOriginalPin {
+        &self.initial_original
+    }
+
+    pub fn verified_baseline(&self) -> &VerifiedBaseline {
+        &self.verified_baseline
+    }
+
+    pub fn generation(&self) -> SessionGeneration {
+        self.generation
+    }
+
+    pub fn save_capability(&self) -> SaveCapability {
+        self.gate.capability()
+    }
+
+    /// Single gate for all save entry points (button, menu, shortcut, close dialog) (AUD-36).
+    pub fn can_start_save(&self) -> bool {
+        self.gate.is_available() && self.in_flight_request.is_none()
+    }
+
+    pub fn last_saved_dir(&self) -> Option<&Path> {
+        self.last_saved_dir.as_deref()
+    }
+
+    pub fn recovery_retained(&self) -> bool {
+        self.recovery_retained
+    }
+
+    /// Returns `true` if current edited state differs from `VerifiedBaseline` OR from the
+    /// last generation-mismatched published save (AUD-35 / AUD-63).
+    pub fn dirty(&self) -> bool {
+        self.current.draft.has_changes()
+            || self
+                .stale_published_state
+                .as_ref()
+                .is_some_and(|published| published != &self.current.semantic)
+    }
+
+    pub fn name_value(&self) -> Option<&str> {
+        self.current.semantic.name.as_deref()
+    }
+
+    pub fn profile_value(&self, field: ProfileField) -> Option<&str> {
+        self.current
+            .semantic
+            .profile
+            .get(&field)
+            .map(String::as_str)
+    }
+
+    pub fn status_rank(&self, field: StatusField) -> Option<StatusRank> {
+        self.current.semantic.status.get(&field).copied()
+    }
+
+    pub fn skills(&self) -> &[SkillSnapshot] {
+        &self.current.semantic.skills
+    }
+
+    pub fn personalities(&self) -> &[PersonalityKeywordRecord] {
+        &self.current.semantic.personalities
+    }
+
+    pub fn memories(&self) -> &[MemoryRecord] {
+        &self.current.semantic.memories
+    }
+
+    /// Exports the current in-memory draft (including unsaved edits) as UTF-8 AI Markdown v2
+    /// without altering `VerifiedBaseline`, `dirty`, Undo/Redo history, recovery state, or disk (R3-S4).
+    pub fn export_markdown_v2(&self) -> Result<Vec<u8>, AppError> {
+        Ok(sheet_core::render_draft_ai_markdown_v2(
+            &self.verified_baseline.sheet,
+            &self.current.draft,
+        )?)
+    }
+
+    /// Parses and previews a Markdown import without mutating the current session or draft (R3-S4).
+    pub fn preview_markdown_import(
+        &self,
+        raw: &[u8],
+        catalog: &sheet_core::PersonalityCatalog,
+        allow_legacy: bool,
+    ) -> Result<sheet_core::MarkdownImportPlan, AppError> {
+        Ok(sheet_core::parse_character_markdown(
+            raw,
+            catalog,
+            allow_legacy,
+        )?)
+    }
+
+    /// Generates a new blank ADR 0007 sheet HTML buffer using caller-supplied deterministic inputs (R3-S4).
+    pub fn create_blank_sheet_html(
+        icon_webp: &[u8],
+        inputs: &sheet_core::NewSheetInputs,
+    ) -> Result<Vec<u8>, AppError> {
+        Ok(sheet_core::create_blank_sheet_html(icon_webp, inputs)?)
+    }
+
+    /// Generates a new ADR 0007 sheet HTML buffer from a confirmed Markdown preview plan (R3-S4).
+    pub fn create_sheet_html_from_markdown_plan(
+        plan: &sheet_core::MarkdownImportPlan,
+        icon_webp: &[u8],
+        inputs: &sheet_core::NewSheetInputs,
+    ) -> Result<Vec<u8>, AppError> {
+        Ok(sheet_core::create_sheet_html_from_markdown_plan(
+            plan, icon_webp, inputs,
+        )?)
+    }
+
+    fn commit_edit(&mut self, next: EditSnapshot) {
+        self.undo_stack.push(self.current.clone());
+        self.redo_stack.clear();
+        self.current = next;
+        self.generation = self.generation.next();
+        self.recovery_retained = self.dirty() || !self.gate.is_available();
+    }
+
+    /// Edits `data.name`, recording Undo history and updating sparse draft against `VerifiedBaseline`.
+    pub fn edit_name(&mut self, new_name: impl Into<String>) -> Result<(), AppError> {
+        let new_name = new_name.into();
+        if self.current.semantic.name.as_deref() == Some(new_name.as_str()) {
+            return Ok(());
+        }
+        let mut next = self.current.clone();
+        next.draft
+            .set_name(self.verified_baseline.sheet(), new_name.clone())?;
+        next.semantic.name = Some(new_name);
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Edits a profile field, recording Undo history and updating sparse draft against `VerifiedBaseline`.
+    pub fn edit_profile_field(
+        &mut self,
+        field: ProfileField,
+        new_value: impl Into<String>,
+    ) -> Result<(), AppError> {
+        let new_value = new_value.into();
+        if self.current.semantic.profile.get(&field) == Some(&new_value) {
+            return Ok(());
+        }
+        let mut next = self.current.clone();
+        next.draft
+            .set_profile_field(self.verified_baseline.sheet(), field, new_value.clone())?;
+        next.semantic.profile.insert(field, new_value);
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Edits one visible status ability rank, recording Undo history.
+    pub fn edit_status_rank(
+        &mut self,
+        field: StatusField,
+        new_rank: StatusRank,
+    ) -> Result<(), AppError> {
+        if self.current.semantic.status.get(&field) == Some(&new_rank) {
+            return Ok(());
+        }
+        let mut next = self.current.clone();
+        next.draft
+            .set_status_rank(self.verified_baseline.sheet(), field, new_rank)?;
+        next.semantic.status.insert(field, new_rank);
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Edits an existing original skill's name and description, recording Undo history.
+    pub fn edit_original_skill(
+        &mut self,
+        index: usize,
+        name: impl Into<String>,
+        description: impl Into<String>,
+        repair_id_confirmed: bool,
+    ) -> Result<(), AppError> {
+        let name = name.into();
+        let description = description.into();
+        let mut next = self.current.clone();
+        next.draft.edit_original_skill(
+            self.verified_baseline.sheet(),
+            index,
+            name.clone(),
+            description.clone(),
+            repair_id_confirmed,
+        )?;
+        if next.draft == self.current.draft {
+            return Ok(());
+        }
+        if let Some(slot) = next.semantic.skills.get_mut(index) {
+            slot.id = next
+                .draft
+                .effective_skill_id(self.verified_baseline.sheet(), index)
+                .map(str::to_owned);
+            if let Some(kind) = next
+                .draft
+                .effective_skill_kind(self.verified_baseline.sheet(), index)
+            {
+                slot.kind = kind;
+            }
+            slot.name = Some(name);
+            slot.description = Some(description);
+        }
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Updates the contiguous personality keyword slots (0..=6), recording Undo history.
+    pub fn set_personalities(
+        &mut self,
+        keywords: Vec<PersonalityKeywordRecord>,
+    ) -> Result<(), AppError> {
+        if self.current.semantic.personalities == keywords {
+            return Ok(());
+        }
+        let mut next = self.current.clone();
+        next.draft
+            .set_personalities(self.verified_baseline.sheet(), keywords.clone())?;
+        next.semantic.personalities = keywords;
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Edits one text field of a normal memory at `pos`, recording Undo history.
+    pub fn edit_memory_field(
+        &mut self,
+        pos: usize,
+        field: MemoryField,
+        value: impl Into<String>,
+    ) -> Result<(), AppError> {
+        let value = value.into();
+        let mut next = self.current.clone();
+        next.draft
+            .set_memory_field(self.verified_baseline.sheet(), pos, field, value.clone())?;
+        if next.draft == self.current.draft {
+            return Ok(());
+        }
+        if let Some(rec) = next.semantic.memories.get_mut(pos) {
+            rec.set_field_value(field, value);
+        }
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Moves a memory from `from_pos` to `to_pos`, recording Undo history.
+    pub fn move_memory(&mut self, from_pos: usize, to_pos: usize) -> Result<(), AppError> {
+        if from_pos == to_pos {
+            return Ok(());
+        }
+        let mut next = self.current.clone();
+        next.draft
+            .move_memory(self.verified_baseline.sheet(), from_pos, to_pos)?;
+        let moved = next.semantic.memories.remove(from_pos);
+        next.semantic.memories.insert(to_pos, moved);
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Undoes the last edit across any section. Works across verified saves while preserving `dirty` accuracy.
+    /// Never clears `recovery_retained` while `SaveUncertain` is active (AUD-36 / AUD-52 / AUD-69).
+    /// If draft reconstruction fails, `undo_stack`, `redo_stack`, and `current` remain untouched.
+    pub fn undo(&mut self) -> Result<bool, AppError> {
+        let Some(prev) = self.undo_stack.last() else {
+            return Ok(false);
+        };
+        let next_draft = rebuild_draft(
+            self.verified_baseline.sheet(),
+            self.verified_baseline.sha256,
+            prev,
+        )?;
+        let prev = self.undo_stack.pop().expect("undo_stack checked non-empty");
+        self.redo_stack.push(self.current.clone());
+        self.current = EditSnapshot {
+            semantic: prev.semantic,
+            baseline_sha: self.verified_baseline.sha256,
+            draft: next_draft,
+        };
+        self.generation = self.generation.next();
+        self.recovery_retained = self.dirty() || !self.gate.is_available();
+        Ok(true)
+    }
+
+    /// Redoes the last undone edit across any section.
+    /// Never clears `recovery_retained` while `SaveUncertain` is active (AUD-36 / AUD-52 / AUD-69).
+    /// If draft reconstruction fails, `undo_stack`, `redo_stack`, and `current` remain untouched.
+    pub fn redo(&mut self) -> Result<bool, AppError> {
+        let Some(next) = self.redo_stack.last() else {
+            return Ok(false);
+        };
+        let next_draft = rebuild_draft(
+            self.verified_baseline.sheet(),
+            self.verified_baseline.sha256,
+            next,
+        )?;
+        let next = self.redo_stack.pop().expect("redo_stack checked non-empty");
+        self.undo_stack.push(self.current.clone());
+        self.current = EditSnapshot {
+            semantic: next.semantic,
+            baseline_sha: self.verified_baseline.sha256,
+            draft: next_draft,
+        };
+        self.generation = self.generation.next();
+        self.recovery_retained = self.dirty() || !self.gate.is_available();
+        Ok(true)
+    }
+
+    /// Captures an immutable [`SaveRequest`] pinning the current [`SessionGeneration`] (AUD-58).
+    ///
+    /// Marks the session as having a save in flight so a second concurrent save cannot start
+    /// until [`Session::apply_save_result`] or [`Session::cancel_save`] is called.
+    /// Edits, Undo, and Redo remain permitted and advance `self.generation`.
+    pub fn begin_save(
+        &mut self,
+        dest: impl AsRef<Path>,
+        destination: SaveDestination,
+    ) -> Result<SaveRequest, SaveFailure> {
+        if !self.can_start_save() {
+            return Err(SaveFailure::SaveBlockedByCapability(self.save_capability()));
+        }
+        let dest = dest.as_ref().to_path_buf();
+        let Some(dest_dir) = dest.parent().map(Path::to_path_buf) else {
+            return Err(SaveFailure::PrePublishAborted(
+                "destination has no parent directory".to_owned(),
+            ));
+        };
+
+        let request_id = SaveRequestId::next_unique();
+        self.in_flight_request = Some(request_id);
+        Ok(SaveRequest {
+            session_id: self.session_id,
+            request_id,
+            saved_generation: self.generation,
+            dest,
+            dest_dir,
+            destination,
+            initial_original: self.initial_original.clone(),
+            baseline_sheet: self.verified_baseline.sheet().clone(),
+            draft: self.current.draft.clone(),
+            gate: self.gate.clone(),
+        })
+    }
+
+    /// Cancels an unexecuted [`SaveRequest`] by value, verifying that both `session_id` and
+    /// `request_id` match this session's active in-flight save (AUD-64).
+    ///
+    /// A mismatched request from another session is rejected without releasing this session's
+    /// active in-flight lock.
+    pub fn cancel_save(&mut self, request: SaveRequest) -> Result<(), SaveFailure> {
+        if request.session_id != self.session_id
+            || self.in_flight_request != Some(request.request_id)
+        {
+            return Err(SaveFailure::MismatchedSaveRequest);
+        }
+        self.in_flight_request = None;
+        Ok(())
+    }
+
+    /// Applies the single-use [`SaveResult`] of [`execute_save`] back to this [`Session`],
+    /// verifying `session_id`, `request_id`, and `saved_generation` (AUD-58 / AUD-63 / AUD-64).
+    ///
+    /// Any result whose `(session_id, request_id)` does not match this session's active in-flight
+    /// save (whether success or failure) is rejected with [`SaveFailure::MismatchedSaveResult`]
+    /// without altering the active in-flight lock or any session state.
+    pub fn apply_save_result(&mut self, result: SaveResult) -> Result<SaveOutcome, SaveFailure> {
+        if result.session_id != self.session_id || self.in_flight_request != Some(result.request_id)
+        {
+            return Err(SaveFailure::MismatchedSaveResult);
+        }
+        self.in_flight_request = None;
+        let exec = match result.outcome {
+            Ok(exec) => exec,
+            Err(failure) => {
+                if matches!(failure, SaveFailure::Uncertain { .. }) {
+                    self.recovery_retained = true;
+                }
+                return Err(failure);
+            }
+        };
+
+        // Stage 8-3: Compare current live session generation with the pinned saved_generation.
+        // If subsequent edits/undos occurred while the save was executing, NEVER overwrite them,
+        // keep old VerifiedBaseline, record stale_published_state so dirty() stays true when
+        // live != published, and retain recovery_retained.
+        let post_publish_edit_pending = self.generation != result.saved_generation;
+        if post_publish_edit_pending {
+            self.stale_published_state = Some(snapshot_semantic(&exec.reloaded_sheet));
+            self.recovery_retained = self.dirty() || !self.gate.is_available();
+        } else {
+            self.verified_baseline = VerifiedBaseline {
+                sheet: exec.reloaded_sheet,
+                sha256: exec.rendered_sha,
+                path: exec.dest.clone(),
+            };
+            self.last_saved_dir = Some(exec.dest_dir);
+            self.stale_published_state = None;
+            self.current = EditSnapshot {
+                semantic: snapshot_semantic(self.verified_baseline.sheet()),
+                baseline_sha: self.verified_baseline.sha256,
+                draft: CharacterSheetDraft::new(),
+            };
+            self.recovery_retained = self.dirty() || !self.gate.is_available();
+            self.generation = self.generation.next();
+        }
+
+        match exec.backup_disposition {
+            BackupDisposition::ExternalUpdate { backup_path } => {
+                Ok(SaveOutcome::ExternalUpdateDetected {
+                    dest: exec.dest,
+                    backup_path,
+                    post_publish_edit_pending,
+                })
+            }
+            BackupDisposition::DeleteWarning {
+                backup_path,
+                delete_error,
+            } => Ok(SaveOutcome::SavedWithBackupDeleteWarning {
+                dest: exec.dest,
+                backup_path,
+                delete_error,
+                post_publish_edit_pending,
+            }),
+            BackupDisposition::None | BackupDisposition::Deleted => Ok(SaveOutcome::Saved {
+                dest: exec.dest,
+                post_publish_edit_pending,
+            }),
+        }
+    }
+
+    /// Executes the 8-stage protected Save As protocol synchronously (AUD-35/36/37/39/42/43/44/52/57/58/63/64).
+    pub fn save_as(
+        &mut self,
+        dest: impl AsRef<Path>,
+        destination: &SaveDestination,
+        ops: &dyn SaveOps,
+    ) -> Result<SaveOutcome, SaveFailure> {
+        let request = self.begin_save(dest, destination.clone())?;
+        let pinned_gen = request.saved_generation();
+        let result = execute_save(request, |_| pinned_gen, ops);
+        self.apply_save_result(result)
+    }
+}
+
+/// Executes the 8-stage file-system save protocol by consuming [`SaveRequest`] by value,
+/// checking the shared [`ProcessSaveGate`] at entry and Stage 7, and querying
+/// `current_generation(stage)` at pre-publish checkpoints (AUD-58 / AUD-64).
+pub fn execute_save<F>(request: SaveRequest, current_generation: F, ops: &dyn SaveOps) -> SaveResult
+where
+    F: Fn(SaveStage) -> SessionGeneration,
+{
+    let session_id = request.session_id;
+    let request_id = request.request_id;
+    let saved_generation = request.saved_generation;
+    let outcome = execute_save_inner(&request, current_generation, ops);
+    SaveResult {
+        session_id,
+        request_id,
+        saved_generation,
+        outcome,
+    }
+}
+
+fn execute_save_inner<F>(
+    request: &SaveRequest,
+    current_generation: F,
+    ops: &dyn SaveOps,
+) -> Result<SaveExecution, SaveFailure>
+where
+    F: Fn(SaveStage) -> SessionGeneration,
+{
+    // Entry gate check (AUD-64): refuse to start if another session latched SaveUncertain
+    // after this SaveRequest was created.
+    if !request.gate.is_available() {
+        return Err(SaveFailure::SaveBlockedByCapability(
+            request.gate.capability(),
+        ));
+    }
+
+    let dest = request.dest.as_path();
+    let dest_dir = request.dest_dir.as_path();
+
+    // Stage 1: Verify initial original pin & probe destination identity/metadata/hash.
+    verify_original_unchanged(&request.initial_original, ops)
+        .map_err(SaveFailure::PrePublishAborted)?;
+
+    let initial_dest_probe = ops.probe_file(dest);
+    let initial_existing: Option<TargetSnapshot> = match (&request.destination, initial_dest_probe)
+    {
+        (_, TargetProbe::Indeterminate { code, message }) => {
+            return Err(SaveFailure::IndeterminateTarget { code, message });
+        }
+        (SaveDestination::New, TargetProbe::NotFound) => None,
+        (SaveDestination::New, TargetProbe::Existing { identity, .. }) => {
+            if identity.same_physical_file(request.initial_original.identity()) {
+                return Err(SaveFailure::OriginalOverwriteRejected);
+            }
+            return Err(SaveFailure::OverwriteConfirmationRequired);
+        }
+        (SaveDestination::ConfirmedOverwrite(_), TargetProbe::NotFound) => {
+            return Err(SaveFailure::ExternalUpdateBeforePublish);
+        }
+        (
+            SaveDestination::ConfirmedOverwrite(confirmed),
+            TargetProbe::Existing {
+                identity,
+                file_size,
+                last_write_time,
+                sha256,
+            },
+        ) => {
+            if identity.same_physical_file(request.initial_original.identity()) {
+                return Err(SaveFailure::OriginalOverwriteRejected);
+            }
+            if !confirmed.matches(&identity, file_size, last_write_time, sha256) {
+                return Err(SaveFailure::ExternalUpdateBeforePublish);
+            }
+            Some(TargetSnapshot {
+                identity,
+                file_size,
+                last_write_time,
+                sha256,
+            })
+        }
+    };
+
+    // Stage 2: Post-confirmation hook & real SessionGeneration check.
+    ops.on_stage(SaveStage::AfterTargetConfirm);
+    if current_generation(SaveStage::AfterTargetConfirm) != request.saved_generation {
+        return Err(SaveFailure::GenerationChangedBeforePublish);
+    }
+
+    // Stage 3: Render in memory with runtime invariant-segment byte verification.
+    let rendered = render_and_verify(&request.baseline_sheet, &request.draft)
+        .map_err(|e| SaveFailure::PrePublishAborted(e.to_string()))?;
+    let rendered_sha = Sha256Digest::of(rendered.bytes());
+
+    // Stage 4 & 5: Same-directory exclusive temp file + write_all + sync_all.
+    let temp_path = ops
+        .write_temp_and_sync(dest_dir, rendered.bytes())
+        .map_err(|e| SaveFailure::PrePublishAborted(e.to_string()))?;
+
+    // Stage 6: Reload temp file and verify byte equality + parse integrity.
+    let temp_bytes = match ops.read_bytes(&temp_path) {
+        Ok(b) => b,
+        Err(e) => {
+            let _ = ops.remove_file(&temp_path);
+            return Err(SaveFailure::PrePublishAborted(format!(
+                "temp reload read failed: {e}"
+            )));
+        }
+    };
+    if Sha256Digest::of(&temp_bytes) != rendered_sha || load_character_sheet(temp_bytes).is_err() {
+        let _ = ops.remove_file(&temp_path);
+        return Err(SaveFailure::PrePublishAborted(
+            "temp file reload verification failed".to_owned(),
+        ));
+    }
+
+    // Stage 7: Final pre-publish re-check (shared gate, real SessionGeneration, original pin, destination state).
+    ops.on_stage(SaveStage::BeforePublish);
+    if !request.gate.is_available() {
+        let _ = ops.remove_file(&temp_path);
+        return Err(SaveFailure::SaveBlockedByCapability(
+            request.gate.capability(),
+        ));
+    }
+    if current_generation(SaveStage::BeforePublish) != request.saved_generation {
+        let _ = ops.remove_file(&temp_path);
+        return Err(SaveFailure::GenerationChangedBeforePublish);
+    }
+    if let Err(msg) = verify_original_unchanged(&request.initial_original, ops) {
+        let _ = ops.remove_file(&temp_path);
+        return Err(SaveFailure::PrePublishAborted(msg));
+    }
+
+    let pre_publish_dest = ops.probe_file(dest);
+    let existing_h_pre: Option<Sha256Digest> = match (&initial_existing, pre_publish_dest) {
+        (None, TargetProbe::NotFound) => None,
+        (None, TargetProbe::Existing { identity, .. }) => {
+            let _ = ops.remove_file(&temp_path);
+            if identity.same_physical_file(request.initial_original.identity()) {
+                return Err(SaveFailure::OriginalOverwriteRejected);
+            }
+            return Err(SaveFailure::ExternalUpdateBeforePublish);
+        }
+        (
+            Some(init),
+            TargetProbe::Existing {
+                identity,
+                file_size,
+                last_write_time,
+                sha256,
+            },
+        ) => {
+            if identity.same_physical_file(request.initial_original.identity()) {
+                let _ = ops.remove_file(&temp_path);
+                return Err(SaveFailure::OriginalOverwriteRejected);
+            }
+            if !init.matches(&identity, file_size, last_write_time, sha256) {
+                let _ = ops.remove_file(&temp_path);
+                return Err(SaveFailure::ExternalUpdateBeforePublish);
+            }
+            Some(sha256)
+        }
+        (Some(_), TargetProbe::NotFound) => {
+            let _ = ops.remove_file(&temp_path);
+            return Err(SaveFailure::ExternalUpdateBeforePublish);
+        }
+        (_, TargetProbe::Indeterminate { code, message }) => {
+            let _ = ops.remove_file(&temp_path);
+            return Err(SaveFailure::IndeterminateTarget { code, message });
+        }
+    };
+
+    // Publish: New target -> non-overwriting rename; Existing target -> ReplaceFileW(flags=0) + backup.
+    let backup_path: Option<PathBuf> = match existing_h_pre {
+        None => {
+            if let Err(win32) = ops.rename_new_non_overwriting(&temp_path, dest) {
+                let _ = ops.remove_file(&temp_path);
+                return Err(SaveFailure::PrePublishAborted(format!(
+                    "non-overwriting publish failed: {win32}"
+                )));
+            }
+            None
+        }
+        Some(h_pre) => {
+            let bak = match ops.allocate_backup_path(dest_dir) {
+                Ok(p) => p,
+                Err(e) => {
+                    let _ = ops.remove_file(&temp_path);
+                    return Err(SaveFailure::PrePublishAborted(e.to_string()));
+                }
+            };
+            if let Err(win32) = ops.replace_existing(dest, &temp_path, Some(&bak)) {
+                return Err(handle_replace_error(
+                    &request.gate,
+                    win32,
+                    dest,
+                    &temp_path,
+                    Some(&bak),
+                    h_pre,
+                    ops,
+                ));
+            }
+            Some(bak)
+        }
+    };
+
+    // =========================================================================
+    // Stage 8 (AUD-52 unified order):
+    // NO baseline update, recovery discard, or success notification before 8-1 & 8-2 pass!
+    // =========================================================================
+
+    // Stage 8-1: Published target reload, byte & diagnostic check, original pin check.
+    ops.on_stage(SaveStage::AfterPublishBeforeReload);
+    let published_identity = match ops.probe_file(dest) {
+        TargetProbe::Existing {
+            identity, sha256, ..
+        } if sha256 == rendered_sha => identity,
+        _ => {
+            return Err(enter_uncertain(
+                &request.gate,
+                "stage 8-1 published probe failed or hash mismatch".to_owned(),
+                collect_surviving_paths(ops, &[Some(dest), backup_path.as_deref()]),
+            ));
+        }
+    };
+    let published_bytes = match ops.read_bytes(dest) {
+        Ok(b) => b,
+        Err(e) => {
+            return Err(enter_uncertain(
+                &request.gate,
+                format!("stage 8-1 published reload read failed: {e}"),
+                collect_surviving_paths(ops, &[Some(dest), backup_path.as_deref()]),
+            ));
+        }
+    };
+    if Sha256Digest::of(&published_bytes) != rendered_sha {
+        return Err(enter_uncertain(
+            &request.gate,
+            "stage 8-1 published bytes did not match rendered output".to_owned(),
+            collect_surviving_paths(ops, &[Some(dest), backup_path.as_deref()]),
+        ));
+    }
+    let reloaded_sheet = match load_character_sheet(published_bytes) {
+        Ok(s) => s,
+        Err(e) => {
+            return Err(enter_uncertain(
+                &request.gate,
+                format!("stage 8-1 published sheet reload validation failed: {e}"),
+                collect_surviving_paths(ops, &[Some(dest), backup_path.as_deref()]),
+            ));
+        }
+    };
+    if !diagnostics_match_expected(
+        request.baseline_sheet.diagnostic_baseline(),
+        reloaded_sheet.diagnostic_baseline(),
+    ) {
+        return Err(enter_uncertain(
+            &request.gate,
+            "stage 8-1 published sheet diagnostic baseline diverged from expected baseline"
+                .to_owned(),
+            collect_surviving_paths(ops, &[Some(dest), backup_path.as_deref()]),
+        ));
+    }
+    if let Err(msg) = verify_original_unchanged(&request.initial_original, ops) {
+        return Err(enter_uncertain(
+            &request.gate,
+            format!("stage 8-1 original pin verification failed: {msg}"),
+            collect_surviving_paths(
+                ops,
+                &[
+                    Some(request.initial_original.path()),
+                    Some(dest),
+                    backup_path.as_deref(),
+                ],
+            ),
+        ));
+    }
+
+    // Stage 8-2: Backup verification (existing-target replacement only):
+    // verify existence, distinct FileIdentity, metadata, and content hash vs H_pre (AUD-52 / AUD-59).
+    let backup_verified: Option<(bool, TargetSnapshot)> = match (&backup_path, existing_h_pre) {
+        (Some(bak), Some(h_pre)) => {
+            ops.on_stage(SaveStage::BeforeBackupVerify);
+            match ops.probe_file(bak) {
+                TargetProbe::Existing {
+                    identity,
+                    file_size,
+                    last_write_time,
+                    sha256,
+                } => {
+                    if identity.same_physical_file(request.initial_original.identity())
+                        || identity.same_physical_file(&published_identity)
+                    {
+                        return Err(enter_uncertain(
+                            &request.gate,
+                            "stage 8-2 backup identity collided with original or destination"
+                                .to_owned(),
+                            collect_surviving_paths(ops, &[Some(dest), Some(bak.as_path())]),
+                        ));
+                    }
+                    let bak_bytes = match ops.read_bytes(bak) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            return Err(enter_uncertain(
+                                &request.gate,
+                                format!("stage 8-2 backup read failed: {e}"),
+                                collect_surviving_paths(ops, &[Some(dest), Some(bak.as_path())]),
+                            ));
+                        }
+                    };
+                    let actual_bak_sha = Sha256Digest::of(&bak_bytes);
+                    if actual_bak_sha != sha256 {
+                        return Err(enter_uncertain(
+                            &request.gate,
+                            "stage 8-2 backup changed during verification".to_owned(),
+                            collect_surviving_paths(ops, &[Some(dest), Some(bak.as_path())]),
+                        ));
+                    }
+                    let snap = TargetSnapshot {
+                        identity,
+                        file_size,
+                        last_write_time,
+                        sha256,
+                    };
+                    Some((actual_bak_sha != h_pre, snap))
+                }
+                TargetProbe::NotFound => {
+                    return Err(enter_uncertain(
+                        &request.gate,
+                        "stage 8-2 backup file disappeared before verification".to_owned(),
+                        collect_surviving_paths(ops, &[Some(dest)]),
+                    ));
+                }
+                TargetProbe::Indeterminate { code, message } => {
+                    return Err(enter_uncertain(
+                        &request.gate,
+                        format!("stage 8-2 backup verification indeterminate ({code}): {message}"),
+                        collect_surviving_paths(ops, &[Some(dest), Some(bak.as_path())]),
+                    ));
+                }
+            }
+        }
+        _ => None,
+    };
+
+    // Stage 8-4: TOCTOU-safe backup deletion (only if verified H(backup) == H_pre AND live
+    // handle identity/metadata/hash still matches the verified snapshot; AUD-59).
+    let backup_disposition = match (backup_path, backup_verified) {
+        (Some(bak), Some((true, _))) => BackupDisposition::ExternalUpdate { backup_path: bak },
+        (Some(bak), Some((false, snap))) => {
+            ops.on_stage(SaveStage::BeforeBackupDelete);
+            match ops.remove_verified_backup(&bak, &snap) {
+                Ok(()) => BackupDisposition::Deleted,
+                Err(err) => BackupDisposition::DeleteWarning {
+                    backup_path: bak,
+                    delete_error: err.to_string(),
+                },
+            }
+        }
+        _ => BackupDisposition::None,
+    };
+
+    Ok(SaveExecution {
+        dest: dest.to_path_buf(),
+        dest_dir: dest_dir.to_path_buf(),
+        reloaded_sheet,
+        rendered_sha,
+        backup_disposition,
+    })
+}
+
+/// Classifies a `ReplaceFileW` failure (including 1175/1176/1177 partial failures with or
+/// without an explicit `backup_path`) and probes all surviving files (AUD-42 / AUD-59).
+///
+/// The production `execute_save` path ALWAYS passes `Some(&bak)` for existing-file replacement;
+/// `backup_path: None` is supported here strictly for lower-level fault-classification testing
+/// without weakening the production contract.
+pub fn handle_replace_error(
+    gate: &ProcessSaveGate,
+    win32: Win32Error,
+    dest: &Path,
+    temp_path: &Path,
+    backup_path: Option<&Path>,
+    h_pre: Sha256Digest,
+    ops: &dyn SaveOps,
+) -> SaveFailure {
+    // AUD-42: 1175 / 1176 / 1177 partial failures -> probe & preserve ALL surviving files!
+    if matches!(
+        win32.code,
+        ERROR_UNABLE_TO_REMOVE_REPLACED
+            | ERROR_UNABLE_TO_MOVE_REPLACEMENT
+            | ERROR_UNABLE_TO_MOVE_REPLACEMENT_2
+    ) {
+        let preserved = collect_surviving_paths(ops, &[Some(dest), Some(temp_path), backup_path]);
+        let alias_note = if win32.code == ERROR_UNABLE_TO_MOVE_REPLACEMENT_2
+            && backup_path.is_none_or(|bp| !preserved.iter().any(|p| p == bp))
+        {
+            " (別名特定不可)"
+        } else {
+            ""
+        };
+        return enter_uncertain(
+            gate,
+            format!(
+                "ReplaceFileW partial failure ({}): {}{}",
+                win32.code, win32.api, alias_note
+            ),
+            preserved,
+        );
+    }
+
+    // Pre-publish failure (e.g. ERROR_ACCESS_DENIED / ACL merge failure with dwReplaceFlags=0):
+    // Confirm dest is still intact with h_pre before removing temp; never retry with ignore flags.
+    match ops.probe_file(dest) {
+        TargetProbe::Existing { sha256, .. } if sha256 == h_pre => {
+            let _ = ops.remove_file(temp_path);
+            SaveFailure::PrePublishAborted(format!(
+                "ReplaceFileW aborted before publish (code {}): {}",
+                win32.code, win32.api
+            ))
+        }
+        _ => {
+            let preserved =
+                collect_surviving_paths(ops, &[Some(dest), Some(temp_path), backup_path]);
+            enter_uncertain(
+                gate,
+                format!(
+                    "ReplaceFileW failed (code {}) and destination integrity could not be confirmed",
+                    win32.code
+                ),
+                preserved,
+            )
+        }
+    }
+}
+
+fn enter_uncertain(
+    gate: &ProcessSaveGate,
+    cause: String,
+    preserved_paths: Vec<PathBuf>,
+) -> SaveFailure {
+    gate.latch_uncertain(cause.clone(), preserved_paths.clone());
+    SaveFailure::Uncertain {
+        cause,
+        preserved_paths,
+    }
+}
+
+fn verify_original_unchanged(
+    initial_original: &InitialOriginalPin,
+    ops: &dyn SaveOps,
+) -> Result<(), String> {
+    match ops.probe_file(initial_original.path()) {
+        TargetProbe::Existing {
+            identity,
+            file_size,
+            last_write_time,
+            sha256,
+        } => {
+            let expected = initial_original.snapshot();
+            if !expected.matches(&identity, file_size, last_write_time, sha256) {
+                if !expected.identity.same_physical_file(&identity) {
+                    return Err("initial original file identity changed".to_owned());
+                }
+                if expected.file_size != file_size {
+                    return Err("initial original file size changed".to_owned());
+                }
+                if expected.sha256 != sha256 {
+                    return Err("initial original file content hash changed".to_owned());
+                }
+                return Err("initial original file last-write time changed".to_owned());
+            }
+            Ok(())
+        }
+        TargetProbe::NotFound => Err("initial original file no longer exists".to_owned()),
+        TargetProbe::Indeterminate { code, message } => Err(format!(
+            "initial original file unreadable ({code}): {message}"
+        )),
+    }
+}
+
+/// Collects surviving file paths using `probe_file` so access-denied / locked files
+/// (`TargetProbe::Indeterminate`) are NEVER silently dropped (AUD-42 / AUD-52).
+fn collect_surviving_paths(ops: &dyn SaveOps, candidates: &[Option<&Path>]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for path in candidates.iter().flatten() {
+        match ops.probe_file(path) {
+            TargetProbe::Existing { .. } | TargetProbe::Indeterminate { .. } => {
+                out.push((*path).to_path_buf());
+            }
+            TargetProbe::NotFound => {}
+        }
+    }
+    out
+}
+
+fn diagnostics_match_expected(
+    expected: &sheet_core::DiagnosticBaseline,
+    actual: &sheet_core::DiagnosticBaseline,
+) -> bool {
+    sheet_core::SectionName::ALL.iter().all(|&sec| {
+        let e = expected.section(sec);
+        let a = actual.section(sec);
+        e.editable == a.editable
+            && e.severity == a.severity
+            && e.diagnostic_codes == a.diagnostic_codes
+            && e.json_count == a.json_count
+            && e.html_count == a.html_count
+            && e.position_consistent == a.position_consistent
+    })
+}
+
+fn snapshot_semantic(sheet: &CharacterSheet) -> SemanticState {
+    let mut profile = BTreeMap::new();
+    for &field in &ProfileField::ALL {
+        if let Some(val) = sheet.profile_value(field) {
+            profile.insert(field, val.to_owned());
+        }
+    }
+    let mut status = BTreeMap::new();
+    for &field in &StatusField::ALL {
+        if let Some(rank) = sheet.status_rank(field) {
+            status.insert(field, rank);
+        }
+    }
+    SemanticState {
+        name: sheet.name_value().map(str::to_owned),
+        profile,
+        status,
+        skills: sheet
+            .skills()
+            .iter()
+            .map(|e| SkillSnapshot {
+                id: e.id.clone(),
+                name: e.name.clone(),
+                description: e.description.clone(),
+                kind: e.classification.kind,
+            })
+            .collect(),
+        personalities: sheet
+            .personalities()
+            .iter()
+            .map(|e| e.keyword.clone())
+            .collect(),
+        memories: sheet.memories().iter().map(|e| e.record.clone()).collect(),
+    }
+}
+
+fn rebuild_draft(
+    baseline: &CharacterSheet,
+    baseline_sha: Sha256Digest,
+    snapshot: &EditSnapshot,
+) -> Result<CharacterSheetDraft, AppError> {
+    if snapshot.baseline_sha == baseline_sha {
+        return Ok(snapshot.draft.clone());
+    }
+    let mut draft = CharacterSheetDraft::new();
+    if let Some(name) = &snapshot.semantic.name
+        && baseline.name_value() != Some(name.as_str())
+    {
+        draft.set_name(baseline, name.clone())?;
+    }
+    for (&field, val) in &snapshot.semantic.profile {
+        if baseline.profile_value(field) != Some(val.as_str()) {
+            draft.set_profile_field(baseline, field, val.clone())?;
+        }
+    }
+    for (&field, &rank) in &snapshot.semantic.status {
+        if baseline.status_rank(field) != Some(rank) {
+            draft.set_status_rank(baseline, field, rank)?;
+        }
+    }
+
+    // Reconstruct skill edits against the updated baseline (AUD-69 / AUD-72).
+    let base_skills = baseline.skills();
+    if snapshot.semantic.skills.len() != base_skills.len() {
+        return Err(AppError::Core(CoreError::InvalidEdit(
+            "cannot rebuild skill draft across differing skill counts".to_owned(),
+        )));
+    }
+    for (idx, target) in snapshot.semantic.skills.iter().enumerate() {
+        let base = &base_skills[idx];
+        // Never silently succeed when target ID or classification differs from the updated
+        // verified baseline (e.g. reverting a saved repaired ID back to an abnormal ID) (AUD-72).
+        if base.id != target.id || base.classification.kind != target.kind {
+            return Err(AppError::Core(CoreError::InvalidEdit(format!(
+                "cannot revert saved skill id/classification change at index {idx} across verified baseline"
+            ))));
+        }
+        if base.name != target.name || base.description != target.description {
+            draft.edit_original_skill(
+                baseline,
+                idx,
+                target.name.as_deref().unwrap_or(""),
+                target.description.as_deref().unwrap_or(""),
+                false,
+            )?;
+        }
+    }
+
+    let base_personalities: Vec<PersonalityKeywordRecord> = baseline
+        .personalities()
+        .iter()
+        .map(|e| e.keyword.clone())
+        .collect();
+    if snapshot.semantic.personalities != base_personalities {
+        draft.set_personalities(baseline, snapshot.semantic.personalities.clone())?;
+    }
+
+    // Reconstruct memory order, field edits, and tag edits against the updated baseline (AUD-69).
+    let target_mems = &snapshot.semantic.memories;
+    let mut working: Vec<MemoryRecord> = baseline
+        .memories()
+        .iter()
+        .map(|e| e.record.clone())
+        .collect();
+    if working != *target_mems {
+        if working.len() != target_mems.len() {
+            return Err(AppError::Core(CoreError::InvalidEdit(
+                "cannot rebuild memory draft across differing memory counts".to_owned(),
+            )));
+        }
+        for (pos, target) in target_mems.iter().enumerate() {
+            let src_pos = (pos..working.len())
+                .find(|&i| {
+                    if target.is_placeholder {
+                        working[i].is_placeholder
+                    } else {
+                        !working[i].is_placeholder && working[i].id == target.id
+                    }
+                })
+                .ok_or_else(|| {
+                    AppError::Core(CoreError::InvalidEdit(format!(
+                        "cannot locate memory '{}' in updated baseline",
+                        target.id
+                    )))
+                })?;
+            if src_pos != pos {
+                draft.move_memory(baseline, src_pos, pos)?;
+                let item = working.remove(src_pos);
+                working.insert(pos, item);
+            }
+        }
+        const ALL_MEM_FIELDS: [MemoryField; 5] = [
+            MemoryField::Title,
+            MemoryField::Summary,
+            MemoryField::Location,
+            MemoryField::Intent,
+            MemoryField::Outcome,
+        ];
+        for (pos, target) in target_mems.iter().enumerate() {
+            if !working[pos].is_placeholder && !target.is_placeholder {
+                for field in ALL_MEM_FIELDS {
+                    if working[pos].field_value(field) != target.field_value(field) {
+                        draft.set_memory_field(
+                            baseline,
+                            pos,
+                            field,
+                            target.field_value(field).to_owned(),
+                        )?;
+                    }
+                }
+                if working[pos].tags != target.tags {
+                    draft.set_memory_tags(baseline, pos, target.tags.clone())?;
+                }
+            }
+        }
+    }
+    Ok(draft)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::diagnostics_match_expected;
+    use sheet_core::load_character_sheet;
+
+    fn sample_html(name_html: &str) -> Vec<u8> {
+        format!(
+            "<!DOCTYPE html><html lang=\"ja\"><body>\
+             <h1 id=\"name-value\">{name_html}</h1>\
+             <img id=\"icon-value\" src=\"data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=\">\
+             <section id=\"detail\">\
+             <div class=\"tab-content\" data-tab-key=\"Basic Settings\">A</div>\
+             <div class=\"tab-content\" data-tab-key=\"Appearance\">A</div>\
+             <div class=\"tab-content\" data-tab-key=\"Personality\">P</div>\
+             <div class=\"tab-content\" data-tab-key=\"Speaking Style\">S</div>\
+             <div class=\"tab-content\" data-tab-key=\"Background\">B</div>\
+             <div class=\"tab-content\" data-tab-key=\"Special Skills &amp; Role\">T</div>\
+             <div class=\"tab-content\" data-tab-key=\"Other Traits\">O</div>\
+             </section>\
+             <ul id=\"abilities-value\">\
+             <li><span class=\"ability-label\" data-i18n-key=\"Strength\">筋</span><ul class=\"parameter-block\"><li class=\"active\"></li><li></li><li></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">E</span></li>\
+             <li><span class=\"ability-label\" data-i18n-key=\"Endurance\">耐</span><ul class=\"parameter-block\"><li class=\"active\"></li><li></li><li></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">E</span></li>\
+             <li><span class=\"ability-label\" data-i18n-key=\"Intelligence\">知</span><ul class=\"parameter-block\"><li class=\"active\"></li><li></li><li></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">E</span></li>\
+             <li><span class=\"ability-label\" data-i18n-key=\"Willpower\">精</span><ul class=\"parameter-block\"><li class=\"active\"></li><li></li><li></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">E</span></li>\
+             <li><span class=\"ability-label\" data-i18n-key=\"Agility\">素</span><ul class=\"parameter-block\"><li class=\"active\"></li><li></li><li></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">E</span></li>\
+             <li><span class=\"ability-label\" data-i18n-key=\"Luck\">運</span><ul class=\"parameter-block\"><li class=\"active\"></li><li></li><li></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">E</span></li>\
+             </ul>\
+             <ul id=\"skills-value\"><li>&nbsp;</li></ul>\
+             <ul id=\"personality-value\"><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li></ul>\
+             <ul id=\"memories-value\"><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li></ul>\
+             <script id=\"character-sheet-data\" type=\"application/json\">\
+             {{\"formatVersion\":\"1.0.0\",\"exportedAt\":\"2026-12-26T00:00:00Z\",\"data\":{{\
+             \"name\":\"テスト\",\"profile\":{{\"basicSettings\":\"A\",\"appearance\":\"A\",\"personality\":\"P\",\"speechStyle\":\"S\",\"background\":\"B\",\"talentsAndRole\":\"T\",\"otherFeatures\":\"O\"}},\
+             \"status\":{{\"strength\":\"E\",\"endurance\":\"E\",\"intelligence\":\"E\",\"mentalStrength\":\"E\",\"agility\":\"E\",\"luck\":\"E\",\"charm\":\"E\"}},\
+             \"icon\":{{\"mime\":\"image/webp\",\"dataUri\":\"data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=\"}},\
+             \"skills\":[],\"personalities\":[],\"memories\":[]}}}}</script></body></html>"
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn aud_59_diagnostics_match_expected_detects_section_divergence() {
+        let baseline = load_character_sheet(sample_html("テスト")).unwrap();
+        let diverged = load_character_sheet(sample_html("改変された名前")).unwrap();
+        assert!(diagnostics_match_expected(
+            baseline.diagnostic_baseline(),
+            baseline.diagnostic_baseline()
+        ));
+        assert!(!diagnostics_match_expected(
+            baseline.diagnostic_baseline(),
+            diverged.diagnostic_baseline()
+        ));
+    }
+}

@@ -1,0 +1,9 @@
+targets = ["x86_64-pc-windows-msvc"]
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Unicode-3.0",
+]
+
+[private]
+ignore = true

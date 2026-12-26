@@ -1,0 +1,110 @@
+name: Rust R0
+on:
+  push:
+    branches: [experimental/rust-gpui]
+    paths: ['experiments/**', '.github/workflows/rust-r0.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-r0-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        gui: [iced, egui, slint, gpui]
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: experiments/${{ matrix.gui }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.cargo/registry/cache
+          key: r0-${{ runner.os }}-${{ matrix.gui }}-${{ hashFiles('experiments/*/Cargo.lock') }}
+      - name: Install pinned inspection tools
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tools = @{
+            'RustSec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-pc-windows-msvc-v0.23.0.zip' = 'aafeb61206730029601a72e669a12231f8674427e6248d02f6cb382cb36d56b4'
+            'CycloneDX/cyclonedx-rust-cargo/releases/download/cargo-cyclonedx-0.5.10/cargo-cyclonedx-x86_64-pc-windows-msvc.zip' = 'b0cdf58875a4b3c83e13fbea19eb6a85d63498aeab90f50456179173c370b3ce'
+            'EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-x86_64-pc-windows-msvc.tar.gz' = '9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02'
+            'EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-pc-windows-msvc.tar.gz' = '244ce1116e926a0c16dec32fffcaac92f6580c14768c8609c3be6861291d724c'
+          }
+          foreach ($path in $tools.Keys) {
+            $archive = Join-Path $env:RUNNER_TEMP (Split-Path $path -Leaf)
+            Invoke-WebRequest "https://github.com/$path" -OutFile $archive
+            if ((Get-FileHash $archive).Hash -ne $tools[$path]) { throw 'Tool checksum mismatch' }
+            $dir = New-Item -ItemType Directory -Path "$archive.dir"
+            tar -xf $archive -C $dir.FullName
+            if ($LASTEXITCODE) { throw 'Extraction failed' }
+            $bin = @(Get-ChildItem $dir.FullName -Recurse -Filter 'cargo-*.exe')
+            if ($bin.Count -ne 1) { throw 'Unexpected tool layout' }
+            $bin[0].DirectoryName >> $env:GITHUB_PATH
+          }
+      - name: Verify compiler and host
+        run: |
+          $version = rustc -Vv
+          $version
+          if ($version -notcontains 'host: x86_64-pc-windows-msvc' -or $version -notcontains 'release: 1.100.1') {
+            throw 'Unexpected Rust host or release'
+          }
+      - run: cargo fmt --all -- --check
+      - run: cargo fetch --locked --target x86_64-pc-windows-msvc
+      - run: cargo audit
+      - run: cargo deny --locked --config ../deny.toml check licenses bans sources
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo test --locked
+      - name: Check R1-A example and static CRT imports
+        if: matrix.gui == 'gpui' || matrix.gui == 'egui'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo test --locked --example r1a
+          $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
+          $env:CARGO_PROFILE_RELEASE_LTO = 'thin'
+          $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'
+          $env:CARGO_PROFILE_RELEASE_STRIP = 'symbols'
+          $target = 'x86_64-pc-windows-msvc'
+          $log = Join-Path $env:RUNNER_TEMP 'r1a-link.log'
+          cargo rustc --locked --release --target $target --example r1a -- --print link-args > $log
+          ../r1a/check-pe.ps1 -Exe "target/$target/release/examples/r1a.exe" -LinkLog $log
+      - name: Run R1-B regression tests
+        if: matrix.gui == 'gpui'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $stdout = cargo test --locked --example r1b
+          $stdout
+          $matched = @($stdout | Select-String -Pattern '^test result: ok\. (\d+) passed; 0 failed;')
+          if ($matched.Count -ne 1 -or [int]$matched[0].Matches[0].Groups[1].Value -le 0) {
+            throw 'Expected at least 1 passing R1-B regression test'
+          }
+      - name: Run R1-B harness self-tests
+        if: matrix.gui == 'gpui'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $out = ../r1b/test-bench-stage8.ps1
+          $out
+          if ($out -notcontains 'TEST_BENCH_STAGE8_OK') {
+            throw 'Expected TEST_BENCH_STAGE8_OK'
+          }
+      - run: cargo build --locked
+      - run: ../inventory.ps1
+      - run: git diff --exit-code -- Cargo.lock

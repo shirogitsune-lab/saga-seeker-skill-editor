@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 shirogitsune-lab
+
+#![deny(unsafe_code)]
+//! Application session, undo/redo, original protection, and Windows atomic save for v3 (R3-S1).
+//!
+//! Memory profile: allocation-conscious; Win32 FFI is isolated under `platform::windows`.
+
+mod identity;
+mod ops;
+pub(crate) mod platform;
+mod session;
+
+use std::path::PathBuf;
+
+use sheet_core::CoreError;
+use thiserror::Error;
+
+pub use crate::identity::{
+    FileIdentity, InitialOriginalPin, SaveDestination, Sha256Digest, TargetProbe, TargetSnapshot,
+};
+#[cfg(windows)]
+pub use crate::ops::WindowsSaveOps;
+pub use crate::ops::{SaveOps, SaveStage};
+pub use crate::session::{
+    ERROR_UNABLE_TO_MOVE_REPLACEMENT, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2,
+    ERROR_UNABLE_TO_REMOVE_REPLACED, ProcessSaveGate, SaveCapability, SaveExecution, SaveOutcome,
+    SaveRequest, SaveRequestId, SaveResult, Session, SessionGeneration, SessionId, SkillSnapshot,
+    VerifiedBaseline, execute_save, handle_replace_error,
+};
+
+/// Win32 API error capturing `GetLastError()` immediately at the failing call site.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{api} failed with Win32 error {code}")]
+pub struct Win32Error {
+    pub code: u32,
+    pub api: &'static str,
+}
+
+impl Win32Error {
+    pub const fn new(code: u32, api: &'static str) -> Self {
+        Self { code, api }
+    }
+}
+
+/// General application-layer error.
+#[derive(Debug, Error)]
+pub enum AppError {
+    #[error(transparent)]
+    Core(#[from] CoreError),
+
+    #[error("I/O error: {0}")]
+    Io(String),
+
+    #[error("file state indeterminate (Win32 error {code}): {message}")]
+    IndeterminateFile { code: u32, message: String },
+
+    #[error("could not allocate an unused backup filename in destination directory")]
+    BackupAllocationFailed,
+}
+
+/// Structured failure outcomes of [`Session::save_as`].
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum SaveFailure {
+    #[error("save blocked by current capability state: {0:?}")]
+    SaveBlockedByCapability(SaveCapability),
+
+    #[error("refused to overwrite the initial original character sheet")]
+    OriginalOverwriteRejected,
+
+    #[error("destination already exists and requires explicit overwrite confirmation")]
+    OverwriteConfirmationRequired,
+
+    #[error("destination state is indeterminate (Win32 error {code}): {message}")]
+    IndeterminateTarget { code: u32, message: String },
+
+    #[error("destination changed externally before publish")]
+    ExternalUpdateBeforePublish,
+
+    #[error("session generation changed before publish; save aborted without writing")]
+    GenerationChangedBeforePublish,
+
+    #[error("save request does not match this session's active in-flight save")]
+    MismatchedSaveRequest,
+
+    #[error("save result does not match this session's active in-flight save")]
+    MismatchedSaveResult,
+
+    #[error("save aborted before publish: {0}")]
+    PrePublishAborted(String),
+
+    #[error("save outcome is uncertain (process save disabled): {cause}")]
+    Uncertain {
+        cause: String,
+        preserved_paths: Vec<PathBuf>,
+    },
+}

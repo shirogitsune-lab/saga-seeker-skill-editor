@@ -11,6 +11,8 @@ Before changing code, read these files in order:
 2. `docs/HANDOFF.md` for the current product and implementation state.
 3. Relevant decisions under `docs/adr/`.
 4. `README.md` for user-facing behavior and commands.
+5. For the Rust migration experiment, read [the restart guide](docs/rust-migration/README.md) before touching the worktree. Follow its links to the approved phase, trial limits and outstanding evidence.
+6. Read [the shared knowledge base index](vault/index.md) and the notes relevant to your task, then verify older summaries against primary sources.
 
 Treat the implementation and tests as the final authority when documentation disagrees.
 Surface the disagreement before changing behavior.
@@ -45,7 +47,13 @@ Surface the disagreement before changing behavior.
 
 Do not move HTML editing semantics into GUI widgets. GUI code should collect intent and delegate rendering to `core`.
 
-## Development Workflow
+## Rust experiment workflow
+
+Use the existing `experimental/rust-gpui` worktree and Draft PR #13. Coordinate a single writer before editing. Verify branch, local and remote revisions, pending files, toolchain and current authorization using the restart guide. A recorded decision does not grant permission to execute a later phase. Stop at the approved boundary or an applicable trial stop condition. Keep the Python product, private inputs and distribution workflows separate from the synthetic experiments.
+
+At each major handoff, verify that Git and the guide alone identify completed work, remaining checks, risks, approval boundaries and the next action. Document reproducible commands and evidence without private paths. Keep shared rules here. Tool-specific entry points should link here. If optional skills are unavailable, perform equivalent planning, focused tests, verification and independent review under these same rules.
+
+## Python product development workflow
 
 Install the project environment:
 
@@ -102,6 +110,17 @@ git check-ignore .venv dist work tests/private_fixtures
 
 Stop if real HTML, private fixtures, generated EXEs, `dist`, `build`, `work`, or `.venv` are staged.
 Do not invent Git identity settings. Releases use semantic version tags and include onefile, onedir ZIP, and `SHA256SUMS.txt`.
+
+## Shared Knowledge Base (`vault/`) and GitHub-Centered Audit Workflow
+
+This repository maintains a GitHub-shared OKF v0.3 knowledge base under `vault/`. Follow these shared rules alongside the safety and approval rules above:
+
+1. **Roles**: Gemini handles implementation, local verification, primary/vault updates, regular commits/pushes to `experimental/rust-gpui` within approved phases, and **confirming GitHub Actions launch** for the pushed SHA, then stops and reports completion. Gemini does **not** wait for CI completion, poll CI, parse CI logs, verify CI Artifacts, re-run CI, or auto-fix CI failures. GPT handles waiting for CI completion, checking final CI results, parsing job logs, downloading/verifying Artifacts, independently auditing the exact GitHub commit SHA (diff, implementation, tests, CI, docs, vault, supply chain), issuing fix instructions, and recommending phase transitions. The developer makes phase-transition, design-change, license-policy, publication, and release decisions.
+2. **Continuous approval vs individual gates**: Within an approved phase (currently R3-S3 on `experimental/rust-gpui`; R3-S1 formally passed at `d31748e`, R3-S2 formally passed at `39490bc`), regular implementation, audit fixes, tests, CI maintenance, doc/vault sync, and normal commits/pushes to `experimental/rust-gpui` are continuously approved. Individual developer approval is still required for phase formal pass (R3-S3 pass), moving to R3-S4+, changing approved designs/specs/safety contracts, adding major dependencies, license changes beyond the approved scope, publishing private assets, `main` operations, force push/history rewrite, deleting remote branches, un-drafting or editing PR #13 title/body, tags, GitHub Releases, or modifying legacy releases.
+3. **Start of work**: Verify the branch, `HEAD`, remote tracking state, approved scope, and unresolved audit items. Follow links from relevant vault notes to primary sources and verify older summaries against primary sources. When resuming after GPT's independent audit, apply only the findings and instructions issued from that audit.
+4. **Synchronization**: Whenever implementation, design decisions, compatibility contracts, failure causes, test conditions, audit status, estimates, or licensing conditions change, update primary documents, affected vault notes, indexes, and `vault/log.md` in the same unit of work. Do not create empty log entries when no knowledge changed.
+5. **Strict status separation**: Strictly distinguish historical audit baselines, locally implemented, locally verified, pushed to GitHub, GitHub Actions passed, independently audited by GPT, and developer-formally-approved states. Never mark an item as GPT-audited until GPT's re-audit is complete.
+6. **Public/private boundaries**: Keep `vault/` fully navigable via standard GitHub Markdown and relative links, and keep all audit evidence obtainable from GitHub (tracked docs + sanitized CI Artifacts + Job Summary). Preserve a single writer, explicit `git add <paths>`, and never commit or upload `vault/raw/`, `vault/wiki/entities/`, `.obsidian/`, `.ingest_cache.json`, raw logs, personal paths/usernames, private sheets, private voice CSV, or unapproved image assets.
 
 ## Documentation Maintenance
 

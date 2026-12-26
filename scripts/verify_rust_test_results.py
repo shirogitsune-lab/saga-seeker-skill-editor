@@ -1,0 +1,385 @@
+#!/usr/bin/env python3
+"""Verify `cargo test --workspace --locked` output against required R3-S1, R3-S2, and R3-S3 acceptance tests (AUD-61).
+
+Prevents false-pass CI runs when required tests are deleted, ignored, skipped, or unparseable.
+Separately tracks R3-S1 (28 tests + 3 compile_fail doctests), R3-S2 (16 tests + S1 regression),
+and R3-S3 (11 tests: AUD-70, AUD-73, 3 catalogs, pre-decode image checks, AUD-74/75 subIcons/voice,
+icon/voiceId patch, S3-09 real 512x512 WebP q90 pipeline, and AUD-77 stage-wise peak memory) and outputs a machine-readable JSON
+summary for dynamic GitHub Actions Job Summary generation.
+
+Usage:
+  python scripts/verify_rust_test_results.py --log work/cargo-test.txt --summary-out work/test-summary.json
+  python scripts/verify_rust_test_results.py --self-test
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
+    "S1-01": (
+        "s1_01_load_synthetic_html_diagnoses_only_mismatched_section",
+        "unsupported_format_version_makes_whole_sheet_readonly",
+        "adr0016_duplicate_json_key_in_profile_makes_only_profile_readonly",
+        "s1_01_and_s1_02_open_edit_save_as_and_verify_on_real_ntfs",
+    ),
+    "S1-02": (
+        "s1_02_core_local_patch_preserves_unedited_bytes_newlines_unknown_keys_and_readonly_section",
+        "empty_profile_value_renders_placeholder_and_reloads_empty",
+        "restoring_baseline_value_clears_dirty_state",
+        "s1_01_and_s1_02_open_edit_save_as_and_verify_on_real_ntfs",
+    ),
+    "S1-03": (
+        "s1_03a_b_c_d_continuous_saves_and_undo_redo_dirty_semantics",
+    ),
+    "S1-04": (
+        "s1_04_differential_comparison_against_isolated_python_v230",
+    ),
+    "S1-05": (
+        "s1_05_ntfs_original_hardlink_lock_external_update_and_new_race",
+        "s1_05_ntfs_restricted_dacl_inheritance_and_access_denied",
+        "s1_05_win32_non_overwriting_rename_rejects_existing_and_cancel_preserves_state",
+        "s1_05_stage7_acl_merge_failure_aborts_without_ignore_retry",
+        "aud_57_overwrite_confirmation_and_destination_protection",
+        "aud_65_initial_original_metadata_protection",
+    ),
+    "S1-06": (
+        "s1_06_replacefilew_partial_failures_1175_1176_1177",
+        "s1_06_stage_8_1_reload_failure_and_stage_8_2_backup_missing_or_unreadable",
+        "s1_06_stage_8_2_toctou_external_update_preserves_backup_and_warns",
+        "s1_06_stage_8_4_backup_delete_failure_after_match_is_warning_not_uncertain",
+        "aud_59_replacefilew_partial_failures_without_backup_lower_level",
+        "aud_59_stage_8_1_reload_io_diag_mismatch_and_original_pin_failure",
+        "aud_59_stage_8_2_backup_verify_interrupted_and_mid_verify_change",
+        "aud_59_stage_8_4_backup_swapped_before_delete_preserves_unrelated_file",
+        "aud_59_cancel_save_request_preserves_all_state",
+        "session::tests::aud_59_diagnostics_match_expected_detects_section_divergence",
+    ),
+    "S1-07": (
+        "s1_07_generation_changes_pre_and_post_publish",
+        "aud_63_stale_save_undo_redo_dirty_and_recovery_transitions",
+        "aud_64_save_request_identity_correlation_and_gate_checks",
+    ),
+    "S2-01": ("s2_01_parse_all_nine_sections_and_accessors",),
+    "S2-02": ("s2_02_per_section_mismatch_and_readonly_isolation",),
+    "S2-03": ("s2_03_duplicate_json_key_detection_all_nine_sections",),
+    "S2-04": ("s2_04_local_patch_preserves_unedited_bytes_and_escapes",),
+    "S2-05": ("s2_05_name_and_profile_multi_edit_and_continuous_save",),
+    "S2-06": ("s2_06_skills_classification_id_repair_and_reorder",),
+    "S2-07": ("s2_07_personalities_independent_of_skills_and_patching",),
+    "S2-08": ("s2_08_memories_display_boundary_limits_and_tags",),
+    "S2-09": ("s2_09_status_structure_and_local_patch",),
+    "S2-10": ("s2_10_icon_subicons_voice_preservation",),
+    "S2-11": ("s2_11_survey_319_synthetic_regression_suite",),
+    "S2-12": ("s2_12_differential_comparison_all_sections_against_v230",),
+    "S2-13": (
+        "s2_13_multi_section_session_undo_redo_dirty_and_stale_save",
+        "aud_69_post_save_undo_redo_and_delayed_skill_save",
+        "aud_72_skill_id_repair_history_and_post_save_undo",
+    ),
+    "S2-14": ("s2_14_invalid_inputs_bounds_and_patch_conflicts",),
+    "S3-01": ("s3_01_aud70_v230_diff_skills_personalities_and_memory_boundary",),
+    "S3-03": ("aud_73_null_and_duplicate_skill_id_repair_and_repeated_undo",),
+    "S3-04": ("s3_04_default_skills_and_personality_catalogs",),
+    "S3-05": ("s3_05_voice_catalog_csv_bounds_and_validation",),
+    "S3-06": ("s3_06_image_pre_decode_bounds_exif_and_crop_validation",),
+    "S3-07": (
+        "s3_07_sub_icons_validation_and_local_patch",
+        "aud_74_simultaneous_voice_and_sub_icons_removal",
+        "aud_75_sub_icons_load_validation_and_unknown_key_preservation",
+    ),
+    "S3-08": ("s3_08_main_icon_png_preservation_and_webp_replacement_and_voice_patch",),
+    "S3-09": (
+        "s3_09_real_image_decode_exif_crop_and_512_webp_q90",
+        "aud_77_stage_peak_memory_and_16bit_pre_decode_rejection",
+    ),
+    "S4-01": ("s4_01_markdown_v2_export_all_memories_and_special_chars",),
+    "S4-02": ("s4_02_markdown_8_classifications_bounds_utf8_and_legacy_consent",),
+    "S4-03": ("s4_03_new_blank_and_markdown_sheet_generation_and_reload",),
+    "S4-04": ("s4_04_differential_comparison_markdown_and_new_sheet_against_v230",),
+    "S4-05": ("s4_05_session_unsaved_markdown_export_preview_failure_and_save_new_sheet",),
+}
+
+S1_GROUPS = ("S1-01", "S1-02", "S1-03", "S1-04", "S1-05", "S1-06", "S1-07")
+S2_GROUPS = (
+    "S2-01",
+    "S2-02",
+    "S2-03",
+    "S2-04",
+    "S2-05",
+    "S2-06",
+    "S2-07",
+    "S2-08",
+    "S2-09",
+    "S2-10",
+    "S2-11",
+    "S2-12",
+    "S2-13",
+    "S2-14",
+)
+S3_GROUPS = ("S3-01", "S3-03", "S3-04", "S3-05", "S3-06", "S3-07", "S3-08", "S3-09")
+S4_GROUPS = ("S4-01", "S4-02", "S4-03", "S4-04", "S4-05")
+
+REQUIRED_COMPILE_FAIL_DOCTESTS = 3
+DOCTEST_COMPILE_FAIL_RE = re.compile(
+    r"^test\s+.+session\.rs\s+-\s+session::(?:SaveRequest|SaveResult)\s+\(line\s+\d+\)\s+-\s+compile fail\s+\.\.\.\s+(ok|FAILED|ignored)"
+)
+
+TEST_LINE_RE = re.compile(r"^test\s+([A-Za-z0-9_:]+)\s+\.\.\.\s+(ok|FAILED|ignored)(?:\s|$)")
+RESULT_LINE_RE = re.compile(
+    r"^test result:\s+(ok|FAILED)\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored;"
+)
+
+
+def read_text_auto(path: Path) -> str:
+    raw = path.read_bytes()
+    if raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
+        return raw.decode("utf-16")
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw.decode("utf-8-sig")
+    return raw.decode("utf-8")
+
+
+def verify_test_log(text: str) -> tuple[dict, list[str]]:
+    errors: list[str] = []
+    observed: dict[str, str] = {}
+    compile_fail_ok = 0
+    passed = 0
+    failed = 0
+    ignored = 0
+    result_blocks = 0
+
+    for line in text.splitlines():
+        s = line.strip()
+        m_doc = DOCTEST_COMPILE_FAIL_RE.match(s)
+        if m_doc:
+            if m_doc.group(1) == "ok":
+                compile_fail_ok += 1
+            else:
+                errors.append(f"[doctest-not-ok] compile_fail doctest not ok: {s}")
+            continue
+        m_test = TEST_LINE_RE.match(s)
+        if m_test:
+            observed[m_test.group(1)] = m_test.group(2)
+            continue
+        m_res = RESULT_LINE_RE.match(s)
+        if m_res:
+            result_blocks += 1
+            passed += int(m_res.group(2))
+            failed += int(m_res.group(3))
+            ignored += int(m_res.group(4))
+
+    if result_blocks == 0:
+        errors.append("[test-parse] no 'test result:' summary lines found in cargo test output")
+
+    required_all = sorted({name for names in REQUIRED_TESTS.values() for name in names})
+    missing: list[str] = []
+    not_ok: list[str] = []
+    group_status: dict[str, str] = {}
+
+    for group, names in REQUIRED_TESTS.items():
+        group_missing = [n for n in names if n not in observed]
+        group_bad = [f"{n}({observed[n]})" for n in names if n in observed and observed[n] != "ok"]
+        if group_missing or group_bad:
+            group_status[group] = "失敗"
+        else:
+            group_status[group] = "成功"
+
+    # S2-15 verifies R3-S1 regression suite (all S1-01..S1-07 + 3 compile_fail doctests).
+    s1_all_ok = (
+        all(group_status.get(g) == "成功" for g in S1_GROUPS)
+        and compile_fail_ok >= REQUIRED_COMPILE_FAIL_DOCTESTS
+    )
+    group_status["S2-15"] = "成功" if s1_all_ok else "失敗"
+
+    s1_req_names = sorted({n for g in S1_GROUPS for n in REQUIRED_TESTS[g]})
+    s2_req_names = sorted({n for g in S2_GROUPS for n in REQUIRED_TESTS[g]})
+    s3_req_names = sorted({n for g in S3_GROUPS for n in REQUIRED_TESTS[g]})
+    s4_req_names = sorted({n for g in S4_GROUPS for n in REQUIRED_TESTS[g]})
+    s1_passed = sum(1 for n in s1_req_names if observed.get(n) == "ok")
+    s2_passed = sum(1 for n in s2_req_names if observed.get(n) == "ok")
+    s3_passed = sum(1 for n in s3_req_names if observed.get(n) == "ok")
+    s4_passed = sum(1 for n in s4_req_names if observed.get(n) == "ok")
+
+    for req in required_all:
+        if req not in observed:
+            missing.append(req)
+        elif observed[req] != "ok":
+            not_ok.append(f"{req}={observed[req]}")
+
+    if missing:
+        errors.append(f"[test-missing] missing required tests: {', '.join(missing)}")
+    if not_ok:
+        errors.append(f"[test-not-ok] required tests not ok: {', '.join(not_ok)}")
+    if passed == 0:
+        errors.append("[test-zero] zero tests passed")
+    if failed != 0:
+        errors.append(f"[test-failed] {failed} test(s) failed")
+    if ignored != 0:
+        errors.append(f"[test-ignored] {ignored} test(s) ignored")
+    if compile_fail_ok < REQUIRED_COMPILE_FAIL_DOCTESTS:
+        errors.append(
+            f"[doctest-missing] expected >= {REQUIRED_COMPILE_FAIL_DOCTESTS} ownership compile_fail doctests, observed {compile_fail_ok}"
+        )
+
+    summary = {
+        "ok": len(errors) == 0,
+        "passed": passed,
+        "failed": failed,
+        "ignored": ignored,
+        "required_total": len(required_all),
+        "required_passed": len(required_all) - len(missing) - len(not_ok),
+        "s1_required_total": len(s1_req_names),
+        "s1_required_passed": s1_passed,
+        "s2_required_total": len(s2_req_names),
+        "s2_required_passed": s2_passed,
+        "s3_required_total": len(s3_req_names),
+        "s3_required_passed": s3_passed,
+        "s4_required_total": len(s4_req_names),
+        "s4_required_passed": s4_passed,
+        "compile_fail_doctests_ok": compile_fail_ok,
+        "missing_required": missing,
+        "not_ok_required": not_ok,
+        "groups": group_status,
+        "errors": errors,
+    }
+    return summary, errors
+
+
+def run_self_test() -> int:
+    required_all = sorted({name for names in REQUIRED_TESTS.values() for name in names})
+    doctest_lines = [
+        "test crates\\sheet-app\\src\\session.rs - session::SaveRequest (line 184) - compile fail ... ok",
+        "test crates\\sheet-app\\src\\session.rs - session::SaveRequest (line 193) - compile fail ... ok",
+        "test crates\\sheet-app\\src\\session.rs - session::SaveResult (line 271) - compile fail ... ok",
+    ]
+    good_lines = [f"test {n} ... ok" for n in required_all] + doctest_lines
+    good_lines.append(
+        f"test result: ok. {len(required_all) + len(doctest_lines)} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+    )
+    summary, errs = verify_test_log("\n".join(good_lines))
+    if errs or not summary["ok"]:
+        print(f"SELF_TEST_FAILED(clean): {errs}", file=sys.stderr)
+        return 1
+
+    # 1. Missing a required test (e.g. S1-04 deleted)
+    missing_lines = [f"test {n} ... ok" for n in required_all if "s1_04" not in n] + doctest_lines
+    missing_lines.append(f"test result: ok. {len(missing_lines)} passed; 0 failed; 0 ignored;")
+    _, errs_m = verify_test_log("\n".join(missing_lines))
+    if not any("[test-missing]" in e for e in errs_m):
+        print(f"SELF_TEST_FAILED(missing required not detected): {errs_m}", file=sys.stderr)
+        return 1
+
+    # 2. Required test ignored
+    ignored_lines = [
+        f"test {n} ... ignored" if "s1_05_ntfs_restricted_dacl" in n else f"test {n} ... ok"
+        for n in required_all
+    ] + doctest_lines
+    ignored_lines.append(f"test result: ok. {len(required_all) + len(doctest_lines) - 1} passed; 0 failed; 1 ignored;")
+    _, errs_i = verify_test_log("\n".join(ignored_lines))
+    if not any("[test-ignored]" in e for e in errs_i) or not any("[test-not-ok]" in e for e in errs_i):
+        print(f"SELF_TEST_FAILED(ignored test not detected): {errs_i}", file=sys.stderr)
+        return 1
+
+    # 3. Missing compile_fail doctests must fail
+    no_doc_lines = [f"test {n} ... ok" for n in required_all]
+    no_doc_lines.append(f"test result: ok. {len(required_all)} passed; 0 failed; 0 ignored;")
+    _, errs_d = verify_test_log("\n".join(no_doc_lines))
+    if not any("[doctest-missing]" in e for e in errs_d):
+        print(f"SELF_TEST_FAILED(missing doctests not detected): {errs_d}", file=sys.stderr)
+        return 1
+
+    # 4. Unparseable / empty log
+    _, errs_p = verify_test_log("build failed before running tests\n")
+    if not any("[test-parse]" in e for e in errs_p):
+        print(f"SELF_TEST_FAILED(unparseable log not detected): {errs_p}", file=sys.stderr)
+        return 1
+
+    # 5. Missing an S2 required test (e.g. S2-12 v2.3.0 diff deleted)
+    missing_s2 = [f"test {n} ... ok" for n in required_all if "s2_12" not in n] + doctest_lines
+    missing_s2.append(f"test result: ok. {len(missing_s2)} passed; 0 failed; 0 ignored;")
+    s2_sum, errs_s2 = verify_test_log("\n".join(missing_s2))
+    if not any("[test-missing]" in e and "s2_12" in e for e in errs_s2) or s2_sum["groups"]["S2-12"] != "失敗":
+        print(f"SELF_TEST_FAILED(missing S2 required not detected): {errs_s2}", file=sys.stderr)
+        return 1
+
+    # 6. Missing AUD-69 post-save Undo/Redo regression test under S2-13
+    missing_aud69 = [f"test {n} ... ok" for n in required_all if "aud_69" not in n] + doctest_lines
+    missing_aud69.append(f"test result: ok. {len(missing_aud69)} passed; 0 failed; 0 ignored;")
+    a69_sum, errs_a69 = verify_test_log("\n".join(missing_aud69))
+    if not any("[test-missing]" in e and "aud_69" in e for e in errs_a69) or a69_sum["groups"]["S2-13"] != "失敗":
+        print(f"SELF_TEST_FAILED(missing AUD-69 required not detected): {errs_a69}", file=sys.stderr)
+        return 1
+
+    # 7. Missing AUD-72 skill ID repair regression test under S2-13
+    missing_aud72 = [f"test {n} ... ok" for n in required_all if "aud_72" not in n] + doctest_lines
+    missing_aud72.append(f"test result: ok. {len(missing_aud72)} passed; 0 failed; 0 ignored;")
+    a72_sum, errs_a72 = verify_test_log("\n".join(missing_aud72))
+    if not any("[test-missing]" in e and "aud_72" in e for e in errs_a72) or a72_sum["groups"]["S2-13"] != "失敗":
+        print(f"SELF_TEST_FAILED(missing AUD-72 required not detected): {errs_a72}", file=sys.stderr)
+        return 1
+
+    # 8. Missing R3-S3 test (e.g. S3-06 image pre-decode bounds)
+    missing_s3 = [f"test {n} ... ok" for n in required_all if "s3_06" not in n] + doctest_lines
+    missing_s3.append(f"test result: ok. {len(missing_s3)} passed; 0 failed; 0 ignored;")
+    s3_sum, errs_s3 = verify_test_log("\n".join(missing_s3))
+    if not any("[test-missing]" in e and "s3_06" in e for e in errs_s3) or s3_sum["groups"]["S3-06"] != "失敗":
+        print(f"SELF_TEST_FAILED(missing S3 required not detected): {errs_s3}", file=sys.stderr)
+        return 1
+
+    # 9. Missing S3-09 / AUD-74 / AUD-75 / AUD-77 / S4-04 tests must fail their groups
+    for needle, group in (
+        ("s3_09", "S3-09"),
+        ("aud_74", "S3-07"),
+        ("aud_75", "S3-07"),
+        ("aud_77", "S3-09"),
+        ("s4_04", "S4-04"),
+    ):
+        missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
+        missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
+        c_sum, errs_c = verify_test_log("\n".join(missing_case))
+        if not any("[test-missing]" in e and needle in e for e in errs_c) or c_sum["groups"][group] != "失敗":
+            print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
+            return 1
+
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (12/12 cases passed)")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Verify Rust cargo test output (AUD-61)")
+    parser.add_argument("--log", type=Path, help="Path to captured cargo test output")
+    parser.add_argument("--summary-out", type=Path, help="Optional path to write JSON summary")
+    parser.add_argument("--self-test", action="store_true", help="Run self-tests")
+    args = parser.parse_args()
+
+    if args.self_test:
+        return run_self_test()
+
+    if not args.log:
+        parser.error("--log is required unless --self-test is set")
+
+    summary, errors = verify_test_log(read_text_auto(args.log))
+    if args.summary_out:
+        args.summary_out.parent.mkdir(parents=True, exist_ok=True)
+        args.summary_out.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    if errors:
+        print("VERIFY_RUST_TEST_RESULTS_FAILED:", file=sys.stderr)
+        for e in errors:
+            print("  -", e, file=sys.stderr)
+        return 1
+
+    print(
+        f"VERIFY_RUST_TEST_RESULTS_OK: passed={summary['passed']} failed={summary['failed']} "
+        f"ignored={summary['ignored']} required={summary['required_passed']}/{summary['required_total']}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

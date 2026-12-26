@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/sheet-core",
+    "crates/sheet-app",
+    "crates/sheet-desktop",
+]
+
+[workspace.package]
+version = "0.0.0-r3-s1"
+edition = "2024"
+rust-version = "1.100.1"
+license = "AGPL-3.0-only"
+publish = false
+
+[workspace.dependencies]
+sheet-core = { path = "crates/sheet-core" }
+sheet-app = { path = "crates/sheet-app" }
+thiserror = "2.0.12"
+sha2 = "0.10.8"
+windows-sys = { version = "0.59.0", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+webp = { version = "0.3", default-features = false }

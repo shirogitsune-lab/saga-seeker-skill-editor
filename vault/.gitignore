@@ -1,0 +1,15 @@
+# Vault-local exclusions (mirrors root .gitignore)
+raw/
+wiki/entities/
+.obsidian/
+.knowledge-compiler/
+.ingest_cache.json
+.trash/
+bases/
+exports/
+GEMINI.md
+**/*.graph.html
+**/*.tmp
+**/*.cache
+__pycache__/
+.DS_Store

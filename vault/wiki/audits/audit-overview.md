@@ -1,0 +1,76 @@
+---
+title: "AUD-01〜79 全体台帳"
+type: concept
+status: active
+generated: 2026-12-26
+tags:
+  - audits/overview
+  - aud/01-46
+sources:
+  - id: trial-md
+    resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/blob/18c410a276e1819d6c4476f374b084ab9fec6c32/docs/rust-migration/trial.md"
+  - id: r2-design
+    resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/blob/18c410a276e1819d6c4476f374b084ab9fec6c32/docs/rust-migration/r2-design.md"
+  - id: commit-135d070
+    resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/135d070"
+---
+
+# AUD-01〜79 全体台帳
+
+確認日: 2026-12-26（R3-S3 正式合格基点 SHA `cfd9de372b0d5dfe14cc96433c8452bb31fc7bea` および R3-S4・AUD-76/78/79 反映時点）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
+
+## 監査フェーズ別サマリー
+
+| 範囲 | 対象工程 | 主な公開根拠（コミット / 文書） | 現在の状態 | 詳細ノート |
+|---|---|---|---|---|
+| `AUD-01`〜`09` | R1-B 段階5 | `trial.md`、`reproduce.md`、段階5修正コミット群 | R1-B 段階5 正式合格済み（2026-12-26）。`AUD-04`・`06` は公開文書上に番号単体の個別記録なし | 本ノート下表 |
+| `AUD-10`〜`17` | R1-B 段階6〜8 | `trial.md`、`8095e2b`（段階6〜8合格記録） | 段階6〜8 正式合格済み。`AUD-10`・`12`・`15`・`16`・`17` は公開文書上に番号単体の個別記録なし | 本ノート下表 |
+| `AUD-18`〜`25` | R1-B 性能・代表画面 | `1c87fd2`・`bf5edcd`・`644179c`、`trial.md` | 版C正式合格・版D参照版として R1-B 完了。`AUD-19` はコミット題名のみ公開根拠あり | 本ノート下表 |
+| `AUD-26`〜`33` | R1-B 完了・R2 開始 | `d04bc38`・`16b7851`・`135d070`、`trial.md` | R1-B 試作範囲で正式合格済み（後続の CI 自己試験は AUD-41 参照） | 本ノート下表 |
+| `AUD-34`〜`40` | R1-B 自己試験・R2 設計 | `49ab59a`・`09d1a7d`・`1736852` | 修正済み・独立再監査で AUD-41〜46 が追加指摘 | [AUD-34〜40 記録](AUD-34-40.md) |
+| `AUD-41`〜`46` | R1-B CI・R2 補完 | `fc59dc3`・`2753433`・`18c410a`・`20750f8` | AUD-41 は `20750f8` の [Rust R0 #28 (`51910577203`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51910577203) 全 4 ジョブ成功で解決済み。AUD-42〜46 は R2 設計として正式合格（製品試験は R3-S1 対象） | [AUD-41〜46 記録](AUD-41-46.md) |
+| `AUD-47`〜`52` | Vault 整合性・保存段階 8 統一 | `3a7a479`・`64bb3a6`・`scripts/check_vault_consistency.py`・`vault/` | GPT 監査で AUD-47〜49・51 修正と AUD-52 設計が合格。AUD-50 は現行内容一致を確認し検査不足を AUD-53 へ移管 | [AUD-47〜52 記録](AUD-47-52.md) |
+| `AUD-53`〜`54` | ID 単位双方向検査・状態同期 | `f3d3f16`、`scripts/check_vault_consistency.py`・正本・`vault/` | **AUD-53 は GPT 独立監査合格**。AUD-54 の残件（AGPL 未発効記述等）は AUD-62 で修正 | [AUD-53〜54 記録](AUD-53-54.md) |
+| `AUD-55`〜`56` | 公開用成果物サニタイズ・製品用 CI | `553f55f`・`0290fe5`・`11fd35a`、`scripts/sanitize_rust_audit.py`・`.github/workflows/rust-product.yml` | Rust Product CI #5・#6 で 18 試験合格・成果物 20 件 SHA 一致確認。残件（NOTICE 厳密照合・動的 Job Summary・必須試験名検査）を AUD-61 で修正 | [AUD-55〜56 記録](AUD-55-56.md) |
+| `AUD-57`〜`62` | 保存先保護・実世代管理・障害試験・v2.3.0 固定・CI/監査強化・文書同期 | `f33219f`・`c0396e6`・`2a5e2b7`・`af3d275`・`84bb9ec`・`190f35b` | **AUD-59〜62 は GPT 独立監査合格**。AUD-57 残件を AUD-65、AUD-58 残件を AUD-63・64 へ移管 | [AUD-57〜62 記録](AUD-57-62.md) |
+| `AUD-63`〜`65` | 結果反映前 Undo 未保存判定・保存要求識別/所有権・初回原本フルメタデータ照合 | `70c677c`・`5e73cfd`・`ff99ed2`・`b5bcd8d`・`d31748e` | **GPT 独立監査合格・R3-S1 正式合格**（Rust Product CI #9・#10 全 31 試験合格、通常 CI #95 Python 996 試験合格） | [AUD-63〜65 記録](AUD-63-65.md) |
+| `AUD-66`〜`68` | 誤配送回収（R4 継続）・原本読込競合記述（AUD-67 確認済み）・Node.js 20 警告（AUD-68 確認済み） | `ee33642`・`de0d19c`・`platform/windows.rs`・`.github/workflows/rust-product.yml` | AUD-67・68 は基点 `5225813`（CI #11・#12）で確認済み、AUD-66 は R4 実装前まで継続 | [AUD-66〜68 記録](AUD-66-68.md) |
+| `AUD-69`〜`71` | 保存後 Undo・遅延スキル保存（AUD-69）、S2-12 比較拡張（AUD-70）、Vault S2 機械検査拡張（AUD-71） | `2b382c5`・`7271e01`・`session.rs`・`s2_session_multi_section.rs` | AUD-69 の通常スキル・思い出・遅延保存・複数区画回帰は基点 `7271e01`（CI #13・#14・#97）で確認済み。ID 修復経路は AUD-72 へ分離。AUD-70・71 は R3-S3 初期移管を維持 | [AUD-69〜71 記録](AUD-69-71.md) |
+| `AUD-72` | スキル ID 修復時の履歴整合・同一枠非再採番・保存後 Undo 保護 | `9046ec9`・`39490bc`・`docs/adr/0003-classify-skills-and-repair-ids-conservatively.md` | **正式採用・R3-S2 正式合格**（CI #15・#16 各 47 件成功、成果物 20 件 SHA 一致、CI #98 Python 498×2 成功）。追加試験 AUD-73 は基点 `fc04c0f`（CI #17・#18）で回帰維持確認済み | [AUD-72 記録](AUD-72.md) |
+| `AUD-74`〜`76` | `voiceId`/`subIcons` 同時削除（AUD-74）、`subIcons` 読込検証と未知キー保持（AUD-75）、S2/S3 関数名機械照合の R3-S4 移管（AUD-76）＋案 A 承認・S3-09 | `f683875`・`4d788f5`・`95bec70`・`e3e25ea` | 基点 `e3e25ea`（CI #19・#20 各 57 件成功・成果物 20 件 SHA 一致、CI #100 Python 498×2 成功）で AUD-74・75・S3-09 変換経路を確認済み。AUD-76 は R3-S4 初期へ移管済み | [AUD-74〜76 記録](AUD-74-76.md) |
+| `AUD-77`〜`79` | 画像パイプライン 256 MiB 段階別見積もり整合（AUD-77 確認済み・R3-S3 正式合格）、上流 `libwebp` 権利表示・PE/WebP 成果物化（AUD-78）、`MemoryLimitExceeded` 型識別補強（AUD-79） | `4ab82f6`・`cfd9de3`・`ff5c77b`・`c97d515`・`d6ab35e` | AUD-77 は基点 `cfd9de3`（CI #21・#22 各 58 件成功）で確認済み・**R3-S3 正式合格**。AUD-76・78・79 は R3-S4 初期で修正・ローカル検証済み（**独立監査待ち**） | [AUD-77〜78 記録](AUD-77-78.md) |
+
+## 公開根拠が残る初期監査（AUD-01〜33）の要点
+
+| 番号群 | 公開文書・コミットで確認できる要点 | 独立再監査・状態 |
+|---|---|---|
+| `AUD-01`〜`03`・`05`・`07`〜`09` | CI への R1-B 通常試験追加、`SaveUncertain` UI 制御、終了時保存回帰試験、固定待機改善、再現手順と終了確認文言の整備（`trial.md` / `reproduce.md`） | R1-B 段階5 正式合格済み（`AUD-07` Draft PR 本文更新は保留） |
+| `AUD-11`・`13`・`14` | 段階6〜8 の計測・依存・配布検証に関する記録（`trial.md` / `8095e2b`） | 段階6〜8 正式合格済み（環境制約の未確認項目は後続工程へ移管） |
+| `AUD-18`・`20`〜`25` | 逐次 CSV 追記・EXE ハッシュ照合（`1c87fd2`）、既存 CSV 保護・詳細時刻記録・引数分離（`bf5edcd`）、版C画像と A/B・B/C 交互比較（`644179c`） | R1-B 試作範囲で完了（`AUD-20` 拡張計測は `16b7851` で補完） |
+| `AUD-26`〜`29` | EXE 照合起動・復旧控え全文検証・採取時刻統一・CI 自己試験追加（`d04bc38`） | 実装・記録済み（CI 自己試験の異常系は後続で `AUD-41` へ継続） |
+| `AUD-30`〜`33` | 厳格世代・UTF-8 バイト検証（`16b7851`）、R1-B 正式合格・6工程移管台帳・R2 開始記録（`135d070`） | R1-B 正式合格済み・残件を 6 工程へ移管 |
+
+## 公開根拠が不足している監査番号（推測なし）
+
+以下の番号は、基点 SHA `18c410a276e1819d6c4476f374b084ab9fec6c32` の追跡済み Markdown 文書に番号単体の個別記録が存在しない（またはコミット題名のみ）。内容・合否の推測は行わない。
+
+- **`AUD-04`・`AUD-06`**: 追跡済み Markdown 文書に個別 ID 記載なし（段階5の二窓試験・運用文書分離に対応するとみられる履歴はあるが、番号対応の公開ログが不足）。
+- **`AUD-10`・`AUD-12`・`AUD-15`・`AUD-16`・`AUD-17`**: 追跡済み Markdown 文書およびコミット題名に番号単体の公開根拠なし。
+- **`AUD-19`**: コミット [`1c87fd2`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/1c87fd2) の題名（`AUD-18・19・20対応の逐次CSV追記とEXEハッシュ検証を追加`）に番号記載のみ。個別項目の詳細ログは追跡済み文書に未掲載。
+
+## 関連ノート
+
+- [AUD-34〜40 監査記録](AUD-34-40.md)
+- [AUD-41〜46 監査記録](AUD-41-46.md)
+- [AUD-47〜52 監査記録](AUD-47-52.md)
+- [AUD-53〜54 監査記録](AUD-53-54.md)
+- [AUD-55〜56 監査記録](AUD-55-56.md)
+- [AUD-57〜62 監査記録](AUD-57-62.md)
+- [AUD-63〜65 監査記録](AUD-63-65.md)
+- [AUD-66〜68 移管・改善記録](AUD-66-68.md)
+- [AUD-69〜71 監査記録・移管台帳](AUD-69-71.md)
+- [AUD-72 監査記録](AUD-72.md)
+- [AUD-74〜76 監査記録および S3-09 実装記録](AUD-74-76.md)
+- [AUD-77〜78 監査記録](AUD-77-78.md)
+- [試験ID・再現手順・CIマトリクス](../testing/test-and-ci-matrix.md)
+- [移行状況と R3-S1 計画](../roadmap/migration-status-and-r3-s1.md)

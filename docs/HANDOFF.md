@@ -515,6 +515,7 @@ The game-derived names and definition data in `data/personality_keywords.csv` an
 - The README currently describes onefile as the usual download. Both onefile and onedir are valid; future wording may present them as convenience versus startup/operational trade-offs.
 - Phase 0 through Phase 6 implementation is present. Do not import private
   round-trip files, reports, or embedded images into the repository.
+- For the separate v3 Rust migration track on `experimental/rust-gpui` ([Draft PR #13](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/pull/13)), follow [docs/rust-migration/README.md](rust-migration/README.md) and `AGENTS.md`. Under the 2026-12-26 GitHub-centered audit workflow, Gemini stops after pushing and confirming GitHub Actions launch, while GPT waits for CI completion, inspects logs/Artifacts, and conducts the independent audit. As of 2026-12-26, R3-S1 (`d31748e`) and R3-S2 (`39490bc`, adopting AUD-72 post-save Undo restriction) are formally passed; R3-S3 (AUD-70/71/73, 3 catalogs, and image validation/patching) is in progress with major image-codec dependencies held for developer approval, and AUD-66 + GUI Undo-rejection guidance are tracked for R4.
 
 ## New Task Startup Checklist
 

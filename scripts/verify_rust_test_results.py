@@ -97,6 +97,11 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "s3_09_real_image_decode_exif_crop_and_512_webp_q90",
         "aud_77_stage_peak_memory_and_16bit_pre_decode_rejection",
     ),
+    "S4-01": ("s4_01_markdown_v2_export_all_memories_and_special_chars",),
+    "S4-02": ("s4_02_markdown_8_classifications_bounds_utf8_and_legacy_consent",),
+    "S4-03": ("s4_03_new_blank_and_markdown_sheet_generation_and_reload",),
+    "S4-04": ("s4_04_differential_comparison_markdown_and_new_sheet_against_v230",),
+    "S4-05": ("s4_05_session_unsaved_markdown_export_preview_failure_and_save_new_sheet",),
 }
 
 S1_GROUPS = ("S1-01", "S1-02", "S1-03", "S1-04", "S1-05", "S1-06", "S1-07")
@@ -117,6 +122,7 @@ S2_GROUPS = (
     "S2-14",
 )
 S3_GROUPS = ("S3-01", "S3-03", "S3-04", "S3-05", "S3-06", "S3-07", "S3-08", "S3-09")
+S4_GROUPS = ("S4-01", "S4-02", "S4-03", "S4-04", "S4-05")
 
 REQUIRED_COMPILE_FAIL_DOCTESTS = 3
 DOCTEST_COMPILE_FAIL_RE = re.compile(
@@ -193,9 +199,11 @@ def verify_test_log(text: str) -> tuple[dict, list[str]]:
     s1_req_names = sorted({n for g in S1_GROUPS for n in REQUIRED_TESTS[g]})
     s2_req_names = sorted({n for g in S2_GROUPS for n in REQUIRED_TESTS[g]})
     s3_req_names = sorted({n for g in S3_GROUPS for n in REQUIRED_TESTS[g]})
+    s4_req_names = sorted({n for g in S4_GROUPS for n in REQUIRED_TESTS[g]})
     s1_passed = sum(1 for n in s1_req_names if observed.get(n) == "ok")
     s2_passed = sum(1 for n in s2_req_names if observed.get(n) == "ok")
     s3_passed = sum(1 for n in s3_req_names if observed.get(n) == "ok")
+    s4_passed = sum(1 for n in s4_req_names if observed.get(n) == "ok")
 
     for req in required_all:
         if req not in observed:
@@ -231,6 +239,8 @@ def verify_test_log(text: str) -> tuple[dict, list[str]]:
         "s2_required_passed": s2_passed,
         "s3_required_total": len(s3_req_names),
         "s3_required_passed": s3_passed,
+        "s4_required_total": len(s4_req_names),
+        "s4_required_passed": s4_passed,
         "compile_fail_doctests_ok": compile_fail_ok,
         "missing_required": missing,
         "not_ok_required": not_ok,
@@ -321,12 +331,13 @@ def run_self_test() -> int:
         print(f"SELF_TEST_FAILED(missing S3 required not detected): {errs_s3}", file=sys.stderr)
         return 1
 
-    # 9. Missing S3-09 / AUD-74 / AUD-75 / AUD-77 tests must fail their groups
+    # 9. Missing S3-09 / AUD-74 / AUD-75 / AUD-77 / S4-04 tests must fail their groups
     for needle, group in (
         ("s3_09", "S3-09"),
         ("aud_74", "S3-07"),
         ("aud_75", "S3-07"),
         ("aud_77", "S3-09"),
+        ("s4_04", "S4-04"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -335,7 +346,7 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (11/11 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (12/12 cases passed)")
     return 0
 
 

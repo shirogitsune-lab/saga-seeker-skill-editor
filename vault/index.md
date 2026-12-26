@@ -13,10 +13,10 @@ GitHub 上でこのページを開いた独立監査担当者および開発者�
 | 項目 | 値・状態 |
 |---|---|
 | 対象リポジトリ / ブランチ | `shirogitsune-lab/saga-seeker-skill-editor` / `experimental/rust-gpui`（[Draft PR #13](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/pull/13)） |
-| 確認基点 SHA | [`e3e25ea4ac2b1af6af545bf145f43bde7c89f89b`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/e3e25ea4ac2b1af6af545bf145f43bde7c89f89b)（AUD-77 修正前基点。Rust Product CI #19・#20［PR マージ SHA `342cfc3b`］各 57 件成功・成果物 20 件 SHA 一致、通常 CI #100 Python 3.11・3.13 各 498 件成功） |
-| 現在の工程 | **R1-B**: 試作範囲で正式合格済み。<br>**R2（製品設計）**: 正式合格済み。<br>**R3-S1（安全基盤）**: 正式合格済み（`d31748e`）。<br>**R3-S2（全 9 区画コア・局所パッチ・319 件由来合成回帰）**: 正式合格済み（`39490bc`）。<br>**R3-S3（カタログ・画像処理）**: 案 A 承認済み・AUD-74/75/S3-09 経路は基点 `e3e25ea` で独立監査確認済み。段階別 256 MiB メモリ上限整合（AUD-77）を修正しローカル 58 試験で検証済み（**R3-S3 正式合格保留・独立再監査待ち**）。R3-S4 以降は未承認。 |
-| 最優先の未解決事項 | 1. **R3-S3 独立再監査（AUD-77）および R3-S3 正式合格判断**（[AUD-77〜78 記録](wiki/audits/AUD-77-78.md)）。<br>2. R3-S4 初期移管: **AUD-76**（S2・S3 の ID と試験関数名の機械照合）、**AUD-78**（上流 `libwebp` 権利表示収録および PE インポート・画像容量の CI 成果物化）。<br>3. R4 移管事項: 保存済み ID 修復を取り消せない理由の GUI 案内、追加アイコン編集時の専用 API 使用規約、および AUD-66（複数ウィンドウ・非同期処理実装前）。 |
-| 開発者個別承認待ち | R3-S3 正式合格（GPT 独立再監査後）、R3-S4 以降への移行、設計/仕様変更、追加の主要依存導入、承認範囲を超えるライセンス変更（ルート `LICENSE` 変更等）、`assets/app_icon_v3.png` 公開条件、非公開ボイス CSV（U05）、`main` 操作・PR Draft 解除・タグ/Release。 |
+| 確認基点 SHA | [`cfd9de372b0d5dfe14cc96433c8452bb31fc7bea`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/cfd9de372b0d5dfe14cc96433c8452bb31fc7bea)（R3-S3 正式合格基点。Rust Product CI #21・#22［PR マージ SHA `6ca7ea82`］各 58 件成功・成果物 20 件 SHA 一致、通常 CI #101 Python 3.11・3.13 各 498 件成功） |
+| 現在の工程 | **R1-B〜R3-S3**: 正式合格済み（R3-S1 `d31748e`・R3-S2 `39490bc`・R3-S3 `cfd9de3`）。<br>**R3-S4（AI Markdown v2・新規シート生成）**: 2026-12-26 着手承認。AUD-76・78・79 および `S4-01`〜`S4-05` を実装しローカル 63 試験（v2.3.0 固定 SHA `27b38bf9` との 0 差分比較含む）で検証済み（**独立監査待ち**）。R3-S5 以降は未承認。 |
+| 最優先の未解決事項 | 1. **R3-S4 独立監査（AUD-76・78・79・`S4-01`〜`S4-05`）および R3-S4 正式合格判断**（[r3-s4-plan-and-matrix.md](../docs/rust-migration/r3-s4-plan-and-matrix.md)）。<br>2. R4 移管事項: 保存済み ID 修復を取り消せない理由の GUI 案内、追加アイコン編集時の専用 API 使用規約、および AUD-66（複数ウィンドウ・非同期処理実装前）。 |
+| 開発者個別承認待ち | R3-S4 正式合格（GPT 独立監査後）、R3-S5 以降への移行、設計/仕様変更、追加の主要依存導入、承認範囲を超えるライセンス変更（ルート `LICENSE` 変更等）、`assets/app_icon_v3.png` 公開条件、非公開ボイス CSV（U05）、`main` 操作・PR Draft 解除・タグ/Release。 |
 | 次に確認する箇所 | 1. [AUD-77〜78 監査記録](wiki/audits/AUD-77-78.md)<br>2. [試験ID・再現手順・CI対象SHAマトリクス](wiki/testing/test-and-ci-matrix.md)<br>3. [移行状況と R3-S1/S2/S3 計画](wiki/roadmap/migration-status-and-r3-s1.md) |
 
 ## 運用文書（Vault ルート）

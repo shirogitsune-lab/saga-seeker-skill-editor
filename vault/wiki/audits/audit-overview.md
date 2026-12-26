@@ -1,5 +1,5 @@
 ---
-title: "AUD-01〜78 全体台帳"
+title: "AUD-01〜79 全体台帳"
 type: concept
 status: active
 generated: 2026-12-26
@@ -15,9 +15,9 @@ sources:
     resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/135d070"
 ---
 
-# AUD-01〜78 全体台帳
+# AUD-01〜79 全体台帳
 
-確認日: 2026-12-26（監査基点 SHA `e3e25ea4ac2b1af6af545bf145f43bde7c89f89b` および AUD-77・78 反映時点）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
+確認日: 2026-12-26（R3-S3 正式合格基点 SHA `cfd9de372b0d5dfe14cc96433c8452bb31fc7bea` および R3-S4・AUD-76/78/79 反映時点）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
 
 ## 監査フェーズ別サマリー
 
@@ -38,7 +38,7 @@ sources:
 | `AUD-69`〜`71` | 保存後 Undo・遅延スキル保存（AUD-69）、S2-12 比較拡張（AUD-70）、Vault S2 機械検査拡張（AUD-71） | `2b382c5`・`7271e01`・`session.rs`・`s2_session_multi_section.rs` | AUD-69 の通常スキル・思い出・遅延保存・複数区画回帰は基点 `7271e01`（CI #13・#14・#97）で確認済み。ID 修復経路は AUD-72 へ分離。AUD-70・71 は R3-S3 初期移管を維持 | [AUD-69〜71 記録](AUD-69-71.md) |
 | `AUD-72` | スキル ID 修復時の履歴整合・同一枠非再採番・保存後 Undo 保護 | `9046ec9`・`39490bc`・`docs/adr/0003-classify-skills-and-repair-ids-conservatively.md` | **正式採用・R3-S2 正式合格**（CI #15・#16 各 47 件成功、成果物 20 件 SHA 一致、CI #98 Python 498×2 成功）。追加試験 AUD-73 は基点 `fc04c0f`（CI #17・#18）で回帰維持確認済み | [AUD-72 記録](AUD-72.md) |
 | `AUD-74`〜`76` | `voiceId`/`subIcons` 同時削除（AUD-74）、`subIcons` 読込検証と未知キー保持（AUD-75）、S2/S3 関数名機械照合の R3-S4 移管（AUD-76）＋案 A 承認・S3-09 | `f683875`・`4d788f5`・`95bec70`・`e3e25ea` | 基点 `e3e25ea`（CI #19・#20 各 57 件成功・成果物 20 件 SHA 一致、CI #100 Python 498×2 成功）で AUD-74・75・S3-09 変換経路を確認済み。AUD-76 は R3-S4 初期へ移管済み | [AUD-74〜76 記録](AUD-74-76.md) |
-| `AUD-77`〜`78` | 画像パイプライン同時バッファと 256 MiB 段階別見積もり整合（AUD-77）、上流 `libwebp` 権利表示・ローカル測定成果物化の R3-S4 移管（AUD-78） | `4ab82f6`・`image_check.rs`・`image_pipeline.rs` | AUD-77 はローカル修正・検証済み（**独立再監査待ち**、R3-S3 正式合格保留）。AUD-78 は R3-S4 初期へ移管 | [AUD-77〜78 記録](AUD-77-78.md) |
+| `AUD-77`〜`79` | 画像パイプライン 256 MiB 段階別見積もり整合（AUD-77 確認済み・R3-S3 正式合格）、上流 `libwebp` 権利表示・PE/WebP 成果物化（AUD-78）、`MemoryLimitExceeded` 型識別補強（AUD-79） | `4ab82f6`・`cfd9de3`・`ff5c77b`・`c97d515`・`d6ab35e` | AUD-77 は基点 `cfd9de3`（CI #21・#22 各 58 件成功）で確認済み・**R3-S3 正式合格**。AUD-76・78・79 は R3-S4 初期で修正・ローカル検証済み（**独立監査待ち**） | [AUD-77〜78 記録](AUD-77-78.md) |
 
 ## 公開根拠が残る初期監査（AUD-01〜33）の要点
 

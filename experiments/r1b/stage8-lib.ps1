@@ -25,6 +25,13 @@ public static class Stage8Probe {
 '@
 }
 
+# Canonical initial synthetic profile text from experiments/r1a/check.rs (SAMPLE).
+$script:Stage8InitialSample = "日本語・かな・ｶﾅ・か$([char]0x3099)・$([char]::ConvertFromUtf32(0x20BB7))・$([char]::ConvertFromUtf32(0x1F642))"
+
+function Get-Stage8InitialSample {
+    return $script:Stage8InitialSample
+}
+
 function Get-Stage8Stats {
     param([double[]]$Values)
     $clean = @($Values | Where-Object { $null -ne $_ -and -not [double]::IsNaN($_) } | Sort-Object)
@@ -58,8 +65,8 @@ function Convert-IoCountersResult {
     )
     if (-not $Succeeded) {
         return [pscustomobject]@{
-            WriteIoOps    = $null
-            WriteIoBytes  = $null
+            WriteIoOps     = $null
+            WriteIoBytes   = $null
             IoCounterError = if ($Win32Error -ne 0) { "win32:$Win32Error" } else { 'failed' }
         }
     }
@@ -106,38 +113,58 @@ function Initialize-ExclusiveCsvFile {
     return (Resolve-Path -LiteralPath $Path).Path
 }
 
-function Test-ValidDraftRecord {
+# AUD-27: Full-body, generation, byte-length, and strict UTF-8 draft verification.
+# Distinguishes retryable states (Empty, Incomplete, OldRevision, InvalidHeader)
+# from confirmed mismatch states (BodyMismatch, InvalidUtf8).
+function Test-DraftRecordBytes {
     param(
-        [string]$RawText,
-        [string]$ExpectedSubstring
+        [AllowEmptyCollection()][byte[]]$RawBytes,
+        [uint64]$ExpectedRevision,
+        [AllowEmptyString()][string]$ExpectedBody
     )
-    if ([string]::IsNullOrEmpty($RawText)) { return $false }
-    $utf8 = [Text.UTF8Encoding]::new($false, $true)
-    if ($RawText -cmatch '\A([0-9]{1,19}) ([0-9]{1,7})\n([\s\S]*)\z') {
-        $rev = [uint64]$Matches[1]
-        $declared = [int]$Matches[2]
-        $body = $Matches[3]
-        if ($rev -ge 1 -and $utf8.GetByteCount($body) -eq $declared -and $body.Contains($ExpectedSubstring)) {
-            return $true
-        }
+    if ($null -eq $RawBytes -or $RawBytes.Length -eq 0) {
+        return [pscustomobject]@{ Status = 'Empty'; Retryable = $true; Revision = $null; DeclaredBytes = $null; ActualBytes = 0 }
     }
-    return $false
+    $utf8 = [Text.UTF8Encoding]::new($false, $true)
+    try {
+        $text = $utf8.GetString($RawBytes)
+    } catch [System.Text.DecoderFallbackException] {
+        return [pscustomobject]@{ Status = 'InvalidUtf8'; Retryable = $false; Revision = $null; DeclaredBytes = $null; ActualBytes = $RawBytes.Length }
+    }
+    if ($text -cnotmatch '\A([0-9]{1,19}) ([0-9]{1,7})\n([\s\S]*)\z') {
+        return [pscustomobject]@{ Status = 'InvalidHeader'; Retryable = $true; Revision = $null; DeclaredBytes = $null; ActualBytes = $RawBytes.Length }
+    }
+    $rev = [uint64]$Matches[1]
+    $declared = [int]$Matches[2]
+    $body = $Matches[3]
+    $actualBodyBytes = $utf8.GetByteCount($body)
+    if ($actualBodyBytes -ne $declared) {
+        return [pscustomobject]@{ Status = 'Incomplete'; Retryable = $true; Revision = $rev; DeclaredBytes = $declared; ActualBytes = $actualBodyBytes }
+    }
+    if ($rev -lt $ExpectedRevision) {
+        return [pscustomobject]@{ Status = 'OldRevision'; Retryable = $true; Revision = $rev; DeclaredBytes = $declared; ActualBytes = $actualBodyBytes }
+    }
+    if ($body -cne $ExpectedBody) {
+        return [pscustomobject]@{ Status = 'BodyMismatch'; Retryable = $false; Revision = $rev; DeclaredBytes = $declared; ActualBytes = $actualBodyBytes }
+    }
+    return [pscustomobject]@{ Status = 'Match'; Retryable = $false; Revision = $rev; DeclaredBytes = $declared; ActualBytes = $actualBodyBytes }
 }
 
 function Read-DraftFileDirect {
     param(
         [string]$FilePath,
-        [string]$ExpectedSubstring
+        [uint64]$ExpectedRevision,
+        [AllowEmptyString()][string]$ExpectedBody
     )
-    $utf8 = [Text.UTF8Encoding]::new($false, $true)
     $fs = [IO.FileStream]::new($FilePath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
     try {
-        $sr = [IO.StreamReader]::new($fs, $utf8)
-        $txt = $sr.ReadToEnd()
+        $ms = [IO.MemoryStream]::new()
+        $fs.CopyTo($ms)
+        $bytes = $ms.ToArray()
     } finally {
         $fs.Dispose()
     }
-    return (Test-ValidDraftRecord -RawText $txt -ExpectedSubstring $ExpectedSubstring)
+    return (Test-DraftRecordBytes -RawBytes $bytes -ExpectedRevision $ExpectedRevision -ExpectedBody $ExpectedBody)
 }
 
 function Summarize-ResidualSamples {
@@ -177,9 +204,17 @@ function New-Stage8SampleRow {
         [Nullable[double]]$InputReflectedMs,
         [Nullable[double]]$KeyToDraftMs,
         [Nullable[double]]$UneditedCloseMs,
+        [Nullable[double]]$PostInputSampleAtMs,
+        [Nullable[double]]$PostInputSinceInputMs,
         [Nullable[double]]$WorkingSetMiB,
         [Nullable[double]]$PrivateMiB,
         [Nullable[int]]$Handles,
+        [Nullable[double]]$FixedSampleTargetMs,
+        [Nullable[double]]$FixedSampleAtMs,
+        [Nullable[bool]]$FixedSampleDelayed,
+        [Nullable[double]]$FixedWorkingSetMiB,
+        [Nullable[double]]$FixedPrivateMiB,
+        [Nullable[int]]$FixedHandles,
         [Nullable[uint64]]$WriteIoOps,
         [Nullable[uint64]]$WriteIoBytes,
         [string]$IoCounterError,
@@ -193,32 +228,40 @@ function New-Stage8SampleRow {
         [bool]$ForcedKill
     )
     [pscustomobject]@{
-        Series           = $Series
-        Run              = $Run
-        Warmup           = $Warmup
-        Ok               = $Ok
-        FailureReason    = $FailureReason
-        TerminationKind  = $TerminationKind
-        WindowMs         = $WindowMs
-        ProfileEditMs    = $ProfileEditMs
-        FocusDoneMs      = $FocusDoneMs
-        PostMsgMs        = $PostMsgMs
-        InputReflectedMs = $InputReflectedMs
-        KeyToDraftMs     = $KeyToDraftMs
-        UneditedCloseMs  = $UneditedCloseMs
-        WorkingSetMiB    = $WorkingSetMiB
-        PrivateMiB       = $PrivateMiB
-        Handles          = $Handles
-        WriteIoOps       = $WriteIoOps
-        WriteIoBytes     = $WriteIoBytes
-        IoCounterError   = $IoCounterError
-        UiaRetries       = $UiaRetries
-        UiaLastError     = $UiaLastError
-        DraftRetries     = $DraftRetries
-        DraftLastError   = $DraftLastError
-        ResidualFiles    = $ResidualFiles
-        ResidualBytes    = $ResidualBytes
-        ExitCode         = $ExitCode
-        ForcedKill       = $ForcedKill
+        Series                = $Series
+        Run                   = $Run
+        Warmup                = $Warmup
+        Ok                    = $Ok
+        FailureReason         = $FailureReason
+        TerminationKind       = $TerminationKind
+        WindowMs              = $WindowMs
+        ProfileEditMs         = $ProfileEditMs
+        FocusDoneMs           = $FocusDoneMs
+        PostMsgMs             = $PostMsgMs
+        InputReflectedMs      = $InputReflectedMs
+        KeyToDraftMs          = $KeyToDraftMs
+        UneditedCloseMs       = $UneditedCloseMs
+        PostInputSampleAtMs   = $PostInputSampleAtMs
+        PostInputSinceInputMs = $PostInputSinceInputMs
+        WorkingSetMiB         = $WorkingSetMiB
+        PrivateMiB            = $PrivateMiB
+        Handles               = $Handles
+        FixedSampleTargetMs   = $FixedSampleTargetMs
+        FixedSampleAtMs       = $FixedSampleAtMs
+        FixedSampleDelayed    = $FixedSampleDelayed
+        FixedWorkingSetMiB    = $FixedWorkingSetMiB
+        FixedPrivateMiB       = $FixedPrivateMiB
+        FixedHandles          = $FixedHandles
+        WriteIoOps            = $WriteIoOps
+        WriteIoBytes          = $WriteIoBytes
+        IoCounterError        = $IoCounterError
+        UiaRetries            = $UiaRetries
+        UiaLastError          = $UiaLastError
+        DraftRetries          = $DraftRetries
+        DraftLastError        = $DraftLastError
+        ResidualFiles         = $ResidualFiles
+        ResidualBytes         = $ResidualBytes
+        ExitCode              = $ExitCode
+        ForcedKill            = $ForcedKill
     }
 }

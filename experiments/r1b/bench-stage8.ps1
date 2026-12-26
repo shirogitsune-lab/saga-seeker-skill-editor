@@ -7,6 +7,8 @@ param(
     [int]$WarmRuns = 30,
     [int]$CloseRuns = 30,
     [int]$TimeoutMs = 15000,
+    [double]$FixedSampleTargetMs = 3000,
+    [double]$FixedSampleToleranceMs = 250,
     [switch]$SkipIdle,
     [switch]$SkipPythonSyncRef,
     [switch]$LoadFunctionsOnly
@@ -20,6 +22,7 @@ if ($LoadFunctionsOnly) { return }
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $verified = Assert-VerifiedExe -Path $ExePath -ExpectedHash $ExpectedSha256
 $exe = $verified.Path
+$expectedBody = 'Z' + (Get-Stage8InitialSample)
 
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $baseOut = if ([string]::IsNullOrWhiteSpace($OutputDir)) { "$root/work/r1b/stage8" } else { $OutputDir }
@@ -30,7 +33,7 @@ $exeHash = $verified.SHA256
 $exeBytes = $verified.Bytes
 $lockHash = (Get-FileHash -Algorithm SHA256 -LiteralPath "$root/experiments/gpui/Cargo.lock").Hash
 Write-Output "RUN_DIR=$($runDir.FullName)"
-Write-Output "LABEL=$Label EXE_SHA256=$exeHash EXE_BYTES=$exeBytes LOCK_SHA256=$lockHash"
+Write-Output "LABEL=$Label EXE_SHA256=$exeHash EXE_BYTES=$exeBytes LOCK_SHA256=$lockHash FIXED_TARGET_MS=$FixedSampleTargetMs TOLERANCE_MS=$FixedSampleToleranceMs"
 
 $samples = [System.Collections.Generic.List[object]]::new()
 
@@ -43,7 +46,10 @@ for ($i = 0; $i -le $WarmRuns; $i++) {
     $psi.Environment['TMP'] = $psi.Environment['TEMP'] = $case.FullName
 
     $winMs = $null; $profileMs = $null; $focusMs = $null; $postMs = $null; $inputMs = $null; $keyToDraftMs = $null
+    $postSampleAtMs = $null; $postSinceInputMs = $null
     $wsMiB = $null; $privMiB = $null; $handles = $null
+    $fixedAtMs = $null; $fixedDelayed = $null
+    $fixedWsMiB = $null; $fixedPrivMiB = $null; $fixedHandles = $null
     $writeIoOps = $null; $writeIoBytes = $null; $ioErr = ''
     $uiaRetries = 0; $uiaLastErr = ''; $draftRetries = 0; $draftLastErr = ''
     $exitCode = $null; $forcedKill = $false; $ok = $false; $reason = ''; $termKind = 'error'
@@ -82,8 +88,12 @@ for ($i = 0; $i -le $WarmRuns; $i++) {
         }
         if ($null -eq $profileEl) { $termKind = 'timeout'; throw 'timeout_profile_edit' }
 
+        # Note (AUD-28): UIA SetFocus() latency is recorded separately as FocusDoneMs - ProfileEditMs.
         $profileEl.SetFocus()
         $focusMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 3)
+        # AUD-27: Pin caret to offset 0 (VK_HOME) with no selection before inserting 'Z'.
+        [void][Stage8Probe]::PostMessage($p.MainWindowHandle, 0x0100, 0x24, 1)
+        [void][Stage8Probe]::PostMessage($p.MainWindowHandle, 0x0101, 0x24, 1)
         Start-Sleep -Milliseconds 50
         if (![Stage8Probe]::PostMessage($p.MainWindowHandle, 0x0102, 0x5A, 1)) { throw 'post_message_failed' }
         $postMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 3)
@@ -99,13 +109,21 @@ for ($i = 0; $i -le $WarmRuns; $i++) {
                     $fp = Join-Path $sub.FullName $name
                     if (Test-Path -LiteralPath $fp) {
                         try {
-                            if (Read-DraftFileDirect -FilePath $fp -ExpectedSubstring 'Z') {
+                            $chk = Read-DraftFileDirect -FilePath $fp -ExpectedRevision 1 -ExpectedBody $expectedBody
+                            if ($chk.Status -eq 'Match') {
                                 $inputMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 3)
                                 $keyToDraftMs = [math]::Round($inputMs - $postMs, 3)
                                 $reflected = $true
                                 break
+                            } elseif (-not $chk.Retryable) {
+                                $termKind = 'content_mismatch'
+                                throw "draft_$($chk.Status):rev=$($chk.Revision):decl=$($chk.DeclaredBytes):actual=$($chk.ActualBytes)"
+                            } else {
+                                $draftRetries++
+                                $draftLastErr = $chk.Status
                             }
                         } catch {
+                            if ($_.Exception.Message -like 'draft_*') { throw }
                             $draftRetries++
                             $draftLastErr = $_.Exception.GetType().Name
                         }
@@ -117,7 +135,10 @@ for ($i = 0; $i -le $WarmRuns; $i++) {
         }
         if (!$reflected) { $termKind = 'timeout'; throw 'timeout_input_reflection' }
 
+        # Operation-immediate resource sample (AUD-28)
         $p.Refresh()
+        $postSampleAtMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 3)
+        $postSinceInputMs = [math]::Round($postSampleAtMs - $inputMs, 3)
         $wsMiB = [math]::Round($p.WorkingSet64 / 1MB, 3)
         $privMiB = [math]::Round($p.PrivateMemorySize64 / 1MB, 3)
         $handles = $p.HandleCount
@@ -126,6 +147,20 @@ for ($i = 0; $i -le $WarmRuns; $i++) {
         $ioErrCode = if ($ioOk) { 0 } else { [Runtime.InteropServices.Marshal]::GetLastWin32Error() }
         $ioRes = Convert-IoCountersResult -Succeeded $ioOk -WriteOps $io.WriteOperationCount -WriteBytes $io.WriteTransferCount -Win32Error $ioErrCode
         $writeIoOps = $ioRes.WriteIoOps; $writeIoBytes = $ioRes.WriteIoBytes; $ioErr = $ioRes.IoCounterError
+
+        # Fixed-time resource sample aligned to FixedSampleTargetMs from process start (AUD-28)
+        $remMs = [int][math]::Ceiling($FixedSampleTargetMs - $sw.Elapsed.TotalMilliseconds)
+        if ($remMs -gt 0 -and !$p.HasExited) {
+            Start-Sleep -Milliseconds $remMs
+        }
+        if (!$p.HasExited) {
+            $p.Refresh()
+            $fixedAtMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 3)
+            $fixedDelayed = ($fixedAtMs - $FixedSampleTargetMs) -gt $FixedSampleToleranceMs
+            $fixedWsMiB = [math]::Round($p.WorkingSet64 / 1MB, 3)
+            $fixedPrivMiB = [math]::Round($p.PrivateMemorySize64 / 1MB, 3)
+            $fixedHandles = $p.HandleCount
+        }
 
         $p.Kill(); $forcedKill = $true; [void]$p.WaitForExit(5000); $exitCode = $p.ExitCode
         $termKind = 'intentional_kill_after_input'
@@ -140,7 +175,10 @@ for ($i = 0; $i -le $WarmRuns; $i++) {
         $row = New-Stage8SampleRow -Series 'startup_input' -Run $i -Warmup $isWarmup -Ok $ok -FailureReason $reason `
             -TerminationKind $termKind -WindowMs $winMs -ProfileEditMs $profileMs -FocusDoneMs $focusMs `
             -PostMsgMs $postMs -InputReflectedMs $inputMs -KeyToDraftMs $keyToDraftMs -UneditedCloseMs $null `
+            -PostInputSampleAtMs $postSampleAtMs -PostInputSinceInputMs $postSinceInputMs `
             -WorkingSetMiB $wsMiB -PrivateMiB $privMiB -Handles $handles `
+            -FixedSampleTargetMs $FixedSampleTargetMs -FixedSampleAtMs $fixedAtMs -FixedSampleDelayed $fixedDelayed `
+            -FixedWorkingSetMiB $fixedWsMiB -FixedPrivateMiB $fixedPrivMiB -FixedHandles $fixedHandles `
             -WriteIoOps $writeIoOps -WriteIoBytes $writeIoBytes -IoCounterError $ioErr `
             -UiaRetries $uiaRetries -UiaLastError $uiaLastErr -DraftRetries $draftRetries -DraftLastError $draftLastErr `
             -ResidualFiles $null -ResidualBytes $null -ExitCode $exitCode -ForcedKill $forcedKill
@@ -207,7 +245,10 @@ for ($i = 0; $i -le $CloseRuns; $i++) {
         $row = New-Stage8SampleRow -Series 'unedited_close' -Run $i -Warmup $isWarmup -Ok $ok -FailureReason $reason `
             -TerminationKind $termKind -WindowMs $null -ProfileEditMs $null -FocusDoneMs $null `
             -PostMsgMs $null -InputReflectedMs $null -KeyToDraftMs $null -UneditedCloseMs $closeMs `
+            -PostInputSampleAtMs $null -PostInputSinceInputMs $null `
             -WorkingSetMiB $null -PrivateMiB $null -Handles $null `
+            -FixedSampleTargetMs $null -FixedSampleAtMs $null -FixedSampleDelayed $null `
+            -FixedWorkingSetMiB $null -FixedPrivateMiB $null -FixedHandles $null `
             -WriteIoOps $null -WriteIoBytes $null -IoCounterError '' `
             -UiaRetries $uiaRetries -UiaLastError $uiaLastErr -DraftRetries 0 -DraftLastError '' `
             -ResidualFiles $resFiles -ResidualBytes $resBytes -ExitCode $exitCode -ForcedKill $forcedKill
@@ -229,6 +270,10 @@ if ($validInput.Count -gt 0) {
     Write-Output ("WS_MIB=" + ((Get-Stage8Stats ($validInput.WorkingSetMiB)) | ConvertTo-Json -Compress))
     Write-Output ("PRIV_MIB=" + ((Get-Stage8Stats ($validInput.PrivateMiB)) | ConvertTo-Json -Compress))
     Write-Output ("HANDLES=" + ((Get-Stage8Stats ($validInput.Handles)) | ConvertTo-Json -Compress))
+    $delayedCnt = @($validInput | Where-Object { $_.FixedSampleDelayed -eq $true }).Count
+    Write-Output ("FIXED_WS_MIB=" + ((Get-Stage8Stats ($validInput.FixedWorkingSetMiB)) | ConvertTo-Json -Compress) + " DELAYED=$delayedCnt")
+    Write-Output ("FIXED_PRIV_MIB=" + ((Get-Stage8Stats ($validInput.FixedPrivateMiB)) | ConvertTo-Json -Compress))
+    Write-Output ("FIXED_HANDLES=" + ((Get-Stage8Stats ($validInput.FixedHandles)) | ConvertTo-Json -Compress))
     $ioOps = @($validInput | Where-Object { $null -ne $_.WriteIoOps } | ForEach-Object { [double]$_.WriteIoOps })
     $ioBytes = @($validInput | Where-Object { $null -ne $_.WriteIoBytes } | ForEach-Object { [double]$_.WriteIoBytes })
     if ($ioOps.Count -gt 0) {
@@ -281,6 +326,7 @@ if (!$SkipIdle) {
         Write-Output ("IDLE_60S: CpuSec=" + [math]::Round($cpu1 - $cpu0, 4) +
             " CpuPct1Core=" + [math]::Round($cpuPctTotal, 3) +
             " CpuPctAllCores=" + [math]::Round($cpuPctNorm, 4) +
+            " LogicalCores=" + [Environment]::ProcessorCount +
             " WS_Start=" + [math]::Round($ws0, 2) + " WS_End=" + [math]::Round($ws1, 2) +
             " Priv_Start=" + [math]::Round($priv0, 2) + " Priv_End=" + [math]::Round($priv1, 2) +
             " Handles_Start=$h0 Handles_End=$h1 ExitCode=$idleExit ForcedKill=$idleKilled")

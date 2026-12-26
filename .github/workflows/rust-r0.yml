@@ -94,6 +94,17 @@ jobs:
           if ($matched.Count -ne 1 -or [int]$matched[0].Matches[0].Groups[1].Value -le 0) {
             throw 'Expected at least 1 passing R1-B regression test'
           }
+      - name: Run R1-B harness self-tests
+        if: matrix.gui == 'gpui'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $out = ../r1b/test-bench-stage8.ps1
+          $out
+          if ($out -notcontains 'TEST_BENCH_STAGE8_OK') {
+            throw 'Expected TEST_BENCH_STAGE8_OK'
+          }
       - run: cargo build --locked
       - run: ../inventory.ps1
       - run: git diff --exit-code -- Cargo.lock

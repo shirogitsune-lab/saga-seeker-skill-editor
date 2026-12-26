@@ -34,12 +34,56 @@ if ($ioOk.WriteIoOps -ne 12 -or $ioOk.WriteIoBytes -ne 2048 -or $ioOk.IoCounterE
     throw 'Valid IO counter mismatch'
 }
 
-# 5. AUD-21: Draft header & byte-length validation rejects truncated/empty/unmatched drafts
-if (Test-ValidDraftRecord -RawText '' -ExpectedSubstring 'Z') { throw 'Empty draft must fail' }
-if (Test-ValidDraftRecord -RawText "1 10`nZ" -ExpectedSubstring 'Z') { throw 'Truncated draft must fail' }
-if (Test-ValidDraftRecord -RawText "0 1`nZ" -ExpectedSubstring 'Z') { throw 'Rev 0 must fail' }
-if (Test-ValidDraftRecord -RawText "1 3`nabc" -ExpectedSubstring 'Z') { throw 'Missing Z must fail' }
-if (!(Test-ValidDraftRecord -RawText "1 4`nZabc" -ExpectedSubstring 'Z')) { throw 'Valid draft must pass' }
+# 5. AUD-27: Full-body, generation, byte-length, and strict UTF-8 draft verification
+$utf8 = [Text.UTF8Encoding]::new($false, $true)
+$sample = Get-Stage8InitialSample
+$expected = "Z$sample`n2行目"
+$expBytes = $utf8.GetByteCount($expected)
+
+function New-DraftBytes([uint64]$Rev, [int]$Decl, [string]$Body) {
+    return $utf8.GetBytes("$Rev $Decl`n$Body")
+}
+
+# 5a. Valid full record with newline
+$rOk = Test-DraftRecordBytes -RawBytes (New-DraftBytes 2 $expBytes $expected) -ExpectedRevision 2 -ExpectedBody $expected
+if ($rOk.Status -ne 'Match' -or $rOk.Retryable) { throw "Expected Match, got $($rOk | ConvertTo-Json -Compress)" }
+
+# 5b. Old generation -> Retryable OldRevision
+$rOld = Test-DraftRecordBytes -RawBytes (New-DraftBytes 1 $expBytes $expected) -ExpectedRevision 2 -ExpectedBody $expected
+if ($rOld.Status -ne 'OldRevision' -or -not $rOld.Retryable) { throw "Expected Retryable OldRevision, got $($rOld | ConvertTo-Json -Compress)" }
+
+# 5c. Wrong insertion position -> Non-retryable BodyMismatch
+$wrongPos = "${sample}Z`n2行目"
+$rPos = Test-DraftRecordBytes -RawBytes (New-DraftBytes 2 ($utf8.GetByteCount($wrongPos)) $wrongPos) -ExpectedRevision 2 -ExpectedBody $expected
+if ($rPos.Status -ne 'BodyMismatch' -or $rPos.Retryable) { throw "Wrong insertion pos must be BodyMismatch: $($rPos | ConvertTo-Json -Compress)" }
+
+# 5d. Missing character -> BodyMismatch
+$missing = "$sample`n2行目"
+$rMiss = Test-DraftRecordBytes -RawBytes (New-DraftBytes 2 ($utf8.GetByteCount($missing)) $missing) -ExpectedRevision 2 -ExpectedBody $expected
+if ($rMiss.Status -ne 'BodyMismatch' -or $rMiss.Retryable) { throw "Missing char must be BodyMismatch" }
+
+# 5e. Extra character -> BodyMismatch
+$extra = "ZZ$sample`n2行目"
+$rExtra = Test-DraftRecordBytes -RawBytes (New-DraftBytes 2 ($utf8.GetByteCount($extra)) $extra) -ExpectedRevision 2 -ExpectedBody $expected
+if ($rExtra.Status -ne 'BodyMismatch' -or $rExtra.Retryable) { throw "Extra char must be BodyMismatch" }
+
+# 5f. Newline difference (CRLF vs LF) -> BodyMismatch
+$crlf = "Z$sample`r`n2行目"
+$rNl = Test-DraftRecordBytes -RawBytes (New-DraftBytes 2 ($utf8.GetByteCount($crlf)) $crlf) -ExpectedRevision 2 -ExpectedBody $expected
+if ($rNl.Status -ne 'BodyMismatch' -or $rNl.Retryable) { throw "CRLF vs LF must be BodyMismatch" }
+
+# 5g. Partial / truncated write -> Retryable Incomplete
+$rTrunc = Test-DraftRecordBytes -RawBytes (New-DraftBytes 2 $expBytes "Z") -ExpectedRevision 2 -ExpectedBody $expected
+if ($rTrunc.Status -ne 'Incomplete' -or -not $rTrunc.Retryable) { throw "Truncated draft must be Retryable Incomplete" }
+
+# 5h. Invalid UTF-8 bytes -> Non-retryable InvalidUtf8
+$badUtf8 = [byte[]]@(0x31, 0x20, 0x32, 0x0A, 0xFF, 0xFE)
+$rUtf8 = Test-DraftRecordBytes -RawBytes $badUtf8 -ExpectedRevision 1 -ExpectedBody $expected
+if ($rUtf8.Status -ne 'InvalidUtf8' -or $rUtf8.Retryable) { throw "Invalid UTF-8 must be InvalidUtf8" }
+
+# 5i. Empty bytes -> Retryable Empty
+$rEmpty = Test-DraftRecordBytes -RawBytes ([byte[]]@()) -ExpectedRevision 1 -ExpectedBody $expected
+if ($rEmpty.Status -ne 'Empty' -or -not $rEmpty.Retryable) { throw "Empty draft must be Retryable Empty" }
 
 # 6. AUD-23: Residual aggregation across all trials detects mismatched run indices
 $resRows = @(
@@ -52,8 +96,8 @@ if ($resSum.Consistent -or $resSum.FilesMax -ne 4 -or $resSum.MismatchRuns -join
     throw "Residual summary mismatch: $($resSum | ConvertTo-Json -Compress)"
 }
 
-# 7. AUD-19 & AUD-22: Target EXE verification + existing CSV protection (never overwrite!)
-$tmpDir = New-Item -ItemType Directory -Force -Path (Join-Path ([IO.Path]::GetTempPath()) "stage8-aud22-$([guid]::NewGuid().ToString('N'))")
+# 7. AUD-19, AUD-22, AUD-26, AUD-29: EXE verification, existing CSV protection, CLI hash-mismatch rejection, trial.ps1
+$tmpDir = New-Item -ItemType Directory -Force -Path (Join-Path ([IO.Path]::GetTempPath()) "stage8-aud29-$([guid]::NewGuid().ToString('N'))")
 try {
     $dummyExe = Join-Path $tmpDir.FullName 'dummy.exe'
     [IO.File]::WriteAllText($dummyExe, 'synthetic-exe-payload')
@@ -73,6 +117,26 @@ try {
         if (!$threw) { throw "Expected rejection for $($case.Name)" }
     }
 
+    # AUD-29: CLI hash-mismatch must fail non-zero and create NO output files in OutputDir / OutputCsv
+    $outBench = Join-Path $tmpDir.FullName 'bench-out'
+    $procBench = Start-Process -NoNewWindow -PassThru -Wait -FilePath 'pwsh' -ArgumentList @(
+        '-NoProfile', '-File', "$PSScriptRoot/bench-stage8.ps1",
+        '-ExePath', $dummyExe, '-ExpectedSha256', $badHash,
+        '-OutputDir', $outBench, '-WarmRuns', '1', '-CloseRuns', '1', '-SkipIdle', '-SkipPythonSyncRef'
+    )
+    if ($procBench.ExitCode -eq 0) { throw 'bench-stage8.ps1 must fail non-zero on SHA-256 mismatch' }
+    if (Test-Path -LiteralPath $outBench) { throw 'bench-stage8.ps1 must not create output directory on SHA-256 mismatch' }
+
+    $outCmpCsv = Join-Path $tmpDir.FullName 'cmp-mismatch.csv'
+    $procCmpBad = Start-Process -NoNewWindow -PassThru -Wait -FilePath 'pwsh' -ArgumentList @(
+        '-NoProfile', '-File', "$PSScriptRoot/compare-profile-perf.ps1",
+        '-BeforeExe', $dummyExe, '-BeforeSha256', $badHash,
+        '-AfterExe', $dummyExe, '-AfterSha256', $goodHash,
+        '-OutputCsv', $outCmpCsv, '-Runs', '1'
+    )
+    if ($procCmpBad.ExitCode -eq 0) { throw 'compare-profile-perf.ps1 must fail non-zero on SHA-256 mismatch' }
+    if (Test-Path -LiteralPath $outCmpCsv) { throw 'compare-profile-perf.ps1 must not create CSV on SHA-256 mismatch' }
+
     # AUD-22: Existing CSV must be rejected without modifying its content/hash
     $existingCsv = Join-Path $tmpDir.FullName 'existing.csv'
     [IO.File]::WriteAllText($existingCsv, "preserved-content`n")
@@ -84,16 +148,52 @@ try {
         throw 'Existing CSV was modified!'
     }
 
-    # CLI compare-profile-perf.ps1 must fail non-zero and preserve existing CSV
-    $proc = Start-Process -NoNewWindow -PassThru -Wait -FilePath 'pwsh' -ArgumentList @(
+    $procExist = Start-Process -NoNewWindow -PassThru -Wait -FilePath 'pwsh' -ArgumentList @(
         '-NoProfile', '-File', "$PSScriptRoot/compare-profile-perf.ps1",
         '-BeforeExe', $dummyExe, '-BeforeSha256', $goodHash,
         '-AfterExe', $dummyExe, '-AfterSha256', $goodHash,
         '-OutputCsv', $existingCsv, '-Runs', '1'
     )
-    if ($proc.ExitCode -eq 0) { throw 'compare-profile-perf.ps1 must fail on existing CSV' }
+    if ($procExist.ExitCode -eq 0) { throw 'compare-profile-perf.ps1 must fail on existing CSV' }
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $existingCsv).Hash -ne $origHash) {
         throw 'compare-profile-perf.ps1 modified existing CSV!'
+    }
+
+    # AUD-26: trial.ps1 path + SHA-256 verification and exact-path launch
+    $trialWork = New-Item -ItemType Directory -Force -Path (Join-Path $tmpDir.FullName 'trial-work')
+    $isAdmin = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator
+    )
+    # Missing/mismatch must always exit non-zero without creating any trial-* directory
+    $procTrialMissing = Start-Process -NoNewWindow -PassThru -Wait -FilePath 'pwsh' -ArgumentList @(
+        '-NoProfile', '-File', "$PSScriptRoot/trial.ps1", '-WorkDir', $trialWork.FullName
+    )
+    if ($procTrialMissing.ExitCode -eq 0) { throw 'trial.ps1 must fail when ExePath/ExpectedSha256 omitted' }
+    $procTrialBad = Start-Process -NoNewWindow -PassThru -Wait -FilePath 'pwsh' -ArgumentList @(
+        '-NoProfile', '-File', "$PSScriptRoot/trial.ps1",
+        '-ExePath', $dummyExe, '-ExpectedSha256', $badHash, '-WorkDir', $trialWork.FullName
+    )
+    if ($procTrialBad.ExitCode -eq 0) { throw 'trial.ps1 must fail on SHA-256 mismatch' }
+    if (@(Get-ChildItem -LiteralPath $trialWork.FullName -Directory -Filter 'trial-*').Count -ne 0) {
+        throw 'trial.ps1 must not create trial folder before EXE verification succeeds'
+    }
+
+    if (-not $isAdmin) {
+        # Place different files in archive dir vs build target dir; verify trial.ps1 launches ONLY archive copy.
+        $archiveDir = New-Item -ItemType Directory -Force -Path (Join-Path $tmpDir.FullName 'archive')
+        $buildDir = New-Item -ItemType Directory -Force -Path (Join-Path $trialWork.FullName 'target/x86_64-pc-windows-msvc/release/examples')
+        $archiveExe = Join-Path $archiveDir.FullName 'r1b.exe'
+        $buildExe = Join-Path $buildDir.FullName 'r1b.exe'
+        Copy-Item -LiteralPath 'C:\Windows\System32\whoami.exe' -Destination $archiveExe
+        [IO.File]::WriteAllText($buildExe, 'different-build-target-file')
+        $archiveHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archiveExe).Hash
+
+        $trialOut = & pwsh -NoProfile -File "$PSScriptRoot/trial.ps1" -ExePath $archiveExe -ExpectedSha256 $archiveHash -WorkDir $trialWork.FullName
+        if ($LASTEXITCODE -ne 0) { throw "trial.ps1 valid launch failed with exit $LASTEXITCODE" }
+        $headerLine = ($trialOut | Where-Object { $_ -like 'EXE *' } | Select-Object -First 1)
+        if ($headerLine -notlike "EXE $archiveExe / SHA256 $archiveHash*") {
+            throw "trial.ps1 did not launch exact verified archive EXE: $headerLine"
+        }
     }
 } finally {
     Remove-Item -Recurse -Force -LiteralPath $tmpDir.FullName -ErrorAction SilentlyContinue

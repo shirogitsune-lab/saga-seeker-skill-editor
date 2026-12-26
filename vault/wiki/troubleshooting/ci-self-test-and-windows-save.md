@@ -8,48 +8,54 @@ tags:
   - troubleshooting/windows-save
   - aud/41
   - aud/42-44
+  - aud/48-49
 sources:
   - id: rust-ci-26
     resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51889471526"
   - id: rust-ci-27-gpui
     resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51903973040/job/160473694592"
-  - id: commit-fc59dc3
-    resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/fc59dc3606346b125e3afb7e53dddd449282dcd5"
+  - id: rust-ci-20750f8
+    resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51910577203"
+  - id: r2-domain
+    resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/blob/8ecb4a4ad865cfef1a7012de5327a13ab36a9692/docs/rust-migration/r2-domain-and-safety.md"
   - id: ms-replacefilew
     resource: "https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew"
 ---
 
 # CI 自己試験・Windows 置換・IME/表示条件の障害記録
 
-確認日: 2026-12-26（基点 SHA `18c410a276e1819d6c4476f374b084ab9fec6c32`）。
+確認日: 2026-12-26（AUD-41 修正コミット `20750f8`・AUD-48/49 反映時点）。
 
-## 1. Rust CI 異常系自己試験の失敗（AUD-41：未解決）
+## 1. Rust CI 異常系自己試験の失敗（AUD-41）
 
-### 1.1. 事象 A：Rust R0 #26（修正済み）
+### 1.1. 事象 A：Rust R0 #26（修正済み・履歴）
 
-- **症状**: [Rust R0 #26](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51889471526) の GPUI ジョブで `experiments/gpui/scripts/test-bench-stage8.ps1:244` が `NativeCommandExitException` により中断。
+- **症状**: [Rust R0 #26](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51889471526) の GPUI ジョブで `experiments/r1b/test-bench-stage8.ps1:244` が `NativeCommandExitException` により中断。
 - **原因（確定）**: GitHub Actions の PowerShell 環境では `$PSNativeCommandUseErrorActionPreference = $true` が有効であり、期待していた子プロセスの非ゼロ終了が親スクリプトの終端例外に変換された。
-- **対処**: [`fc59dc3`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/fc59dc3606346b125e3afb7e53dddd449282dcd5) で `System.Diagnostics.ProcessStartInfo`（`ArgumentList`）経由の子プロセス起動と終了コード検証に変更。ローカル `pwsh 7.7.1`（標準ユーザー）で合格。
+- **対処**: [`fc59dc3`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/fc59dc3606346b125e3afb7e53dddd449282dcd5) で `System.Diagnostics.ProcessStartInfo`（`ArgumentList`）経由の子プロセス起動と標準出力／標準エラー分離・終了コード検証へ変更。
 
-### 1.2. 事象 B：Rust R0 #27（**未解決**）
+### 1.2. 事象 B：Rust R0 #27（ローカル再現・修正済み・CI 確認待ち）
 
-- **症状**: [`fc59dc3`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/fc59dc3606346b125e3afb7e53dddd449282dcd5) に対する [Rust R0 #27 GPUI ジョブ](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51903973040/job/160473694592) で、子プロセス実行自体は通過し診断 CSV 検証へ進んだが、`test-bench-stage8.ps1:285` で失敗。
-  - 段階: `failure:session1_start`
-  - 期待理由: `window_open_failed`
-  - 実測理由: `timeout_controls`
-- **原因の確度**: **未確定**（GitHub Actions のジョブログだけでは、runner 環境でウィンドウ生成失敗ではなく制御タイムアウトへ到達した直接原因を特定できない）。
-- **対処と再発確認**: 本知識ベース構築作業では未修正。次工程の修正時に、runner 上のモック／実プロセス分岐と診断 CSV 出力経路を切り分け、修正後に Rust R0 GPUI ジョブの合格を確認する。
+- **症状（履歴）**: [`fc59dc3`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/fc59dc3606346b125e3afb7e53dddd449282dcd5) に対する [Rust R0 #27 GPUI ジョブ](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51903973040/job/160473694592) で `experiments/r1b/test-bench-stage8.ps1:285` が `failure:session1_start`（期待 `window_open_failed`、実測 `timeout_controls`）により失敗。
+- **原因（確定）**:
+  1. `experiments/r1b/bench-aud20.ps1` の `Start-R1bSession` が、ウィンドウ取得後に子プロセス（短命な `whoami.exe`）が終了したケースと操作欄待ち期限切れを区別せず、どちらも `timeout_controls` を投げていた（ローカル `pwsh -NoProfile` 7.7.1 でも同一エラーを再現）。
+  2. さらに、ウィンドウ待ちループ脱出直後に `$p.Refresh()` を再実行すると、短命プロセスのコンソール閉鎖と終了処理の間で `window=False; exited=False; timed_out=False` の競合が発生し得た。
+- **対処（[`20750f8`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/20750f81f2b57b2d34d34c2ade20bfeaeeec9b5c)）**:
+  - `experiments/r1b/stage8-lib.ps1` に純粋判定関数 `Resolve-SessionStartStatus` を追加し、プロセス終了（`process_exited_before_window` / `process_exited_before_controls`）と期限切れ（`timeout_window` / `timeout_controls`）を診断上区別、同時成立時は終了を優先する固定順序とした。
+  - `experiments/r1b/bench-aud20.ps1` で取得済みハンドルを保持し、失敗時も子プロセスを確実に終了・破棄するよう修正。
+  - `experiments/r1b/test-bench-stage8.ps1` に単体試験 7 ケース、1 項目ずつ改変する否定試験 7 ケース（意図した検査エラー一致まで確認）、空白パスでの実プロセス結合試験および残留プロセス確認を追加。
+- **再発確認**: 修正後のローカル `pwsh -NoProfile`（7.7.1、CI 同一環境変数・`experiments/gpui` 起点）で 5/5 回連続合格・残留物 0 件。GitHub Actions の [Rust R0 (`51910577203`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51910577203) の結果確定をもって CI 合格を確認する。
 
-## 2. Windows `ReplaceFileW` 部分失敗エラー（AUD-42〜44：製品未検証）
+## 2. Windows `ReplaceFileW` 部分失敗エラー（AUD-42〜44・49・52：製品未検証）
 
-Microsoft 公式仕様に基づき、R3-S1 で以下を実装・検証する（[保存・復旧契約](../architecture/save-and-recovery-contract.md)）。
+Microsoft 公式仕様 [ReplaceFileW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew) および正本詳細表（[r2-domain-and-safety.md](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/blob/8ecb4a4ad865cfef1a7012de5327a13ab36a9692/docs/rust-migration/r2-domain-and-safety.md) 節 4.4）に従い、**API が規定する期待状態** と **アプリが実行時に実測確認した事実** を明確に区別する。
 
-| エラーコード | 意味 | 必須対処 |
+| エラーコード | 公式仕様に基づく期待状態（API 規定） | アプリが実行時に確認・保全する事実と対処 |
 |---|---|---|
-| `1175`（`ERROR_UNABLE_TO_REMOVE_REPLACED`） | 旧宛先ファイルの削除失敗（退避作成済み・置換未完了の可能性） | 直後に `GetLastError()` を退避。置換元・旧宛先・退避ファイルを削除せず保全し、`SaveUncertain` へ遷移 |
-| `1176`（`ERROR_UNABLE_TO_MOVE_REPLACEMENT`） | 置換元ファイルの移動失敗（旧宛先が元の位置または退避位置に残存） | 同上。自動再試行・フラグ緩和再試行を禁止し、各ファイルパスを案内 |
-| `1177`（`ERROR_UNABLE_TO_MOVE_REPLACEMENT_2`） | 置換元移動失敗かつ旧宛先復元失敗（両ファイルが退避名・一時名に残存） | 同上。ユーザーが手動確認・復旧できるよう全残存パスを保持・通知 |
-| `ERROR_ACCESS_DENIED`（`5`）等 | 新規宛先か既存宛先か判定不能 | 新規作成へフォールバックせず即中止 |
+| `1175`（`ERROR_UNABLE_TO_REMOVE_REPLACED`） | 旧宛先と置換元はそれぞれ元の名前で残る | 失敗直後に他のいかなる API より先に `GetLastError()` を保存。旧宛先・置換元の実在とハッシュを実測照合し、**どちらも削除せず保全**して `SaveUncertain` を維持（`S1-06`） |
+| `1176`（`ERROR_UNABLE_TO_MOVE_REPLACEMENT`） | `lpBackupFileName` 指定時は旧宛先・置換元とも元の名前で残る。未指定時は旧宛先が消失し、置換元は元の名前で残る | 即時保存したエラーコード `1176` と旧宛先・置換元・退避パスの実在を照合。**残存ファイルを一切削除せず保全**し `SaveUncertain` を維持（`S1-06`） |
+| `1177`（`ERROR_UNABLE_TO_MOVE_REPLACEMENT_2`） | 旧宛先は別名（`lpBackupFileName` 指定時はその名前、未指定時は OS 付与名）で残る。置換元は元の名前で残り、旧宛先のストリームと属性を引き継ぐ | 即時保存したエラーコード `1177` と置換元・退避パスの実在・ハッシュを照合（旧宛先の別名を特定できない場合は「別名特定不可」と記録）。**置換元・退避とも削除せず保全**し `SaveUncertain` を維持（`S1-06`） |
+| `ERROR_ACCESS_DENIED`（`5`）等 | 新規宛先か既存宛先か判定不能（置換未実行） | 新規作成へフォールバックせず公開前中止（`S1-05`） |
 
 ## 3. 原因未確定の観測事象と実機未判定条件（R1-B 段階5〜移管）
 
@@ -61,6 +67,6 @@ Microsoft 公式仕様に基づき、R3-S1 で以下を実装・検証する（[
 
 ## 関連ノート
 
-- [AUD-41〜46 監査記録](../audits/AUD-41-46.md)
+- [AUD-41〜46 監査記録](../audits/AUD-41-46.md) / [AUD-47〜52 監査記録](../audits/AUD-47-52.md)
 - [保存・復旧契約と Windows 保護](../architecture/save-and-recovery-contract.md)
 - [試験ID・再現手順・CIマトリクス](../testing/test-and-ci-matrix.md)

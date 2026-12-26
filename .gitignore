@@ -51,6 +51,7 @@ target/
 /vault/wiki/entities/
 /vault/.obsidian/
 /vault/.knowledge-compiler/
+/vault/.ingest_cache.json
 /vault/.trash/
 /vault/bases/
 /vault/exports/

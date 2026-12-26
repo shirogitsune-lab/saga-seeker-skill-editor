@@ -3,6 +3,7 @@ raw/
 wiki/entities/
 .obsidian/
 .knowledge-compiler/
+.ingest_cache.json
 .trash/
 bases/
 exports/

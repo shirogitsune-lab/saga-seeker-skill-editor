@@ -26,8 +26,8 @@ sources:
 
 | 工程 | 現在の状態 | 根拠・制約 |
 |---|---|---|
-| **R1-B（技術検証）** | **試作範囲で正式合格済み**（2026-12-26、[`135d070`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/135d070)）。代表画面は版C正式合格・版D参照版。**ただし後続の CI 自己試験で Rust #27 失敗が発生中**（[AUD-41 未解決](../audits/AUD-41-46.md)） | 合格は合成データによる試作検証の範囲に限定。製品互換性・全実機条件は未保証 |
-| **R2（製品設計）** | **AUD-34〜46 補完済み・独立再監査待ち** | 正式合格は未承認（開発者最終判断待ち） |
+| **R1-B（技術検証）** | **試作範囲で正式合格済み**（2026-12-26、[`135d070`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/135d070)）。代表画面は版C正式合格・版D参照版。後続の CI 自己試験失敗（Rust #27 履歴）は [`20750f8`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/20750f81f2b57b2d34d34c2ade20bfeaeeec9b5c) で修正・ローカル 5/5 合格・Rust CI (`51910577203`) 確認待ち（[AUD-41](../audits/AUD-41-46.md)） | 合格は合成データによる試作検証の範囲に限定。製品互換性・全実機条件は未保証 |
+| **R2（製品設計）** | **AUD-34〜52 補完済み・独立再監査待ち** | 正式合格は未承認（開発者最終判断待ち） |
 | **R3-S1（安全基盤）** | **未着手・未承認** | 着手前に AUD-41 解消、R2 正式合格、および初回 push 前 AGPL 準備（[AGPL 4段階手順](../decisions/gpui-and-agpl-timeline.md)）が必要 |
 | **R3〜R7（製品実装〜公開）** | **未着手・未承認** | 製品コードの公開、AGPL 発効、素材再配布、リリース公開はいずれも未承認 |
 
@@ -62,6 +62,6 @@ sources:
 
 ## 関連ノート
 
-- [AUD-41〜46 監査記録](../audits/AUD-41-46.md)
+- [AUD-41〜46 監査記録](../audits/AUD-41-46.md) / [AUD-47〜52 監査記録](../audits/AUD-47-52.md)
 - [GPUI 採用と AGPL 4段階適用手順](../decisions/gpui-and-agpl-timeline.md)
 - [試験ID・再現手順・CIマトリクス](../testing/test-and-ci-matrix.md)

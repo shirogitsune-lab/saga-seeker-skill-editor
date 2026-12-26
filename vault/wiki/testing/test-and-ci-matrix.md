@@ -21,18 +21,18 @@ sources:
 
 # 試験ID・再現手順・CI対象SHAマトリクス
 
-確認日: 2026-12-26（R3-S2 独立監査基点 SHA `52258135508cc59bedd2f21b24ce2e4ab4d237f5` および AUD-69 ローカル修正反映時点）。
+確認日: 2026-12-26（AUD-72 修正前監査基点 SHA `7271e01e9cf6064fda8b9ab26f5328fec02a86c3` および AUD-72 ローカル修正反映時点）。
 
 ## 1. 現行の実行済み試験スイート（合成データ）
 
 | スイート | 実行起点・再現コマンド | 直近の確認結果 | 除外・未判定の範囲 |
 |---|---|---|---|
 | Python v2.3.0 公開試験 | リポジトリ直下: `uv run pytest -q --basetemp=work\pytest-agent -o cache_dir=work\.pytest-agent-cache` | [CI #94 (`51932473056`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51932473056)（`190f35b`）成功（Python 3.11・3.13 各 498 件成功＝計 996 件・各 5 件除外、Windows 配布ビルドはスキップ）。新規 Rust 製品コードの CI ではない | 非公開実シート統合試験（`SAGA_SEEKER_PRIVATE_FIXTURES`）はローカル専用 |
-| Rust 製品版 R3-S1/S2 試験 | `rust/`: `cargo test --workspace --locked` | R3-S1 は基点 `d31748e` で [Rust Product CI #9 (`51935448534`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51935448534)・[#10 (`51935455549`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51935455549) 全 31 試験合格により**正式合格済み**。R3-S2 修正前（`5225813`）は [CI #11 (`51945797202`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51945797202)・[#12 (`51945803857`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51945803857) 各 45 件成功。AUD-69 修正後はローカル Windows 11 x64 NTFS で **46/46 合格（S1 必須 28＋S2 必須 15＋`compile_fail` doctest 3）・0 除外**（GPT 独立再監査待ち） | 実機 Windows 11 と GitHub-hosted `windows-2025` の差を区別して記録 |
+| Rust 製品版 R3-S1/S2 試験 | `rust/`: `cargo test --workspace --locked` | R3-S1 は基点 `d31748e` で [Rust Product CI #9 (`51935448534`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51935448534)・[#10 (`51935455549`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51935455549) 全 31 試験合格により**正式合格済み**。AUD-72 修正前（`7271e01`）は [CI #13 (`51947874430`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51947874430)・[#14 (`51947879938`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51947879938) 各 46 件成功。AUD-72 修正後はローカル Windows 11 x64 NTFS で **47/47 合格（S1 必須 28＋S2 必須 16＋`compile_fail` doctest 3）・0 除外**（修正済み・独立再監査待ち） | 実機 Windows 11 と GitHub-hosted `windows-2025` の差を区別して記録 |
 | Rust R1-A 通常試験 | `experiments/gpui`: `cargo test --locked --example r1a` | 3 件成功（[Rust R0 #28 (`51910577203`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51910577203) 組み込み済み） | 対話・描画系は対象外 |
 | Rust R1-B 通常試験 | `experiments/gpui`: `cargo test --locked --example r1b` | 18 件成功・10 件除外（[Rust R0 #28 (`51910577203`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51910577203)） | 対話型デスクトップ・模擬異常終了（終了値 73）は個別実行 |
 | R1-B ハーネス自己試験 | リポジトリ直下から `pwsh -NoProfile` で `$ErrorActionPreference = 'Stop'`, `$PSNativeCommandUseErrorActionPreference = $true`, `$env:CARGO_PROFILE_DEV_DEBUG = '0'`, `$env:CARGO_INCREMENTAL = '0'` を設定し `experiments/gpui` へ移動して `../r1b/test-bench-stage8.ps1` を実行（本体: `experiments/r1b/test-bench-stage8.ps1`・`experiments/r1b/bench-aud20.ps1`・`experiments/r1b/stage8-lib.ps1`） | 修正後（`20750f8`）でローカル 5/5 回合格および [Rust R0 #28 (`51910577203`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51910577203) 全 4 ジョブ成功（`TEST_BENCH_STAGE8_OK`、AUD-41 解決済み） | 過去の Rust #26・#27 失敗は履歴として保持 |
-| Vault・監査スクリプト検査 | リポジトリ直下: `python scripts/check_vault_consistency.py --self-test`、`sanitize_rust_audit.py --self-test`、`verify_rust_test_results.py --self-test` | **AUD-53・AUD-61・AUD-62・AUD-63〜65 は GPT 独立監査合格**（基点 `d31748e`）。AUD-69 反映後の `verify_rust_test_results.py`（S1 28＋S2 15＋doctest 3、自己試験 7/7）もローカル合格 | AUD-69 修正分は GPT 独立再監査待ち。S2 双方向機械検査は AUD-71 として R3-S3 初期へ移管 |
+| Vault・監査スクリプト検査 | リポジトリ直下: `python scripts/check_vault_consistency.py --self-test`、`sanitize_rust_audit.py --self-test`、`verify_rust_test_results.py --self-test` | **AUD-53・AUD-61・AUD-62・AUD-63〜65 は GPT 独立監査合格**（基点 `d31748e`）。AUD-72 反映後の `verify_rust_test_results.py`（S1 28＋S2 16＋doctest 3、自己試験 8/8）もローカル合格 | AUD-72 修正分は GPT 独立再監査待ち。S2 双方向機械検査は AUD-71 として R3-S3 初期移管を維持 |
 
 ## 2. R3-S1 受け入れ試験 ID（正式合格済み `d31748e`・R3-S2 回帰確認済み）
 
@@ -69,7 +69,7 @@ sources:
 | `S2-10` | 画像・追加アイコン・ボイスの既存値保持 | `s2_10_icon_subicons_voice_preservation` | ローカル合格（GPT 独立監査待ち） |
 | `S2-11` | 319 件由来の合成回帰試験（`T-SURVEY-01`〜`08`） | `s2_11_survey_319_synthetic_regression_suite` | ローカル合格（GPT 独立監査待ち） |
 | `S2-12` | Python v2.3.0 との差分比較（固定 SHA `27b38bf9`） | `s2_12_differential_comparison_all_sections_against_v230` | ローカル合格（合成入力 1 件の 9 区画診断・名前/プロフィール/ステータス/思い出タイトルとタグ編集の比較で 0 差分。スキル・性格・思い出 6↔7 移動拡張は AUD-70 で R3-S3 初期移管） |
-| `S2-13` | 複数区画編集と Undo/Redo | `s2_13_multi_section_session_undo_redo_dirty_and_stale_save`, `aud_69_post_save_undo_redo_and_delayed_skill_save` | AUD-69 修正済み・ローカル合格（GPT 独立再監査待ち） |
+| `S2-13` | 複数区画編集と Undo/Redo | `s2_13_multi_section_session_undo_redo_dirty_and_stale_save`, `aud_69_post_save_undo_redo_and_delayed_skill_save`, `aud_72_skill_id_repair_history_and_post_save_undo` | AUD-69 確認済み・AUD-72 修正済み・ローカル合格（独立再監査待ち） |
 | `S2-14` | 不正入力・上限値・パッチ競合 | `s2_14_invalid_inputs_bounds_and_patch_conflicts` | ローカル合格（GPT 独立監査待ち） |
 | `S2-15` | R3-S1 保存基盤の回帰検証 | R3-S1 全 31 試験（結合/単体 28＋doctest 3） | ローカル合格（GPT 独立監査待ち） |
 
@@ -96,6 +96,9 @@ sources:
 | [Rust Product #11 (`51945797202`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51945797202) | `5225813` | push | **成功** | 45/45 合格（AUD-69 修正前の結果、AUD-68 Actions 更新・成果物取得確認済み） |
 | [Rust Product #12 (`51945803857`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51945803857) | `5225813` | pull_request | **成功** | 45/45 合格（AUD-69 修正前の結果、AUD-68 Actions 更新・成果物取得確認済み） |
 | [CI #96 (`51945803913`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51945803913) | `5225813` | pull_request | **成功** | Python 3.11・3.13 各 498 件合格＝計 996 件（AUD-69 修正前の結果） |
+| [Rust Product #13 (`51947874430`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51947874430) | `7271e01` | push | **成功** | 46/46 合格（AUD-72 修正前の結果、AUD-69 通常経路確認済み） |
+| [Rust Product #14 (`51947879938`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51947879938) | `2c4a312d`（PR マージ SHA） | pull_request | **成功** | 46/46 合格（AUD-72 修正前の結果） |
+| [CI #97 (`51947879926`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51947879926) | `7271e01` | pull_request | **成功** | Python 3.11・3.13 各 498 件合格＝計 996 件（AUD-72 修正前の結果） |
 
 ## 4. 性能測定系列（v1 / v2 / v3）の条件分離
 
@@ -108,6 +111,6 @@ sources:
 
 ## 関連ノート
 
-- [AUD-41〜46 監査記録](../audits/AUD-41-46.md) / [AUD-47〜52 監査記録](../audits/AUD-47-52.md) / [AUD-53〜54 監査記録](../audits/AUD-53-54.md) / [AUD-57〜62 監査記録](../audits/AUD-57-62.md) / [AUD-63〜65 監査記録](../audits/AUD-63-65.md) / [AUD-69〜71 監査記録・移管台帳](../audits/AUD-69-71.md)
+- [AUD-41〜46 監査記録](../audits/AUD-41-46.md) / [AUD-47〜52 監査記録](../audits/AUD-47-52.md) / [AUD-53〜54 監査記録](../audits/AUD-53-54.md) / [AUD-57〜62 監査記録](../audits/AUD-57-62.md) / [AUD-63〜65 監査記録](../audits/AUD-63-65.md) / [AUD-69〜71 監査記録・移管台帳](../audits/AUD-69-71.md) / [AUD-72 監査記録](../audits/AUD-72.md)
 - [障害・トラブルシュート](../troubleshooting/ci-self-test-and-windows-save.md)
 - [移行状況と R3-S1 計画](../roadmap/migration-status-and-r3-s1.md)

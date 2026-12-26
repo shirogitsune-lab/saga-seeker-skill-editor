@@ -24,11 +24,13 @@ Always open and read [AGENTS.md](AGENTS.md) first at the start of every session.
 ### 3. End of Work & Pre-Push Verification
 
 1. Confirm that `vault/index.md`, `vault/wiki/index.md`, domain `index.md` files, relative links, and `vault/log.md` are consistent with the updated primary documents.
-2. Verify no private files, personal paths, or excluded vault directories (`vault/raw/`, `vault/wiki/entities/`, `vault/.obsidian/`, exports, caches) are staged.
-3. Run strict OKF v0.3 lint and confirm zero errors before committing and pushing:
+2. Verify no private files, personal paths/usernames, or excluded vault directories (`vault/raw/`, `vault/wiki/entities/`, `vault/.obsidian/`, `vault/.ingest_cache.json`, exports, caches) are staged.
+3. Run consistency checks and strict OKF v0.3 lint and confirm zero errors before committing and pushing (normal commits and pushes to `experimental/rust-gpui` within approved phases are continuously approved per `AGENTS.md`; verify GitHub Actions results after push):
 
 ```powershell
 $env:KC_VAULT_PATH = (Resolve-Path ./vault).Path
+python scripts/check_vault_consistency.py
+python scripts/check_vault_consistency.py --self-test
 vault-lint ./vault --strict --json
 ```
 

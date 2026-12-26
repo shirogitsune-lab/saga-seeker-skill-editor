@@ -1,6 +1,13 @@
 # Rust移行実験の再開案内
 
-## 2026-12-26　R1-B正式合格・AUD-30～33補完とR2製品設計の開始
+## 2026-12-26　R2正式合格・R3-S1実装・AGPL適用・GitHub監査体制への移行
+
+2026-12-26の開発者決定により、**R2製品設計を正式合格**とし、**R3-S1の実装・試験・監査指摘（AUD-53〜56）対応、新規Rust製品コードへの `AGPL-3.0-only` 適用（`rust/LICENSE-AGPL-3.0`・ルート `LICENSE` は現行MIT維持）、製品用GitHub Actions構築、および承認済み工程内での `experimental/rust-gpui` への継続的なコミット・push** を承認した（前回監査基点 `64bb3a60dcb07fbcddcbeba30b6035f8b6248f0e`）。R1-Bは試作範囲で正式合格済みであり、後続の自己試験修正（`20750f8`）も [Rust R0 #28](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51910577203) で全4ジョブ成功（AUD-41解決済み）、通常 [CI #90](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51911010966)（`64bb3a6`）も Python 3.11・3.13 各498件合格・5件除外、Windows配布ビルドスキップで成功している。
+
+- **GitHub中心の監査体制と継続承認**: Geminiが実装・試験・正本/Vault更新・実験ブランチへの通常commit/push・CI確認と修正を担当し、GPTがGitHub上の対象SHAを固定して独立監査する。R3-S1正式合格、R3-S2以降への移行、設計・仕様変更、主要依存追加、承認範囲を超えるライセンス変更、非公開素材公開、`main`操作、force push、PR Draft解除、タグ・Release作成は引き続き開発者の個別承認を要する。
+- **前回予備監査（GPT）の確定結果**: R2正式合格・R3-S1実装承認済み、ローカル18試験報告・SBOM/NOTICE 18件一致・添付成果物5件SHA一致を確認。AUD-53・54は部分合格（追加修正）、AUD-55（公開用監査成果物のローカルパス除去）およびAUD-56（製品用Rust CI構築）を新規指摘として本工程で対応する。Rust製品コード・試験コードのGPT独立監査およびR3-S1正式合格は未判定である。
+
+## 2026-12-26　R1-B正式合格・AUD-30～33補完とR2製品設計の開始（履歴）
 
 [Draft PR #13](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/pull/13) の `experimental/rust-gpui`（監査基点 `369ad812173db0877cf58cccf1860430733966a4`）について、開発者の判断により**R1-Bを技術検証（試作）の範囲で正式合格**とし、残件の後続工程への移管と**R2製品設計の開始**を承認した。基本情報の代表画面では**版C（`ccc29f8e`）を正式合格版**、**版D（`4e7510d`・EXE `162C9370…`）をR2の参照版**とする。実IME・ダーク150%・200%・ハイコントラストの実機結果や未実施の製品規模試験は「移管済み・未判定」のまま維持する（[移管台帳](trial.md#stage6-8-transfers)）。
 

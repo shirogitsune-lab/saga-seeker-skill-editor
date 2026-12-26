@@ -11,3 +11,21 @@
   - **更新したノート**: `vault/index.md`、`vault/wiki/architecture/save-and-recovery-contract.md`、`vault/wiki/audits/{index.md,audit-overview.md,AUD-34-40.md,AUD-41-46.md,AUD-47-52.md}`、`vault/wiki/testing/test-and-ci-matrix.md`、`vault/wiki/troubleshooting/ci-self-test-and-windows-save.md`、`vault/wiki/roadmap/migration-status-and-r3-s1.md`。
   - **検証結果**: `experiments/r1b/test-bench-stage8.ps1`（`pwsh -NoProfile` 7.7.1）5/5 回連続合格、`scripts/check_vault_consistency.py --self-test` 合格、`vault_lint.py ./vault --strict --json` 合格、`vault_query.py` 5 語句検索（`AUD-41`・`AUD-52`・`SaveUncertain`・`R3-S1`・`AGPL-3.0-only`）および隔離一時コピー再検査合格。
   - **未解決事項**: AUD-41 の [Rust R0 (`51910577203`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51910577203) 最終合否確認、GPT 独立再監査、R2 正式合格および R3-S1 着手承認、狐アイコン・非公開ボイス CSV、AGPL 初回 push 前ゲート。
+
+- **update & audit-sync (AUD-53/54)** | 基点 SHA `64bb3a60dcb07fbcddcbeba30b6035f8b6248f0e` に対する R2 正式合格・R3-S1 着手承認・CI 確定結果・双方向整合性検査の反映
+  - **変更理由**: 2026-12-26 の開発者決定（R2 正式合格、R3-S1 ローカル実装・検証と初回 push 前確認の承認）、Rust R0 #28（`51910577203`）全 4 ジョブ成功による AUD-41 解決、CI #90（`51911010966`）成功、および AUD-53（正本・Vault 双方向検査と工数正規化・否定自己試験）を正本と Vault に同期。
+  - **更新したノート**: `vault/index.md`、`vault/wiki/audits/{index.md,audit-overview.md,AUD-41-46.md,AUD-47-52.md,AUD-53-54.md}`、`vault/wiki/testing/test-and-ci-matrix.md`、`vault/wiki/roadmap/migration-status-and-r3-s1.md`、`vault/wiki/decisions/gpui-and-agpl-timeline.md`、`vault/wiki/troubleshooting/ci-self-test-and-windows-save.md`。
+  - **検証結果**: ローカルで `scripts/check_vault_consistency.py`・`--self-test`（7 否定試験）・`vault-lint --strict --json`・`vault-query` 8 語検索を実行して確認（未コミット・ローカル保持）。
+  - **未解決事項**: R3-S1 実装・受け入れ試験（`S1-01`〜`S1-07`）、製品用 `rust/Cargo.lock` の AGPL 初回 push 前照合、開発者による初回コミット・push・AGPL 発効・素材公開・R3-S2 以降移行の判断、push 後の GPT 独立再監査。
+
+- **r3-s1-local-verify** | ローカル `rust/` 3 クレート実装・`S1-01`〜`S1-07` 検証・2 軸セルフレビュー修正・AGPL 初回 push 前監査（未コミット・未 push）
+  - **変更理由**: 2026-12-26 の R3-S1 ローカル着手承認に基づき、`rust/crates/{sheet-core,sheet-app,sheet-desktop}` を最小依存（外部 18 クレート）で実装し、`S1-01`〜`S1-07`（Windows NTFS 実機＋v2.3.0 比較＋障害注入）と製品用 `rust/Cargo.lock` の `cargo audit/deny/cyclonedx/about` を実施。
+  - **更新したノート**: `vault/wiki/testing/test-and-ci-matrix.md`、`vault/log.md`。
+  - **検証結果**: `cargo fmt --check`・`cargo check`・`cargo clippy -- -D warnings`・`cargo test --workspace --locked`（18/18 合格・0 除外）・`cargo build --locked`、`cargo audit`（脆弱性 0・警告 0）、`cargo deny`（`bans/licenses/sources ok`）、`scripts/check_vault_consistency.py`＋`--self-test`、`vault-lint --strict --json`、8 語検索すべて合格。
+  - **未解決事項**: 開発者による AGPL 適用承認・初回コミット/push 判断、push 後の GitHub Actions および GPT 独立監査、素材権利（`assets/app_icon_v3.png`・U05）、R3-S2 以降への移行。
+
+- **aud-53-54-governance (Commit 1)** | GPT 予備監査対応（AUD-53・54 追加修正、AUD-55・56 起票）と GitHub 中心監査体制・継続承認の反映
+  - **変更理由**: GPT 予備監査で判明した AUD-53（複数 ID 同一行の交換検出漏れ・`S1-08` 等未認識）および AUD-54（アーキテクチャ・ロードマップ・R2 設計・ADR 0016 の旧状態残存）を修正し、2026-12-26 の開発者決定（GitHub 中心の独立監査体制、承認済み工程内の継続 commit/push 承認、新規 Rust 製品コードへの `AGPL-3.0-only` 適用承認）を正本と Vault に記録。
+  - **更新したノート**: `vault/index.md`、`vault/purpose.md`、`vault/log.md`、`vault/wiki/architecture/{save-and-recovery-contract.md,three-crate-workspace.md}`、`vault/wiki/audits/{index.md,audit-overview.md,AUD-53-54.md,AUD-55-56.md}`、`vault/wiki/testing/test-and-ci-matrix.md`、`vault/wiki/roadmap/migration-status-and-r3-s1.md`。
+  - **検証結果**: `scripts/check_vault_consistency.py`・`--self-test`（S1-03a/b・S1-03c/d・S1-04/06・S1-01/02 交換、S1-08 片側/両側追加、表記揺れ、履歴未取得/不一致含む全否定・肯定試験）および `vault-lint --strict --json` 合格。
+  - **未解決事項**: Commit 2（AGPL 正式適用＋R3-S1 製品コード）、Commit 3（AUD-55 サニタイザ＋AUD-56 製品用 CI）、push 後の GitHub Actions 確認および GPT 独立監査。

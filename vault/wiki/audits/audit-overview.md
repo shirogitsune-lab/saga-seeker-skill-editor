@@ -1,5 +1,5 @@
 ---
-title: "AUD-01〜46 全体台帳"
+title: "AUD-01〜56 全体台帳"
 type: concept
 status: active
 generated: 2026-12-26
@@ -15,9 +15,9 @@ sources:
     resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/135d070"
 ---
 
-# AUD-01〜46 全体台帳
+# AUD-01〜56 全体台帳
 
-確認日: 2026-12-26（基点 SHA `18c410a276e1819d6c4476f374b084ab9fec6c32`）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
+確認日: 2026-12-26（基点 SHA `64bb3a60dcb07fbcddcbeba30b6035f8b6248f0e`）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
 
 ## 監査フェーズ別サマリー
 
@@ -28,8 +28,10 @@ sources:
 | `AUD-18`〜`25` | R1-B 性能・代表画面 | `1c87fd2`・`bf5edcd`・`644179c`、`trial.md` | 版C正式合格・版D参照版として R1-B 完了。`AUD-19` はコミット題名のみ公開根拠あり | 本ノート下表 |
 | `AUD-26`〜`33` | R1-B 完了・R2 開始 | `d04bc38`・`16b7851`・`135d070`、`trial.md` | R1-B 試作範囲で正式合格済み（後続の CI 自己試験は AUD-41 参照） | 本ノート下表 |
 | `AUD-34`〜`40` | R1-B 自己試験・R2 設計 | `49ab59a`・`09d1a7d`・`1736852` | 修正済み・独立再監査で AUD-41〜46 が追加指摘 | [AUD-34〜40 記録](AUD-34-40.md) |
-| `AUD-41`〜`46` | R1-B CI・R2 補完 | `fc59dc3`・`2753433`・`18c410a`・`20750f8` | AUD-41 は `20750f8` で修正・ローカル 5/5 合格・Rust CI (`51910577203`) 結果待ち。AUD-42〜46 は文書反映済み・製品未検証・再監査待ち | [AUD-41〜46 記録](AUD-41-46.md) |
-| `AUD-47`〜`52` | Vault 整合性・保存段階 8 統一 | `r2-domain-and-safety.md`・`r2-ui-and-plan.md`・`scripts/check_vault_consistency.py`・`vault/` | 修正・ローカル検査合格済み。独立再監査待ち（AUD-52 の製品試験は未実施） | [AUD-47〜52 記録](AUD-47-52.md) |
+| `AUD-41`〜`46` | R1-B CI・R2 補完 | `fc59dc3`・`2753433`・`18c410a`・`20750f8` | AUD-41 は `20750f8` の [Rust R0 #28 (`51910577203`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51910577203) 全 4 ジョブ成功で解決済み。AUD-42〜46 は R2 設計として正式合格（製品試験は R3-S1 対象） | [AUD-41〜46 記録](AUD-41-46.md) |
+| `AUD-47`〜`52` | Vault 整合性・保存段階 8 統一 | `3a7a479`・`64bb3a6`・`scripts/check_vault_consistency.py`・`vault/` | GPT 監査で AUD-47〜49・51 修正と AUD-52 設計が合格。AUD-50 は現行内容一致を確認し検査不足を AUD-53 へ移管 | [AUD-47〜52 記録](AUD-47-52.md) |
+| `AUD-53`〜`54` | ID 単位双方向検査・状態同期 | `scripts/check_vault_consistency.py`・正本・`vault/` | GPT 予備監査で部分合格→追加修正完了・再監査待ち | [AUD-53〜54 記録](AUD-53-54.md) |
+| `AUD-55`〜`56` | 公開用成果物サニタイズ・製品用 CI | Commit 3 で追加予定（公開用サニタイザ・製品用 Rust CI） | 2026-12-26 新規指摘・本工程で対応・push 後 CI/GPT 監査待ち | [AUD-55〜56 記録](AUD-55-56.md) |
 
 ## 公開根拠が残る初期監査（AUD-01〜33）の要点
 
@@ -54,5 +56,7 @@ sources:
 - [AUD-34〜40 監査記録](AUD-34-40.md)
 - [AUD-41〜46 監査記録](AUD-41-46.md)
 - [AUD-47〜52 監査記録](AUD-47-52.md)
+- [AUD-53〜54 監査記録](AUD-53-54.md)
+- [AUD-55〜56 監査記録](AUD-55-56.md)
 - [試験ID・再現手順・CIマトリクス](../testing/test-and-ci-matrix.md)
 - [移行状況と R3-S1 計画](../roadmap/migration-status-and-r3-s1.md)

@@ -24,7 +24,7 @@ sources:
 
 # CI 自己試験・Windows 置換・IME/表示条件の障害記録
 
-確認日: 2026-12-26（AUD-41 修正コミット `20750f8`・AUD-48/49 反映時点）。
+確認日: 2026-12-26（AUD-41 解決済み・AUD-53〜54 反映時点）。
 
 ## 1. Rust CI 異常系自己試験の失敗（AUD-41）
 
@@ -34,7 +34,7 @@ sources:
 - **原因（確定）**: GitHub Actions の PowerShell 環境では `$PSNativeCommandUseErrorActionPreference = $true` が有効であり、期待していた子プロセスの非ゼロ終了が親スクリプトの終端例外に変換された。
 - **対処**: [`fc59dc3`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/fc59dc3606346b125e3afb7e53dddd449282dcd5) で `System.Diagnostics.ProcessStartInfo`（`ArgumentList`）経由の子プロセス起動と標準出力／標準エラー分離・終了コード検証へ変更。
 
-### 1.2. 事象 B：Rust R0 #27（ローカル再現・修正済み・CI 確認待ち）
+### 1.2. 事象 B：Rust R0 #27（ローカル再現・修正済み・Rust R0 #28 で解決確認）
 
 - **症状（履歴）**: [`fc59dc3`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/fc59dc3606346b125e3afb7e53dddd449282dcd5) に対する [Rust R0 #27 GPUI ジョブ](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51903973040/job/160473694592) で `experiments/r1b/test-bench-stage8.ps1:285` が `failure:session1_start`（期待 `window_open_failed`、実測 `timeout_controls`）により失敗。
 - **原因（確定）**:
@@ -44,7 +44,7 @@ sources:
   - `experiments/r1b/stage8-lib.ps1` に純粋判定関数 `Resolve-SessionStartStatus` を追加し、プロセス終了（`process_exited_before_window` / `process_exited_before_controls`）と期限切れ（`timeout_window` / `timeout_controls`）を診断上区別、同時成立時は終了を優先する固定順序とした。
   - `experiments/r1b/bench-aud20.ps1` で取得済みハンドルを保持し、失敗時も子プロセスを確実に終了・破棄するよう修正。
   - `experiments/r1b/test-bench-stage8.ps1` に単体試験 7 ケース、1 項目ずつ改変する否定試験 7 ケース（意図した検査エラー一致まで確認）、空白パスでの実プロセス結合試験および残留プロセス確認を追加。
-- **再発確認**: 修正後のローカル `pwsh -NoProfile`（7.7.1、CI 同一環境変数・`experiments/gpui` 起点）で 5/5 回連続合格・残留物 0 件。GitHub Actions の [Rust R0 (`51910577203`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51910577203) の結果確定をもって CI 合格を確認する。
+- **再発確認**: 修正後のローカル `pwsh -NoProfile`（7.7.1、CI 同一環境変数・`experiments/gpui` 起点）で 5/5 回連続合格・残留物 0 件に加え、GitHub Actions の [Rust R0 #28 (`51910577203`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51910577203) で全 4 ジョブ成功（`TEST_BENCH_STAGE8_OK`）を確認し AUD-41 を解決済みとした。過去の Rust #26・#27 の失敗は履歴として保持する。
 
 ## 2. Windows `ReplaceFileW` 部分失敗エラー（AUD-42〜44・49・52：製品未検証）
 
@@ -67,6 +67,6 @@ Microsoft 公式仕様 [ReplaceFileW](https://learn.microsoft.com/en-us/windows/
 
 ## 関連ノート
 
-- [AUD-41〜46 監査記録](../audits/AUD-41-46.md) / [AUD-47〜52 監査記録](../audits/AUD-47-52.md)
+- [AUD-41〜46 監査記録](../audits/AUD-41-46.md) / [AUD-47〜52 監査記録](../audits/AUD-47-52.md) / [AUD-53〜54 監査記録](../audits/AUD-53-54.md)
 - [保存・復旧契約と Windows 保護](../architecture/save-and-recovery-contract.md)
 - [試験ID・再現手順・CIマトリクス](../testing/test-and-ci-matrix.md)

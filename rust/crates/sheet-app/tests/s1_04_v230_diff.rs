@@ -17,6 +17,8 @@ use std::process::Command;
 use sheet_app::{ProcessSaveGate, SaveDestination, Session, WindowsSaveOps};
 use sheet_core::{ProfileField, SectionName};
 
+const V230_BASELINE_SHA: &str = "27b38bf9e85b216e183fd66ac2367c9b1ce6e4cd";
+
 fn repo_root() -> PathBuf {
     // CARGO_MANIFEST_DIR = <repo>/rust/crates/sheet-app
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -25,6 +27,39 @@ fn repo_root() -> PathBuf {
         .and_then(Path::parent)
         .expect("resolve repo root")
         .to_path_buf()
+}
+
+/// Extracts `src/saga_seeker_skill_editor` strictly from the pinned v2.3.0 commit SHA
+/// into `extract_root` using `git archive`, failing immediately if the commit is unavailable.
+fn extract_pinned_v230_python_source(root: &Path, archive_zip: &Path, extract_root: &Path) {
+    let verify = Command::new("git")
+        .current_dir(root)
+        .args(["cat-file", "-e", &format!("{V230_BASELINE_SHA}^{{commit}}")])
+        .output()
+        .expect("invoke git cat-file to verify pinned v2.3.0 commit");
+    assert!(
+        verify.status.success(),
+        "pinned v2.3.0 commit {V230_BASELINE_SHA} is not available in git history (ensure full fetch-depth)"
+    );
+
+    let archive = Command::new("git")
+        .current_dir(root)
+        .args([
+            "archive",
+            "--format=zip",
+            "-o",
+            archive_zip.to_str().expect("utf-8 archive path"),
+            V230_BASELINE_SHA,
+            "--",
+            "src/saga_seeker_skill_editor",
+        ])
+        .output()
+        .expect("invoke git archive for pinned v2.3.0 Python source");
+    assert!(
+        archive.status.success(),
+        "git archive failed for pinned v2.3.0 commit {V230_BASELINE_SHA}"
+    );
+    fs::create_dir_all(extract_root).expect("create isolated v2.3.0 extract dir");
 }
 
 fn synthetic_s1_04_html() -> Vec<u8> {
@@ -144,19 +179,32 @@ fn s1_04_differential_comparison_against_isolated_python_v230() {
         .unwrap();
     let rust_bytes = fs::read(&rust_out_path).unwrap();
 
-    // 2. Run isolated Python v2.3.0 reference implementation
+    // 2. Extract and run isolated Python v2.3.0 reference strictly from pinned commit SHA (AUD-60).
+    let root = repo_root();
+    let archive_zip = tmp.join("v230_ref.zip");
+    let extract_root = tmp.join("v230_ref");
+    extract_pinned_v230_python_source(&root, &archive_zip, &extract_root);
+
     let py_script = r#"
 import sys
+import zipfile
 from pathlib import Path
-from saga_seeker_skill_editor.core.character_sheet import (
-    CharacterSheetDraft,
-    load_character_sheet,
-    render_character_sheet,
-    validate_rendered_character_sheet,
-)
-inp, out_html, out_diag, new_val = sys.argv[1:5]
+
+archive_zip, extract_root, inp, out_html, out_diag, new_val, expected_sha = sys.argv[1:8]
+extract_path = Path(extract_root).resolve()
+with zipfile.ZipFile(archive_zip, "r") as zf:
+    zf.extractall(extract_path)
+
+isolated_src = (extract_path / "src").resolve()
+sys.path.insert(0, str(isolated_src))
+
+import saga_seeker_skill_editor.core.character_sheet as cs_mod
+mod_file = Path(cs_mod.__file__).resolve()
+if not mod_file.is_relative_to(isolated_src):
+    raise RuntimeError("loaded character_sheet module is NOT from isolated pinned v2.3.0 source")
+
 raw = Path(inp).read_bytes()
-sheet = load_character_sheet(raw)
+sheet = cs_mod.load_character_sheet(raw)
 def fmt_opt(v):
     if v is None:
         return "None"
@@ -170,14 +218,14 @@ for s in sheet.diagnostic_baseline.sections:
         f"{fmt_opt(s.json_count)}|{fmt_opt(s.html_count)}|{fmt_opt(s.position_consistent)}"
     )
 Path(out_diag).write_text("\n".join(lines), encoding="utf-8")
-draft = CharacterSheetDraft.from_sheet(sheet)
+draft = cs_mod.CharacterSheetDraft.from_sheet(sheet)
 draft.set_profile("basicSettings", new_val)
-rendered = render_character_sheet(sheet, draft)
-validate_rendered_character_sheet(sheet, rendered, draft=draft)
+rendered = cs_mod.render_character_sheet(sheet, draft)
+cs_mod.validate_rendered_character_sheet(sheet, rendered, draft=draft)
 Path(out_html).write_bytes(rendered)
+print(f"V230_BASELINE_SHA={expected_sha} MODULE_ORIGIN_VERIFIED=isolated")
 "#;
 
-    let root = repo_root();
     let ref_py = root.join("work/python-reference/Scripts/python.exe");
     let py_exe = if ref_py.exists() {
         ref_py
@@ -185,27 +233,40 @@ Path(out_html).write_bytes(rendered)
         PathBuf::from("python")
     };
 
+    // Run in isolated mode (-I) with cwd=&tmp and without PYTHONPATH so the working tree's
+    // `src/` can NEVER be imported accidentally.
     let status = Command::new(&py_exe)
-        .current_dir(&root)
-        .env("PYTHONPATH", root.join("src"))
+        .current_dir(&tmp)
+        .env_remove("PYTHONPATH")
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .args([
+            "-I",
             "-c",
             py_script,
+            archive_zip.to_str().unwrap(),
+            extract_root.to_str().unwrap(),
             input_path.to_str().unwrap(),
             py_out_path.to_str().unwrap(),
             py_diag_path.to_str().unwrap(),
             edit_value,
+            V230_BASELINE_SHA,
         ])
         .output()
         .expect("invoke isolated Python v2.3.0");
 
+    let py_stdout = String::from_utf8_lossy(&status.stdout);
+    let py_stderr = String::from_utf8_lossy(&status.stderr);
     assert!(
         status.status.success(),
-        "Python v2.3.0 reference failed:\nstdout={}\nstderr={}",
-        String::from_utf8_lossy(&status.stdout),
-        String::from_utf8_lossy(&status.stderr)
+        "Python v2.3.0 reference failed for pinned SHA {V230_BASELINE_SHA}:\nstdout={py_stdout}\nstderr={py_stderr}"
     );
+    assert!(
+        py_stdout.contains(&format!(
+            "V230_BASELINE_SHA={V230_BASELINE_SHA} MODULE_ORIGIN_VERIFIED=isolated"
+        )),
+        "expected verified pinned SHA marker in output; got: {py_stdout}"
+    );
+    println!("S1-04 verified against pinned Python v2.3.0 commit {V230_BASELINE_SHA} (isolated)");
 
     let py_bytes = fs::read(&py_out_path).unwrap();
     let py_diag: Vec<String> = fs::read_to_string(&py_diag_path)

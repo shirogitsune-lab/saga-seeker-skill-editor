@@ -1,5 +1,5 @@
 ---
-title: "AUD-01〜62 全体台帳"
+title: "AUD-01〜65 全体台帳"
 type: concept
 status: active
 generated: 2026-12-26
@@ -15,9 +15,9 @@ sources:
     resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/135d070"
 ---
 
-# AUD-01〜62 全体台帳
+# AUD-01〜65 全体台帳
 
-確認日: 2026-12-26（独立監査基点 SHA `11fd35a9592f4771baf2c081d56000d9d350ee7a`）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
+確認日: 2026-12-26（独立監査基点 SHA `190f35b7eacc551bfedeb285f78bc69cfa16548b`）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
 
 ## 監査フェーズ別サマリー
 
@@ -32,7 +32,8 @@ sources:
 | `AUD-47`〜`52` | Vault 整合性・保存段階 8 統一 | `3a7a479`・`64bb3a6`・`scripts/check_vault_consistency.py`・`vault/` | GPT 監査で AUD-47〜49・51 修正と AUD-52 設計が合格。AUD-50 は現行内容一致を確認し検査不足を AUD-53 へ移管 | [AUD-47〜52 記録](AUD-47-52.md) |
 | `AUD-53`〜`54` | ID 単位双方向検査・状態同期 | `f3d3f16`、`scripts/check_vault_consistency.py`・正本・`vault/` | **AUD-53 は GPT 独立監査合格**。AUD-54 の残件（AGPL 未発効記述等）は AUD-62 で修正 | [AUD-53〜54 記録](AUD-53-54.md) |
 | `AUD-55`〜`56` | 公開用成果物サニタイズ・製品用 CI | `553f55f`・`0290fe5`・`11fd35a`、`scripts/sanitize_rust_audit.py`・`.github/workflows/rust-product.yml` | Rust Product CI #5・#6 で 18 試験合格・成果物 20 件 SHA 一致確認。残件（NOTICE 厳密照合・動的 Job Summary・必須試験名検査）を AUD-61 で修正 | [AUD-55〜56 記録](AUD-55-56.md) |
-| `AUD-57`〜`62` | 保存先保護・実世代管理・障害試験・v2.3.0 固定・CI/監査強化・文書同期 | `f33219f`・`c0396e6`・`2a5e2b7`・`af3d275`・`84bb9ec`・AUD-62 コミット | ローカル実装・25 試験・自己試験すべて合格。**GPT 独立監査待ち**（R3-S1 正式合格保留・R3-S2 未承認） | [AUD-57〜62 記録](AUD-57-62.md) |
+| `AUD-57`〜`62` | 保存先保護・実世代管理・障害試験・v2.3.0 固定・CI/監査強化・文書同期 | `f33219f`・`c0396e6`・`2a5e2b7`・`af3d275`・`84bb9ec`・`190f35b` | **AUD-59〜62 は GPT 独立監査合格**。AUD-57 残件を AUD-65、AUD-58 残件を AUD-63・64 へ移管 | [AUD-57〜62 記録](AUD-57-62.md) |
+| `AUD-63`〜`65` | 結果反映前 Undo 未保存判定・保存要求識別/所有権・初回原本フルメタデータ照合 | `70c677c`・`5e73cfd`・`ff99ed2`・`b5bcd8d`・AUD-63〜65 同期コミット | ローカル実装・全 31 試験（結合/単体 28＋`compile_fail` doctest 3）合格。**GPT 独立再監査待ち**（R3-S1 正式合格保留・R3-S2 未承認） | [AUD-63〜65 記録](AUD-63-65.md) |
 
 ## 公開根拠が残る初期監査（AUD-01〜33）の要点
 
@@ -60,5 +61,6 @@ sources:
 - [AUD-53〜54 監査記録](AUD-53-54.md)
 - [AUD-55〜56 監査記録](AUD-55-56.md)
 - [AUD-57〜62 監査記録](AUD-57-62.md)
+- [AUD-63〜65 監査記録](AUD-63-65.md)
 - [試験ID・再現手順・CIマトリクス](../testing/test-and-ci-matrix.md)
 - [移行状況と R3-S1 計画](../roadmap/migration-status-and-r3-s1.md)

@@ -20,13 +20,13 @@ sources:
 
 # 保存・復旧契約と Windows 保護設計
 
-確認日: 2026-12-26（基点 SHA `64bb3a60dcb07fbcddcbeba30b6035f8b6248f0e` 以降、R3-S1 実装・検証を反映）。`S1-02`〜`S1-07` はローカル Windows 11 x64 NTFS 実機および障害注入試験で合格済み（GitHub Actions 検証・GPT 独立監査待ち、R3-S1 正式合格未判定）。復旧直後の再障害（`T-SAFE-07b`）は R3-S5 対象のため未実施。
+確認日: 2026-12-26（基点 SHA `190f35b7eacc551bfedeb285f78bc69cfa16548b` および AUD-63〜65 ローカル修正反映）。`S1-01`〜`S1-07` および `AUD-57`〜`65` の全 31 試験（結合/単体 28＋`compile_fail` doctest 3）はローカル Windows 11 x64 NTFS で合格済み（push 後の CI 完了確認・GPT 独立再監査待ち、R3-S1 正式合格保留）。復旧直後の再障害（`T-SAFE-07b`）は R3-S5 対象のため未実施。
 
-## 1. 状態分離・連続保存基準・再保存制限（AUD-35・36・39）
+## 1. 状態分離・連続保存基準・再保存制限（AUD-35・36・39・63〜65）
 
-- **初回原本保護と編集基準の分離（AUD-35）**: `InitialOriginalPin`（初回原本 A のパス・ボリュームシリアル・ファイル ID・ハッシュ、セッション中不変）と `VerifiedBaseline`（次の局所編集に使う検証済み `Arc<[u8]>`・スパン・診断・保存済み値）を分離し、段階 8（公開後の再読込検証）成功時にのみ `VerifiedBaseline` を一括更新する。
-- **保存可否の独立管理と `SaveUncertain`（AUD-36）**: `EditState`（`Clean`/`Dirty`）と `SaveCapability`（`Available` / `SaveUncertain` / `SetupFailed`）を分離する。`SaveUncertain` 遷移後は同一実行中に編集・Undo・窓開閉・別シート切替を行っても再保存禁止を迂回できず、ボタン・メニュー・ショートカット・終了確認・自動再試行（禁止）のすべてが単一ゲート `Session::can_start_save()` を通る。解除は出力目視確認後のアプリ再起動のみ。
-- **保存中 6 段階の編集抑止（AUD-39）**: 保存開始時に `saved_generation` を固定し、保存先選択〜完了処理の 6 段階で主窓・比較別窓の編集・Undo・IME・終了・シート切替・二重保存を抑止する。公開前の世代不一致はディスク書込を中止し、公開後の変更は保存済み扱いしない。
+- **初回原本保護と編集基準の分離（AUD-35・65）**: `InitialOriginalPin`（初回原本 A のパス＋単一ハンドル取得の `TargetSnapshot`［ボリュームシリアル・ファイル ID・サイズ・最終更新時刻・SHA-256］、セッション中不変）と `VerifiedBaseline`（次の局所編集に使う検証済み `Arc<[u8]>`・スパン・診断・保存済み値）を分離し、段階 8 成功かつ世代一致時にのみ `VerifiedBaseline` を一括更新する。段階 1・段階 7 の原本メタデータ不一致は公開前中止、段階 8-1 の不一致は `SaveUncertain` とする。
+- **保存可否の独立管理と `SaveUncertain`（AUD-36・64）**: `EditState`（`Clean`/`Dirty`）とプロセス共有の `ProcessSaveGate`（`SaveCapability`: `Available` / `SaveUncertain` / `SetupFailed`）およびセッション単位の `in_flight_request: Option<SaveRequestId>` を分離する。`SaveUncertain` 遷移後は同一実行中に編集・Undo・窓開閉・別シート切替を行っても解除されず、`Session::can_start_save()`・`execute_save` 入口・段階 7 公開直前の 3 点で新規公開を遮断する（既に公開済みなら段階 8 の照合・退避保全を完遂する）。
+- **保存要求の識別・所有権と世代不一致時の未保存判定（AUD-39・58・63・64）**: R4 GUI は保存中 6 段階で編集・Undo/Redo を抑止する責務を持ち、S1 コア（`sheet-app`）は多層防御として並行編集・遅延結果到着を安全に処理する。`SaveRequest`・`SaveResult` は非 `Clone` の値消費型とし、`SessionId`・`SaveRequestId`・`SessionGeneration` の 3 識別子で対応付ける（別セッションの取消/結果・重複実行・重複反映を拒否し、正当な進行中要求を保護）。公開後に世代不一致で結果反映された場合は、R2 契約どおり旧 `VerifiedBaseline` を維持しつつ `stale_published_profile` を記録して、結果反映前に Undo で旧基準へ戻した場合も `dirty == true`・`recovery_retained == true` を維持する（次の世代一致正常保存で解除）。
 
 ## 2. Windows 置換・ACL 継承・外部更新対策（AUD-37・42〜44）
 

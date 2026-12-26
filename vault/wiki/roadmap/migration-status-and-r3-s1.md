@@ -20,7 +20,7 @@ sources:
 
 # R1-B 合格範囲・R2 審査・R3-S1 見積もりと移管台帳
 
-確認日: 2026-12-26（独立監査基点 SHA `11fd35a9592f4771baf2c081d56000d9d350ee7a`、AUD-57〜62 ローカル修正反映時点）。
+確認日: 2026-12-26（独立監査基点 SHA `190f35b7eacc551bfedeb285f78bc69cfa16548b`、AUD-63〜65 ローカル修正反映時点）。
 
 ## 1. 工程別の正式状態（事実と未承認の区別）
 
@@ -28,7 +28,7 @@ sources:
 |---|---|---|
 | **R1-B（技術検証）** | **試作範囲で正式合格済み**（2026-12-26、[`135d070`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/135d070)）。代表画面は版C正式合格・版D参照版。後続の CI 自己試験修正（[`20750f8`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/20750f81f2b57b2d34d34c2ade20bfeaeeec9b5c)）は [Rust R0 #28 (`51910577203`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51910577203) 全 4 ジョブ成功で AUD-41 解決済み | 合格は合成データによる試作検証の範囲に限定。製品互換性・全実機条件は未保証 |
 | **R2（製品設計）** | **正式合格済み**（2026-12-26 開発者決定、基点 `64bb3a6`） | GPT 監査で AUD-47〜49・51 修正および AUD-52 設計合格、AUD-50 残件を AUD-53 へ移管 |
-| **R3-S1（安全基盤）** | **実装承認・正式合格保留**（基点 `11fd35a` で CI #5・#6 18 試験合格、AGPL-3.0-only 適用・AUD-53 は GPT 独立監査合格。新規指摘 AUD-57〜62 をローカル修正・25/25 試験合格済み、push 後の GPT 独立再監査待ち） | R3-S1 の正式合格は保留（GPT 独立再監査を経て開発者が判断） |
+| **R3-S1（安全基盤）** | **実装承認・正式合格保留**（基点 `190f35b` で CI #7・#8 25 試験合格、AUD-53・59〜62・AGPL 適用は GPT 独立監査合格。AUD-57/58 残件の AUD-63〜65 をローカル修正・31/31 試験合格済み、push 後の GPT 独立再監査待ち） | R3-S1 の正式合格は保留（GPT 独立再監査を経て開発者が判断） |
 | **R3-S2〜R7（後続実装〜公開）** | **未着手・未承認** | R3-S2 以降への移行、GUI 本実装、素材再配布、`main` 統合、リリース公開はいずれも個別承認が必要 |
 
 ## 2. R3-S1 改訂見積もりと旧値の区別（AUD-46）
@@ -65,6 +65,6 @@ sources:
 
 ## 関連ノート
 
-- [AUD-41〜46 監査記録](../audits/AUD-41-46.md) / [AUD-47〜52 監査記録](../audits/AUD-47-52.md) / [AUD-53〜54 監査記録](../audits/AUD-53-54.md) / [AUD-55〜56 監査記録](../audits/AUD-55-56.md) / [AUD-57〜62 監査記録](../audits/AUD-57-62.md)
+- [AUD-41〜46 監査記録](../audits/AUD-41-46.md) / [AUD-47〜52 監査記録](../audits/AUD-47-52.md) / [AUD-53〜54 監査記録](../audits/AUD-53-54.md) / [AUD-55〜56 監査記録](../audits/AUD-55-56.md) / [AUD-57〜62 監査記録](../audits/AUD-57-62.md) / [AUD-63〜65 監査記録](../audits/AUD-63-65.md)
 - [GPUI 採用と AGPL 4段階適用手順](../decisions/gpui-and-agpl-timeline.md)
 - [試験ID・再現手順・CIマトリクス](../testing/test-and-ci-matrix.md)

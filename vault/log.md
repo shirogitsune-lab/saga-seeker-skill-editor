@@ -38,7 +38,14 @@
 
 - **aud-57-62-remediation** | 基点 `11fd35a9592f4771baf2c081d56000d9d350ee7a` に対する GPT 独立監査結果（AUD-57〜62）の修正、AGPL 台帳・運用規則・Vault 同期
   - **変更理由**: 基点 `11fd35a` の GPT 独立監査で CI #5・#6（18 試験）・CI #93（Python 498 試験）・成果物 20 件 SHA・AGPL 適用（`b347e5c`）・AUD-53 が合格した一方、上書き確認（AUD-57）・実世代管理（AUD-58）・退避削除 TOCTOU 保護と障害試験補完（AUD-59）・v2.3.0 固定 SHA（AUD-60）・SBOM/NOTICE 厳密照合と動的 Job Summary/必須試験名検査（AUD-61）・AGPL 台帳と新 CI 役割境界（Gemini は CI 起動確認まで、完了確認・ログ/Artifacts 検証・独立監査は GPT）の同期（AUD-62）が指摘されたため。
-  - **修正コミット**: `f33219f`（AUD-57）、`c0396e6`（AUD-58）、`2a5e2b7`（AUD-59）、`af3d275`（AUD-60）、`84bb9ec`（AUD-61）、および本コミット（AUD-62）。
+  - **修正コミット**: `f33219f`（AUD-57）、`c0396e6`（AUD-58）、`2a5e2b7`（AUD-59）、`af3d275`（AUD-60）、`84bb9ec`（AUD-61）、および `190f35b`（AUD-62）。
   - **更新したノート**: `vault/index.md`、`vault/purpose.md`、`vault/log.md`、`vault/wiki/decisions/gpui-and-agpl-timeline.md`、`vault/wiki/audits/{index.md,audit-overview.md,AUD-53-54.md,AUD-55-56.md,AUD-57-62.md}`、`vault/wiki/testing/test-and-ci-matrix.md`、`vault/wiki/troubleshooting/ci-self-test-and-windows-save.md`、`vault/wiki/roadmap/migration-status-and-r3-s1.md`。
   - **検証結果**: ローカルで `cargo fmt --check`・`cargo check`・`cargo clippy -- -D warnings`・`cargo test --workspace --locked`（25/25 合格・0 除外）・`cargo build --locked`、`cargo audit`（脆弱性 0）・`cargo deny`（`bans/licenses/sources ok`）、`verify_rust_test_results.py`（25/25 必須試験確認＋自己試験 4/4）、`sanitize_rust_audit.py`（実データ＋自己試験 10/10）、`check_vault_consistency.py`・`--self-test`、`vault-lint --strict --json` すべて合格。
   - **未解決事項**: push 後の GitHub Actions 完了確認・Artifacts 検証・AUD-57〜62 の GPT 独立再監査、R3-S1 正式合格判断（保留中）、R3-S2 以降への移行承認（未承認）。
+
+- **aud-63-65-remediation** | 基点 `190f35b7eacc551bfedeb285f78bc69cfa16548b` に対する GPT 独立再監査結果（AUD-63〜65）の修正、必須試験検査更新、および Vault 同期
+  - **変更理由**: 基点 `190f35b` の GPT 独立再監査で Rust Product CI #7・#8（25 試験）・通常 CI #94（Python 996 試験）・成果物 20 件 SHA・AUD-53・59〜62・AGPL 適用が合格した一方、AUD-57 残件（AUD-65: 初回原本のフルメタデータ照合）および AUD-58 残件（AUD-63: 結果反映前 Undo 時の未保存判定、AUD-64: 保存要求/結果の識別・所有権・共有ゲート検査）が指摘されたため。
+  - **修正コミット**: `70c677c`（AUD-63）、`5e73cfd`（AUD-64）、`ff99ed2`（AUD-65）、`b5bcd8d`（必須試験検査更新）、および本コミット（文書・Vault 同期）。
+  - **更新したノート**: `vault/index.md`、`vault/log.md`、`vault/wiki/architecture/save-and-recovery-contract.md`、`vault/wiki/audits/{index.md,audit-overview.md,AUD-57-62.md,AUD-63-65.md}`、`vault/wiki/testing/test-and-ci-matrix.md`、`vault/wiki/roadmap/migration-status-and-r3-s1.md`。
+  - **検証結果**: ローカルで `cargo fmt --check`・`cargo check`・`cargo clippy -- -D warnings`・`cargo test --workspace --locked`（31/31 合格［結合/単体 28＋`compile_fail` doctest 3］・0 除外）・`cargo build --locked`、`cargo audit`（脆弱性 0）・`cargo deny`（`bans/licenses/sources ok`）、`verify_rust_test_results.py`（実ログ 28/28＋doctest 3/3、自己試験 5/5）、`sanitize_rust_audit.py --self-test`（10/10）、`check_vault_consistency.py`・`--self-test`、`vault-lint --strict --json` すべて合格。
+  - **未解決事項**: push 後の GitHub Actions 完了確認・ログ/Artifacts 検証・AUD-63〜65 の GPT 独立再監査、R3-S1 正式合格判断（保留中）、R3-S2 以降への移行承認（未承認）。

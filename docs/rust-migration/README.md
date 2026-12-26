@@ -1,14 +1,16 @@
 # Rust移行実験の再開案内
 
-## 2026-12-26　代表画面C正式合格・AUD-26～29・版D UI/UX改善・AUD-20完了と最適化採否
+## 2026-12-26　R1-B正式合格・AUD-30～33補完とR2製品設計の開始
 
-[Draft PR #13](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/pull/13) の `experimental/rust-gpui` について、開発者の判断により**基本情報の代表画面（版C `ccc29f8e`）を試作範囲（合成シート1枚・1項目編集/保存・ライト100%）で正式合格**とし、段階6～8の合格も維持した。実IME・ダーク150%・200%・ハイコントラストの実機結果は未判定のまま維持する。
+[Draft PR #13](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/pull/13) の `experimental/rust-gpui`（監査基点 `369ad812173db0877cf58cccf1860430733966a4`）について、開発者の判断により**R1-Bを技術検証（試作）の範囲で正式合格**とし、残件の後続工程への移管と**R2製品設計の開始**を承認した。基本情報の代表画面では**版C（`ccc29f8e`）を正式合格版**、**版D（`4e7510d`・EXE `162C9370…`）をR2の参照版**とする。実IME・ダーク150%・200%・ハイコントラストの実機結果や未実施の製品規模試験は「移管済み・未判定」のまま維持する（[移管台帳](trial.md#stage6-8-transfers)）。
 
-1. **AUD-26～29（`d04bc38`）**: `trial.ps1` の `-ExePath` / `-ExpectedSha256` 必須照合起動、控え全文・世代・厳格UTF-8検証、起動3,000 ms固定時点と操作直後の資源採取分離、および `test-bench-stage8.ps1` のCI組み込み（`rust-r0.yml` の `gpui` ジョブ1回実行）を完了した。
-2. **版D UI/UX改善（`4e7510d`）**: v2.3.0 `theme_manager.py` の淡い青系キャンバス・白カード・太字見出し・状態色を継承し、テーマ切替を上段バーへ移して右下 `別名で保存…` を `.primary()` CTAへ強調、試験用検索・並べ替えを独立補助カードへ分離した（EXE `162C9370…`、25,077,248 B、合成画像 [r1b-profile-d-light-100.png](assets/r1b-profile-d-light-100.png)、C対D交互30回比較 [r1b-cd-comparison.csv](data/r1b-cd-comparison.csv)、完全回帰全件合格）。
-3. **初期メモリ原因特定と最適化採否・AUD-20補完**: 単一要因比較（[no_img対gen_only](data/r1b-diag-noimg-vs-genonly.csv)・[gen_only対ver_d](data/r1b-diag-genonly-vs-verd.csv)）により、A→BのPrivate Bytes増加（+5.86 MiB）の主因（+4.0～4.4 MiB）が初回 `img()` 描画時のD3D11ポリクロームアトラス確保であることを確定し、アプリ側に不要保持がないためR1-Bでの最適化は見送り（不採用）とした。静止時CPU/GPU・13 KiB長文貼付＋Undo・100回反復＋再静止（[r1b-d-aud20-extended.csv](data/r1b-d-aud20-extended.csv)）およびクリーン/1行差分ビルド各3回（[r1b-d-build-times.csv](data/r1b-d-build-times.csv)）を完了した。
-4. **次期アプリアイコン準備**: `assets/app_icon_v3.png`（`E9AA94B9…`）からローカル限定で7サイズICO・`.res`・単一EXE埋め込み試作まで完了し、外部ICOなしでの自動HICON読込を確認した（詳細は [delivery.md](delivery.md)）。原画・派生資材は公開条件確定までローカルに限定する。
-5. **次工程（R2移行判断）**: 今回の差分とCI結果に対するGPT独立再監査、および開発者のR2移行判断待ち。R2以降の実装やライセンス変更は未着手。
+1. **R2製品設計の入口**: 機能互換性、Rust構成、データモデル、ファイル保護、UI/UXとアイコン要件、R3以降の実装計画は [r2-design.md](r2-design.md) を入口として整理した。
+2. **AUD-26～29（`d04bc38`）とAUD-30～33補完**: `trial.ps1` の必須SHA照合起動、控えの世代・本文バイト列検証、起動3,000 ms固定時点の資源採取、CI組み込みに加え、AUD-30（拡張性能試験の原記録照合・再現性整備）、AUD-31（メモリ増加記述の実測範囲への限定）、AUD-32（`stage8-lib.ps1` の世代一致・UTF-8バイト列直接比較と試験追加）、AUD-33（計画書・移管台帳の現況統一）を実施した。
+3. **版D UI/UX改善（`4e7510d`）**: v2.3.0 `theme_manager.py` の淡い青系キャンバス・白カード・太字見出し・状態色を継承し、テーマ切替を上段バーへ移して右下 `別名で保存…` を `.primary()` CTAへ強調、試験用検索・並べ替えを独立補助カードへ分離した（EXE `162C9370…`、25,077,248 B、合成画像 [r1b-profile-d-light-100.png](assets/r1b-profile-d-light-100.png)、C対D交互30回比較 [r1b-cd-comparison.csv](data/r1b-cd-comparison.csv)、完全回帰全件合格）。
+4. **画像描画とメモリ増加の実測範囲・最適化採否（AUD-31）**: 診断ビルドの単一要因比較（[no_img対gen_only](data/r1b-diag-noimg-vs-genonly.csv)・[gen_only対ver_d](data/r1b-diag-genonly-vs-verd.csv)）で確認できた事実は、画像を生成して保持する構成（`gen_only`）と描画まで行う構成（`ver_d_full`）の間で、起動3秒固定時点のPrivate Bytes中央値に約3.96 MiBの差があったことである。D3D11の画像アトラス、転送バッファ、字形キャッシュなどの個別寄与は未分離であり、原因証明のための描画基盤改修は行わない。小規模最適化の見送り（不採用）と同期チェックポイントの維持を採用した。
+5. **権利境界と任意声明の区別**: 現行の公開済みMIT部分とR1-B試作の条件は変更していない。v3の新規自作部分への `AGPL-3.0-only` 採用方針と適用準備は [agpl.md](agpl.md) で管理する。2026-12-23に不採用となったMITNC適用案（[ADR 0014](../adr/0014-propose-mitnc-for-new-v3-work.md)・[mitnc.md](mitnc.md)）と、ライセンス条件ではない作者の任意のお願い（[REQUESTS.md](../../REQUESTS.md)、MITNC-1.1は理念の参考資料のみ）は明確に区別する。
+6. **次期アプリアイコン準備**: `assets/app_icon_v3.png`（白と青の狐）のローカル試作を完了し、R2設計で製品要件として明記した（詳細は [delivery.md](delivery.md) とR2設計文書）。非公開原画・派生資材は公開条件確定までローカルに限定し、標準ビルドやCIの必須入力にしない。
+7. **次工程（R2正式合格・R3着手判断）**: R2成果物とAUD-30～33補完に対するGitHub上の独立再監査、および開発者のR2正式合格・R3着手承認待ち。R3の製品コード、製品用workspace新設、依存追加、AGPL発効、main統合、配布・公開は未着手。
 
 ## 2026-12-24　段階6～8正式合格（移管確定）・基本情報代表画面の実装と比較（履歴）
 

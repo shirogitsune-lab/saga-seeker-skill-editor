@@ -10,7 +10,7 @@ pwsh -NoProfile -File ./experiments/r1b/trial.ps1 `
     -ExpectedSha256 '162C9370B0485381B04E21B30BC7CEDDB72FCFC4CB294EDC8419E5B0E888A13B'
 ```
 
-採取時刻統一（3,000 ms固定・許容差250 ms）の交互測定および測定器自己試験の再現コマンド（既存CSVの上書きを防ぐため毎回新しい `-OutputCsv` を指定する）:
+採取時刻統一（3,000 ms固定・許容差250 ms）の交互測定、AUD-30拡張性能試験（静止60s＋全60 GPU標本・長文貼付・Undo・保存直後・100回反復＋30s再静止）、およびAUD-32対応済みの測定器自己試験の再現コマンド（既存CSVの上書きを防ぐため毎回新しい `-OutputCsv` を指定する）:
 
 ```powershell
 pwsh -NoProfile -File ./experiments/r1b/test-bench-stage8.ps1
@@ -22,6 +22,10 @@ pwsh -NoProfile -File ./experiments/r1b/compare-profile-perf.ps1 `
     -BeforeLabel 'ver_c' -AfterLabel 'ver_d' `
     -OutputCsv "work/r1b/stage8/cd-$(Get-Date -Format 'yyyyMMdd-HHmmss').csv" `
     -Runs 30 -FixedSampleTargetMs 3000 -FixedSampleToleranceMs 250
+pwsh -NoProfile -File ./experiments/r1b/bench-aud20.ps1 `
+    -ExePath 'work/r1b/profile-d/r1b.exe' `
+    -ExpectedSha256 '162C9370B0485381B04E21B30BC7CEDDB72FCFC4CB294EDC8419E5B0E888A13B' `
+    -OutputCsv "work/r1b/stage8/aud20-$(Get-Date -Format 'yyyyMMdd-HHmmss').csv"
 ```
 
 ## 2026-12-24　代表画面（版C `34760756…`）の履歴手順
@@ -137,8 +141,10 @@ R1-Bは[試験票](trial.md)の代表条件と手動回数を使う。後半のR
 | 段階6～8 検証対象（`4e43940` / AUD-09反映後） | 診断用テストEXE | `E02C6CA2614C5AEA4E4AB758E8EF11E2B8DC8C95F6CF3B79B8E6A8B813DE0436` | 通常16件＋個別8件＋模擬終了73を確認 |
 | 基本情報 代表画面（`3a458e2` / 版B・調整前） | release版（静的CRT） | `91119459B89444FF5F535C21F5506D63CFAE4DE075B819D93D67723064B03FAB` | 25,006,080 B。`work/r1b/profile-after/r1b.exe` に保全 |
 | 基本情報 代表画面（`3a458e2` / 版B・調整前） | 診断用テストEXE | `A856A55C176B7505D96594E3222AE73485E6FB9EA835210ED2784E88CEB46982` | 通常18件＋個別8件＋模擬終了73を確認 |
-| 基本情報 代表画面（`ccc29f8` / 版C・調整後） | release版（静的CRT） | `34760756C3425649336004844F5477F26A6E3F6173A79B0D532747840B8F1965` | 25,042,944 B。`work/r1b/profile-c/r1b.exe` に保全 |
+| 基本情報 代表画面（`ccc29f8` / 版C・調整後） | release版（静的CRT） | `34760756C3425649336004844F5477F26A6E3F6173A79B0D532747840B8F1965` | 25,042,944 B。`work/r1b/profile-c/r1b.exe` に保全（正式合格版） |
 | 基本情報 代表画面（`ccc29f8` / 版C・調整後） | 診断用テストEXE | `6DD92CB5EF9DDF5F47F1359F35E894CB00CBA6C85A29C098B4FCFFB8BD0CFF23` | 通常18件＋個別8件＋模擬終了73を確認 |
+| 基本情報 代表画面（`4e7510d` / 版D・UI/UX改善） | release版（静的CRT） | `162C9370B0485381B04E21B30BC7CEDDB72FCFC4CB294EDC8419E5B0E888A13B` | 25,077,248 B。`work/r1b/profile-d/r1b.exe` に保全（R2参照版） |
+| 基本情報 代表画面（`4e7510d` / 版D・UI/UX改善） | 診断用テストEXE | `56722DEF…`（`work/r1b/test-path.txt` 参照） | 通常18件＋個別7件＋`compare_v230`＋模擬終了73を確認 |
 
 再構築前に既存のEXE、試験記録、test-path.txtを保全する。今回の自動試験は下記のうち依存監査を除く。既存の監査記録は段階7の監査と区別する。
 

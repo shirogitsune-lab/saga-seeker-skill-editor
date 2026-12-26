@@ -14,8 +14,10 @@ use crate::escape::{
 use crate::models::{MemoryField, MemoryRecord, MemoryTagEncoding, PersonalityKeywordRecord};
 use crate::span::ByteSpan;
 
+type LiParts<'a> = (&'a [u8], &'a [u8], &'a [u8]);
+
 /// Splits an HTML `<li>...</li>` byte slice into `(start_tag, inner, end_tag)`.
-fn split_li_parts(raw_li: &[u8]) -> Result<(&[u8], &[u8], &[u8]), CoreError> {
+fn split_li_parts(raw_li: &[u8]) -> Result<LiParts<'_>, CoreError> {
     let start_end = raw_li
         .iter()
         .position(|&b| b == b'>')

@@ -133,6 +133,7 @@ pub struct SkillEntry {
 }
 
 /// Classifies a skill in the exact fixed safe order defined by ADR 0003 / Python `classify_skill`.
+#[allow(clippy::too_many_arguments)]
 pub fn classify_skill(
     id: Option<&str>,
     id_is_valid_string: bool,

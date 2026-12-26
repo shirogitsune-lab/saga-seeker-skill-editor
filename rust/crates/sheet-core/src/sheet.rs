@@ -19,12 +19,13 @@ use crate::html::{
 };
 use crate::json::{JsonKind, JsonNode, JsonObject, parse_json};
 use crate::models::{
-    IconInfo, MemoryEntry, MemoryRecord, MemoryTagEncoding, PersonalityEntry,
+    IconInfo, MemoryEntry, MemoryField, MemoryRecord, MemoryTagEncoding, PersonalityEntry,
     PersonalityKeywordRecord, SkillEntry, SkillKind, StatusField, StatusRank, SubIconInfo,
     VoiceState, classify_skill, duplicate_skill_ids, next_unused_sk_id,
 };
 use crate::patch::{
-    build_patched_skill_li, encode_original_skill_json, encode_personality_json,
+    build_new_memory_li, build_patched_memory_li, build_patched_skill_li, encode_memory_json,
+    encode_original_skill_json, encode_personality_json, patch_memory_json_object,
     rebuild_object_array,
 };
 use crate::span::{ByteSpan, PatchPlan};
@@ -360,6 +361,57 @@ enum SkillDraftOp {
     },
 }
 
+/// Maximum number of memories allowed when adding a new memory (v2.3.0 / ADR 0012).
+pub const MAX_MEMORIES: usize = 15;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MemoryDraftItem {
+    Existing {
+        source_index: usize,
+        field_edits: BTreeMap<MemoryField, String>,
+        tags_edit: Option<Vec<String>>,
+    },
+    New(MemoryRecord),
+}
+
+impl MemoryDraftItem {
+    fn resolve_record(&self, baseline: &CharacterSheet) -> MemoryRecord {
+        match self {
+            Self::Existing {
+                source_index,
+                field_edits,
+                tags_edit,
+            } => {
+                let mut rec = baseline.memories()[*source_index].record.clone();
+                for (&field, val) in field_edits {
+                    rec.set_field_value(field, val.clone());
+                }
+                if let Some(tags) = tags_edit {
+                    rec.tags = tags.clone();
+                }
+                rec
+            }
+            Self::New(rec) => rec.clone(),
+        }
+    }
+
+    fn is_placeholder(&self, baseline: &CharacterSheet) -> bool {
+        match self {
+            Self::Existing { source_index, .. } => {
+                baseline.memories()[*source_index].record.is_placeholder
+            }
+            Self::New(rec) => rec.is_placeholder,
+        }
+    }
+
+    fn id<'a>(&'a self, baseline: &'a CharacterSheet) -> &'a str {
+        match self {
+            Self::Existing { source_index, .. } => &baseline.memories()[*source_index].record.id,
+            Self::New(rec) => &rec.id,
+        }
+    }
+}
+
 /// Sparse edit intent relative to a [`CharacterSheet`] baseline across supported sections.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CharacterSheetDraft {
@@ -369,6 +421,7 @@ pub struct CharacterSheetDraft {
     skill_edits: BTreeMap<usize, SkillDraftOp>,
     skill_order: Option<Vec<usize>>,
     personality_slots: Option<Vec<PersonalityKeywordRecord>>,
+    memory_items: Option<Vec<MemoryDraftItem>>,
 }
 
 impl CharacterSheetDraft {
@@ -650,6 +703,251 @@ impl CharacterSheetDraft {
         next_unused_sk_id(used)
     }
 
+    fn ensure_memory_items(
+        &mut self,
+        baseline: &CharacterSheet,
+    ) -> Result<&mut Vec<MemoryDraftItem>, CoreError> {
+        if baseline.whole_sheet_read_only() {
+            return Err(CoreError::WholeSheetReadOnly);
+        }
+        if !baseline.is_section_editable(SectionName::Memories) {
+            return Err(CoreError::SectionReadOnly(SectionName::Memories));
+        }
+        Ok(self.memory_items.get_or_insert_with(|| {
+            (0..baseline.memories().len())
+                .map(|i| MemoryDraftItem::Existing {
+                    source_index: i,
+                    field_edits: BTreeMap::new(),
+                    tags_edit: None,
+                })
+                .collect()
+        }))
+    }
+
+    fn prune_memories_if_unchanged(&mut self, baseline: &CharacterSheet) {
+        let Some(items) = &self.memory_items else {
+            return;
+        };
+        if items.len() != baseline.memories().len() {
+            return;
+        }
+        let unchanged = items.iter().enumerate().all(|(pos, item)| {
+            matches!(
+                item,
+                MemoryDraftItem::Existing {
+                    source_index,
+                    field_edits,
+                    tags_edit,
+                } if *source_index == pos && field_edits.is_empty() && tags_edit.is_none()
+            )
+        });
+        if unchanged {
+            self.memory_items = None;
+        }
+    }
+
+    /// Edits one text field of a normal (non-placeholder) memory at `pos`.
+    pub fn set_memory_field(
+        &mut self,
+        baseline: &CharacterSheet,
+        pos: usize,
+        field: MemoryField,
+        value: impl Into<String>,
+    ) -> Result<(), CoreError> {
+        let items = self.ensure_memory_items(baseline)?;
+        let item = items
+            .get_mut(pos)
+            .ok_or_else(|| CoreError::InvalidEdit(format!("memory index {pos} out of range")))?;
+        if item.is_placeholder(baseline) {
+            return Err(CoreError::InvalidEdit(
+                "placeholder memories cannot be edited directly".to_owned(),
+            ));
+        }
+        let value = value.into();
+        match item {
+            MemoryDraftItem::Existing {
+                source_index,
+                field_edits,
+                ..
+            } => {
+                if baseline.memories()[*source_index].record.field_value(field) == value.as_str() {
+                    field_edits.remove(&field);
+                } else {
+                    field_edits.insert(field, value);
+                }
+            }
+            MemoryDraftItem::New(rec) => {
+                rec.set_field_value(field, value);
+            }
+        }
+        self.prune_memories_if_unchanged(baseline);
+        Ok(())
+    }
+
+    /// Updates the tag list of a normal (non-placeholder) memory at `pos`.
+    pub fn set_memory_tags(
+        &mut self,
+        baseline: &CharacterSheet,
+        pos: usize,
+        tags: Vec<String>,
+    ) -> Result<(), CoreError> {
+        let items = self.ensure_memory_items(baseline)?;
+        let item = items
+            .get_mut(pos)
+            .ok_or_else(|| CoreError::InvalidEdit(format!("memory index {pos} out of range")))?;
+        if item.is_placeholder(baseline) {
+            return Err(CoreError::InvalidEdit(
+                "placeholder memories cannot have tags edited directly".to_owned(),
+            ));
+        }
+        match item {
+            MemoryDraftItem::Existing {
+                source_index,
+                tags_edit,
+                ..
+            } => {
+                if baseline.memories()[*source_index].record.tags == tags {
+                    *tags_edit = None;
+                } else {
+                    *tags_edit = Some(tags);
+                }
+            }
+            MemoryDraftItem::New(rec) => {
+                rec.tags = tags;
+            }
+        }
+        self.prune_memories_if_unchanged(baseline);
+        Ok(())
+    }
+
+    /// Moves a memory from `from_pos` to `to_pos` (including across the 6↔7 HTML display boundary).
+    pub fn move_memory(
+        &mut self,
+        baseline: &CharacterSheet,
+        from_pos: usize,
+        to_pos: usize,
+    ) -> Result<(), CoreError> {
+        let items = self.ensure_memory_items(baseline)?;
+        if from_pos >= items.len() || to_pos >= items.len() {
+            return Err(CoreError::InvalidEdit(
+                "memory move position out of range".to_owned(),
+            ));
+        }
+        if from_pos != to_pos {
+            let item = items.remove(from_pos);
+            items.insert(to_pos, item);
+        }
+        self.prune_memories_if_unchanged(baseline);
+        Ok(())
+    }
+
+    /// Appends a new normal memory with an explicit unique `memory_id` (enforces the 15-item limit).
+    pub fn add_normal_memory(
+        &mut self,
+        baseline: &CharacterSheet,
+        memory_id: impl Into<String>,
+    ) -> Result<usize, CoreError> {
+        let memory_id = memory_id.into();
+        if memory_id.trim().is_empty() {
+            return Err(CoreError::InvalidEdit(
+                "memory_id must not be empty".to_owned(),
+            ));
+        }
+        let items = self.ensure_memory_items(baseline)?;
+        if items.len() >= MAX_MEMORIES {
+            return Err(CoreError::InvalidEdit(format!(
+                "cannot add memory beyond {MAX_MEMORIES}-item limit"
+            )));
+        }
+        if items.iter().any(|it| it.id(baseline) == memory_id.as_str()) {
+            return Err(CoreError::InvalidEdit(format!(
+                "duplicate memory id {memory_id}"
+            )));
+        }
+        items.push(MemoryDraftItem::New(MemoryRecord::new_normal(memory_id)));
+        Ok(items.len() - 1)
+    }
+
+    /// Removes the memory at `pos`.
+    pub fn remove_memory(
+        &mut self,
+        baseline: &CharacterSheet,
+        pos: usize,
+    ) -> Result<(), CoreError> {
+        let items = self.ensure_memory_items(baseline)?;
+        if pos >= items.len() {
+            return Err(CoreError::InvalidEdit(format!(
+                "memory index {pos} out of range"
+            )));
+        }
+        items.remove(pos);
+        self.prune_memories_if_unchanged(baseline);
+        Ok(())
+    }
+
+    /// Converts a placeholder memory at `pos` into a normal memory with `memory_id`.
+    pub fn convert_placeholder_to_normal(
+        &mut self,
+        baseline: &CharacterSheet,
+        pos: usize,
+        memory_id: impl Into<String>,
+    ) -> Result<(), CoreError> {
+        let memory_id = memory_id.into();
+        if memory_id.trim().is_empty() {
+            return Err(CoreError::InvalidEdit(
+                "memory_id must not be empty".to_owned(),
+            ));
+        }
+        let items = self.ensure_memory_items(baseline)?;
+        if pos >= items.len() {
+            return Err(CoreError::InvalidEdit(format!(
+                "memory index {pos} out of range"
+            )));
+        }
+        if !items[pos].is_placeholder(baseline) {
+            return Err(CoreError::InvalidEdit(
+                "target memory is not a placeholder".to_owned(),
+            ));
+        }
+        if items.iter().any(|it| it.id(baseline) == memory_id.as_str()) {
+            return Err(CoreError::InvalidEdit(format!(
+                "duplicate memory id {memory_id}"
+            )));
+        }
+        items[pos] = MemoryDraftItem::New(MemoryRecord::new_normal(memory_id));
+        Ok(())
+    }
+
+    /// Replaces the memory at `pos` with a blank placeholder entry (`isPlaceholder: true`).
+    pub fn replace_memory_with_placeholder(
+        &mut self,
+        baseline: &CharacterSheet,
+        pos: usize,
+    ) -> Result<(), CoreError> {
+        let items = self.ensure_memory_items(baseline)?;
+        if pos >= items.len() {
+            return Err(CoreError::InvalidEdit(format!(
+                "memory index {pos} out of range"
+            )));
+        }
+        items[pos] = MemoryDraftItem::New(MemoryRecord::empty_placeholder());
+        Ok(())
+    }
+
+    pub fn memory_count(&self, baseline: &CharacterSheet) -> usize {
+        self.memory_items
+            .as_ref()
+            .map_or_else(|| baseline.memories().len(), Vec::len)
+    }
+
+    pub fn memory_record(&self, baseline: &CharacterSheet, pos: usize) -> Option<MemoryRecord> {
+        if let Some(items) = &self.memory_items {
+            items.get(pos).map(|it| it.resolve_record(baseline))
+        } else {
+            baseline.memories().get(pos).map(|e| e.record.clone())
+        }
+    }
+
     pub fn has_changes(&self) -> bool {
         self.name_edit.is_some()
             || !self.profile_edits.is_empty()
@@ -657,6 +955,7 @@ impl CharacterSheetDraft {
             || !self.skill_edits.is_empty()
             || self.skill_order.is_some()
             || self.personality_slots.is_some()
+            || self.memory_items.is_some()
     }
 
     pub fn clear(&mut self) {
@@ -666,6 +965,7 @@ impl CharacterSheetDraft {
         self.skill_edits.clear();
         self.skill_order = None;
         self.personality_slots = None;
+        self.memory_items = None;
     }
 
     pub fn name_value<'a>(&'a self, baseline: &'a CharacterSheet) -> Option<&'a str> {
@@ -1190,6 +1490,129 @@ pub fn render_and_verify(
         }
     }
 
+    // 6. Memories local patches (0..6 HTML display boundary + 6+ JSON-only)
+    if let Some(items) = &draft.memory_items {
+        if !sheet.is_section_editable(SectionName::Memories) {
+            return Err(CoreError::SectionReadOnly(SectionName::Memories));
+        }
+        let raw = sheet.raw_bytes();
+        let base_entries = sheet.memories();
+        let arr_span = sheet
+            .memories_array_span
+            .ok_or(CoreError::SectionReadOnly(SectionName::Memories))?;
+
+        let pure_in_place = items.len() == base_entries.len()
+            && items.iter().enumerate().all(|(pos, item)| {
+                matches!(item, MemoryDraftItem::Existing { source_index, .. } if *source_index == pos)
+            });
+
+        if pure_in_place {
+            for (pos, item) in items.iter().enumerate() {
+                if let MemoryDraftItem::Existing {
+                    field_edits,
+                    tags_edit,
+                    ..
+                } = item
+                    && (!field_edits.is_empty() || tags_edit.is_some())
+                {
+                    let entry = &base_entries[pos];
+                    let obj_patched = patch_memory_json_object(
+                        entry.json_object_span.slice(raw)?,
+                        field_edits,
+                        tags_edit.as_deref(),
+                    )?;
+                    plan.push(entry.json_object_span, obj_patched);
+                    patch_count += 1;
+
+                    if pos < 6 {
+                        let li_span = sheet.memory_li_spans[pos];
+                        let li_patched = build_patched_memory_li(
+                            li_span.slice(raw)?,
+                            field_edits,
+                            tags_edit.as_deref(),
+                            entry.tag_encoding.unwrap_or(MemoryTagEncoding::Json),
+                        )?;
+                        plan.push(li_span, li_patched);
+                        patch_count += 1;
+                    }
+                }
+            }
+        } else {
+            let obj_spans: Vec<ByteSpan> =
+                base_entries.iter().map(|e| e.json_object_span).collect();
+            let mut order: Vec<isize> = Vec::with_capacity(items.len());
+            let mut overrides: BTreeMap<isize, Vec<u8>> = BTreeMap::new();
+
+            for (pos, item) in items.iter().enumerate() {
+                match item {
+                    MemoryDraftItem::Existing {
+                        source_index,
+                        field_edits,
+                        tags_edit,
+                    } => {
+                        let token = *source_index as isize;
+                        order.push(token);
+                        if !field_edits.is_empty() || tags_edit.is_some() {
+                            let obj_patched = patch_memory_json_object(
+                                base_entries[*source_index].json_object_span.slice(raw)?,
+                                field_edits,
+                                tags_edit.as_deref(),
+                            )?;
+                            overrides.insert(token, obj_patched);
+                        }
+                    }
+                    MemoryDraftItem::New(rec) => {
+                        let token = -((pos as isize) + 1);
+                        order.push(token);
+                        overrides.insert(token, encode_memory_json(rec));
+                    }
+                }
+            }
+
+            let rebuilt = rebuild_object_array(raw, arr_span, &obj_spans, &order, &overrides)?;
+            plan.push(arr_span, rebuilt);
+            patch_count += 1;
+
+            for pos in 0..6 {
+                let dst_li_span = sheet.memory_li_spans[pos];
+                let desired = if let Some(item) = items.get(pos) {
+                    match item {
+                        MemoryDraftItem::Existing {
+                            source_index,
+                            field_edits,
+                            tags_edit,
+                        } => {
+                            let entry = &base_entries[*source_index];
+                            if let Some(src_li_span) = entry.html_li_span {
+                                let src_li = src_li_span.slice(raw)?;
+                                if field_edits.is_empty() && tags_edit.is_none() {
+                                    src_li.to_vec()
+                                } else {
+                                    build_patched_memory_li(
+                                        src_li,
+                                        field_edits,
+                                        tags_edit.as_deref(),
+                                        entry.tag_encoding.unwrap_or(MemoryTagEncoding::Json),
+                                    )?
+                                }
+                            } else {
+                                let resolved = item.resolve_record(sheet);
+                                build_new_memory_li(&resolved)
+                            }
+                        }
+                        MemoryDraftItem::New(rec) => build_new_memory_li(rec),
+                    }
+                } else {
+                    b"<li>&nbsp;</li>".to_vec()
+                };
+                if desired != dst_li_span.slice(raw)? {
+                    plan.push(dst_li_span, desired);
+                    patch_count += 1;
+                }
+            }
+        }
+    }
+
     let patched = plan.apply_and_verify(sheet.raw_bytes())?;
     let reloaded = load_character_sheet(patched.bytes.clone())?;
 
@@ -1642,6 +2065,12 @@ fn diagnose_profile(
     ))
 }
 
+type StatusDiagOutput = (
+    SectionDiagnostic,
+    BTreeMap<StatusField, StatusFieldSlot>,
+    Option<String>,
+);
+
 fn diagnose_status(
     raw_html: &[u8],
     json_bytes: &[u8],
@@ -1649,14 +2078,7 @@ fn diagnose_status(
     data_obj: &JsonObject,
     whole_code: Option<&str>,
     whole_reason: &str,
-) -> Result<
-    (
-        SectionDiagnostic,
-        BTreeMap<StatusField, StatusFieldSlot>,
-        Option<String>,
-    ),
-    CoreError,
-> {
+) -> Result<StatusDiagOutput, CoreError> {
     let field_json = data_field_bytes(json_bytes, data_obj, "status");
     let abilities_ul = find_unique_element_by_id(raw_html, "abilities-value", Some("ul")).ok();
     let html_bytes = abilities_ul
@@ -2016,6 +2438,13 @@ fn is_vacant_li(raw_html: &[u8], li: &ElementSpan) -> bool {
     trimmed.is_empty() || trimmed == "&nbsp;" || trimmed == "\u{00A0}"
 }
 
+type SkillsDiagOutput = (
+    SectionDiagnostic,
+    Vec<SkillEntry>,
+    Option<ByteSpan>,
+    Vec<ByteSpan>,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn diagnose_skills(
     raw_html: &[u8],
@@ -2026,15 +2455,7 @@ fn diagnose_skills(
     skills_ul: &ElementSpan,
     whole_code: Option<&str>,
     whole_reason: &str,
-) -> Result<
-    (
-        SectionDiagnostic,
-        Vec<SkillEntry>,
-        Option<ByteSpan>,
-        Vec<ByteSpan>,
-    ),
-    CoreError,
-> {
+) -> Result<SkillsDiagOutput, CoreError> {
     let field_json = data_field_bytes(json_bytes, data_obj, "skills");
     let html_bytes = skills_ul
         .full
@@ -2252,6 +2673,13 @@ fn diagnose_skills(
     ))
 }
 
+type PersonalitiesDiagOutput = (
+    SectionDiagnostic,
+    Vec<PersonalityEntry>,
+    Option<ByteSpan>,
+    Vec<ByteSpan>,
+);
+
 fn diagnose_personalities(
     raw_html: &[u8],
     json_bytes: &[u8],
@@ -2259,15 +2687,7 @@ fn diagnose_personalities(
     data_obj: &JsonObject,
     whole_code: Option<&str>,
     whole_reason: &str,
-) -> Result<
-    (
-        SectionDiagnostic,
-        Vec<PersonalityEntry>,
-        Option<ByteSpan>,
-        Vec<ByteSpan>,
-    ),
-    CoreError,
-> {
+) -> Result<PersonalitiesDiagOutput, CoreError> {
     let field_json = data_field_bytes(json_bytes, data_obj, "personalities");
     let ul = find_unique_element_by_id(raw_html, "personality-value", Some("ul")).ok();
     let html_bytes = ul
@@ -2487,6 +2907,13 @@ fn match_memory_tags_attr(attr_val: &str, tags: &[String]) -> Option<MemoryTagEn
     None
 }
 
+type MemoriesDiagOutput = (
+    SectionDiagnostic,
+    Vec<MemoryEntry>,
+    Option<ByteSpan>,
+    Vec<ByteSpan>,
+);
+
 fn diagnose_memories(
     raw_html: &[u8],
     json_bytes: &[u8],
@@ -2494,15 +2921,7 @@ fn diagnose_memories(
     data_obj: &JsonObject,
     whole_code: Option<&str>,
     whole_reason: &str,
-) -> Result<
-    (
-        SectionDiagnostic,
-        Vec<MemoryEntry>,
-        Option<ByteSpan>,
-        Vec<ByteSpan>,
-    ),
-    CoreError,
-> {
+) -> Result<MemoriesDiagOutput, CoreError> {
     let field_json = data_field_bytes(json_bytes, data_obj, "memories");
     let ul = find_unique_element_by_id(raw_html, "memories-value", Some("ul")).ok();
     let html_bytes = ul

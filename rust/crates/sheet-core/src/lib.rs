@@ -27,9 +27,9 @@ pub use crate::models::{
     SubIconInfo, VoiceState, classify_skill, next_unused_sk_id,
 };
 pub use crate::sheet::{
-    CharacterSheet, CharacterSheetDraft, DiagnosticBaseline, MAX_HTML_BYTES, OriginalBytes,
-    ProfileField, RenderedSheet, SectionDiagnostic, SectionName, Severity, VerificationReport,
-    load_character_sheet, render_and_verify,
+    CharacterSheet, CharacterSheetDraft, DiagnosticBaseline, MAX_HTML_BYTES, MAX_MEMORIES,
+    OriginalBytes, ProfileField, RenderedSheet, SectionDiagnostic, SectionName, Severity,
+    VerificationReport, load_character_sheet, render_and_verify,
 };
 pub use crate::span::{ByteSpan, PatchOp, PatchPlan, PatchResult};
 

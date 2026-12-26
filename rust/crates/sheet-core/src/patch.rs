@@ -11,7 +11,9 @@ use crate::escape::{
     encode_script_safe_json_string, encode_script_safe_json_string_array, patch_json_object_fields,
     replace_double_quoted_attr,
 };
-use crate::models::{MemoryField, MemoryRecord, MemoryTagEncoding, PersonalityKeywordRecord};
+use crate::models::{
+    MemoryField, MemoryRecord, MemoryTagEncoding, PersonalityKeywordRecord, SubIconInfo,
+};
 use crate::span::ByteSpan;
 
 type LiParts<'a> = (&'a [u8], &'a [u8], &'a [u8]);
@@ -263,4 +265,94 @@ pub fn encode_memory_json(record: &MemoryRecord) -> Vec<u8> {
     });
     out.extend_from_slice(b"\n      }");
     out
+}
+
+/// Encodes `data.subIcons` array as script-safe JSON matching v2.3.0 schema.
+pub fn encode_sub_icons_json(icons: &[SubIconInfo]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.push(b'[');
+    for (idx, icon) in icons.iter().enumerate() {
+        if idx > 0 {
+            out.extend_from_slice(b", ");
+        }
+        out.extend_from_slice(b"{\"label\": ");
+        out.extend_from_slice(&encode_script_safe_json_string(&icon.label));
+        out.extend_from_slice(b", \"icon\": {\"mime\": \"image/webp\", \"dataUri\": ");
+        out.extend_from_slice(&encode_script_safe_json_string(&icon.data_uri));
+        out.extend_from_slice(b"}}");
+    }
+    out.push(b']');
+    out
+}
+
+/// Computes the exact byte span to delete a JSON object member and its single required comma,
+/// preserving surrounding whitespace and formatting outside the removed member (R3-S3).
+pub fn json_member_removal_span(
+    raw_html: &[u8],
+    data_obj_span: ByteSpan,
+    member_span: ByteSpan,
+) -> Result<ByteSpan, CoreError> {
+    let obj_start = data_obj_span.start();
+    let obj_end = data_obj_span.end();
+    if member_span.start() <= obj_start || member_span.end() >= obj_end {
+        return Err(CoreError::InvalidJson(
+            "member span is outside parent JSON object".to_owned(),
+        ));
+    }
+
+    // Check for a trailing comma after member_span.
+    let mut after = member_span.end();
+    while after < obj_end && raw_html[after].is_ascii_whitespace() {
+        after += 1;
+    }
+    if after < obj_end && raw_html[after] == b',' {
+        // Also consume any horizontal spaces/newlines between comma and next token?
+        // No: remove member + trailing comma only, keeping surrounding whitespace intact!
+        return ByteSpan::new(member_span.start(), after + 1, raw_html.len());
+    }
+
+    // Otherwise, consume the preceding comma before member_span (last member in object).
+    let mut before = member_span.start();
+    while before > obj_start && raw_html[before - 1].is_ascii_whitespace() {
+        before -= 1;
+    }
+    if before > obj_start && raw_html[before - 1] == b',' {
+        return ByteSpan::new(before - 1, member_span.end(), raw_html.len());
+    }
+
+    // Sole member in object.
+    Ok(member_span)
+}
+
+/// Computes a zero-length insertion span right after the last member value inside `data_obj_span`
+/// and returns `(span, insertion_bytes)` to append a new JSON member cleanly.
+pub fn json_member_insertion_patch(
+    raw_html: &[u8],
+    data_obj_span: ByteSpan,
+    key: &str,
+    value_json: &[u8],
+) -> Result<(ByteSpan, Vec<u8>), CoreError> {
+    let obj_start = data_obj_span.start();
+    let obj_end = data_obj_span.end();
+    if obj_end < obj_start + 2 || raw_html[obj_end - 1] != b'}' {
+        return Err(CoreError::InvalidJson(
+            "malformed parent JSON object span".to_owned(),
+        ));
+    }
+    let mut pos = obj_end - 1;
+    while pos > obj_start && raw_html[pos - 1].is_ascii_whitespace() {
+        pos -= 1;
+    }
+    let needs_comma = pos > obj_start + 1 && raw_html[pos - 1] != b'{';
+    let mut payload = Vec::new();
+    if needs_comma {
+        payload.extend_from_slice(b",\n    ");
+    } else {
+        payload.extend_from_slice(b"\n    ");
+    }
+    payload.extend_from_slice(&encode_script_safe_json_string(key));
+    payload.extend_from_slice(b": ");
+    payload.extend_from_slice(value_json);
+    let span = ByteSpan::new(pos, pos, raw_html.len())?;
+    Ok((span, payload))
 }

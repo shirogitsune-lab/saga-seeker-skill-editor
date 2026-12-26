@@ -10,6 +10,7 @@
 mod catalog;
 mod escape;
 mod html;
+mod image_check;
 mod json;
 mod models;
 mod patch;
@@ -25,6 +26,14 @@ pub use crate::catalog::{
 };
 pub use crate::escape::{
     encode_html_attr, encode_html_text, encode_profile_html, encode_script_safe_json_string,
+};
+pub use crate::image_check::{
+    ExifOrientation, ICON_TARGET_SIZE, ICON_WEBP_DATA_URI_PREFIX, ImageFormat, ImagePreDecodeInfo,
+    MAX_ADDITIONAL_ICON_LABEL_UTF16, MAX_ADDITIONAL_ICONS, MAX_IMAGE_DIMENSION,
+    MAX_IMAGE_ENCODED_BYTES, MAX_IMAGE_ESTIMATED_PEAK_BYTES, MAX_IMAGE_PIXELS, SquareCropRect,
+    WEBP_OUTPUT_RESERVE_BYTES, center_square_crop, check_image_bounds, reject_external_url_or_svg,
+    validate_additional_icon_label, validate_image_before_decode, validate_square_crop,
+    validate_webp_data_uri,
 };
 pub use crate::json::MAX_JSON_DEPTH;
 pub use crate::models::{

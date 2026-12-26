@@ -42,6 +42,7 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "s1_05_win32_non_overwriting_rename_rejects_existing_and_cancel_preserves_state",
         "s1_05_stage7_acl_merge_failure_aborts_without_ignore_retry",
         "aud_57_overwrite_confirmation_and_destination_protection",
+        "aud_65_initial_original_metadata_protection",
     ),
     "S1-06": (
         "s1_06_replacefilew_partial_failures_1175_1176_1177",
@@ -57,8 +58,15 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
     ),
     "S1-07": (
         "s1_07_generation_changes_pre_and_post_publish",
+        "aud_63_stale_save_undo_redo_dirty_and_recovery_transitions",
+        "aud_64_save_request_identity_correlation_and_gate_checks",
     ),
 }
+
+REQUIRED_COMPILE_FAIL_DOCTESTS = 3
+DOCTEST_COMPILE_FAIL_RE = re.compile(
+    r"^test\s+.+session\.rs\s+-\s+session::(?:SaveRequest|SaveResult)\s+\(line\s+\d+\)\s+-\s+compile fail\s+\.\.\.\s+(ok|FAILED|ignored)"
+)
 
 TEST_LINE_RE = re.compile(r"^test\s+([A-Za-z0-9_:]+)\s+\.\.\.\s+(ok|FAILED|ignored)(?:\s|$)")
 RESULT_LINE_RE = re.compile(
@@ -78,6 +86,7 @@ def read_text_auto(path: Path) -> str:
 def verify_test_log(text: str) -> tuple[dict, list[str]]:
     errors: list[str] = []
     observed: dict[str, str] = {}
+    compile_fail_ok = 0
     passed = 0
     failed = 0
     ignored = 0
@@ -85,6 +94,13 @@ def verify_test_log(text: str) -> tuple[dict, list[str]]:
 
     for line in text.splitlines():
         s = line.strip()
+        m_doc = DOCTEST_COMPILE_FAIL_RE.match(s)
+        if m_doc:
+            if m_doc.group(1) == "ok":
+                compile_fail_ok += 1
+            else:
+                errors.append(f"[doctest-not-ok] compile_fail doctest not ok: {s}")
+            continue
         m_test = TEST_LINE_RE.match(s)
         if m_test:
             observed[m_test.group(1)] = m_test.group(2)
@@ -128,6 +144,10 @@ def verify_test_log(text: str) -> tuple[dict, list[str]]:
         errors.append(f"[test-failed] {failed} test(s) failed")
     if ignored != 0:
         errors.append(f"[test-ignored] {ignored} test(s) ignored")
+    if compile_fail_ok < REQUIRED_COMPILE_FAIL_DOCTESTS:
+        errors.append(
+            f"[doctest-missing] expected >= {REQUIRED_COMPILE_FAIL_DOCTESTS} ownership compile_fail doctests, observed {compile_fail_ok}"
+        )
 
     summary = {
         "ok": len(errors) == 0,
@@ -136,6 +156,7 @@ def verify_test_log(text: str) -> tuple[dict, list[str]]:
         "ignored": ignored,
         "required_total": len(required_all),
         "required_passed": len(required_all) - len(missing) - len(not_ok),
+        "compile_fail_doctests_ok": compile_fail_ok,
         "missing_required": missing,
         "not_ok_required": not_ok,
         "groups": group_status,
@@ -146,15 +167,22 @@ def verify_test_log(text: str) -> tuple[dict, list[str]]:
 
 def run_self_test() -> int:
     required_all = sorted({name for names in REQUIRED_TESTS.values() for name in names})
-    good_lines = [f"test {n} ... ok" for n in required_all]
-    good_lines.append(f"test result: ok. {len(required_all)} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;")
+    doctest_lines = [
+        "test crates\\sheet-app\\src\\session.rs - session::SaveRequest (line 184) - compile fail ... ok",
+        "test crates\\sheet-app\\src\\session.rs - session::SaveRequest (line 193) - compile fail ... ok",
+        "test crates\\sheet-app\\src\\session.rs - session::SaveResult (line 271) - compile fail ... ok",
+    ]
+    good_lines = [f"test {n} ... ok" for n in required_all] + doctest_lines
+    good_lines.append(
+        f"test result: ok. {len(required_all) + len(doctest_lines)} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+    )
     summary, errs = verify_test_log("\n".join(good_lines))
     if errs or not summary["ok"]:
         print(f"SELF_TEST_FAILED(clean): {errs}", file=sys.stderr)
         return 1
 
     # 1. Missing a required test (e.g. S1-04 deleted)
-    missing_lines = [f"test {n} ... ok" for n in required_all if "s1_04" not in n]
+    missing_lines = [f"test {n} ... ok" for n in required_all if "s1_04" not in n] + doctest_lines
     missing_lines.append(f"test result: ok. {len(missing_lines)} passed; 0 failed; 0 ignored;")
     _, errs_m = verify_test_log("\n".join(missing_lines))
     if not any("[test-missing]" in e for e in errs_m):
@@ -165,20 +193,28 @@ def run_self_test() -> int:
     ignored_lines = [
         f"test {n} ... ignored" if "s1_05_ntfs_restricted_dacl" in n else f"test {n} ... ok"
         for n in required_all
-    ]
-    ignored_lines.append(f"test result: ok. {len(required_all) - 1} passed; 0 failed; 1 ignored;")
+    ] + doctest_lines
+    ignored_lines.append(f"test result: ok. {len(required_all) + len(doctest_lines) - 1} passed; 0 failed; 1 ignored;")
     _, errs_i = verify_test_log("\n".join(ignored_lines))
     if not any("[test-ignored]" in e for e in errs_i) or not any("[test-not-ok]" in e for e in errs_i):
         print(f"SELF_TEST_FAILED(ignored test not detected): {errs_i}", file=sys.stderr)
         return 1
 
-    # 3. Unparseable / empty log
+    # 3. Missing compile_fail doctests must fail
+    no_doc_lines = [f"test {n} ... ok" for n in required_all]
+    no_doc_lines.append(f"test result: ok. {len(required_all)} passed; 0 failed; 0 ignored;")
+    _, errs_d = verify_test_log("\n".join(no_doc_lines))
+    if not any("[doctest-missing]" in e for e in errs_d):
+        print(f"SELF_TEST_FAILED(missing doctests not detected): {errs_d}", file=sys.stderr)
+        return 1
+
+    # 4. Unparseable / empty log
     _, errs_p = verify_test_log("build failed before running tests\n")
     if not any("[test-parse]" in e for e in errs_p):
         print(f"SELF_TEST_FAILED(unparseable log not detected): {errs_p}", file=sys.stderr)
         return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (4/4 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (5/5 cases passed)")
     return 0
 
 

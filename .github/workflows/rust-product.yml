@@ -102,7 +102,14 @@ jobs:
           cargo fetch --locked --target x86_64-pc-windows-msvc
           cargo check --workspace --all-targets --locked
           cargo clippy --workspace --all-targets --locked -- -D warnings
+          $PSNativeCommandUseErrorActionPreference = $false
           $testOut = cargo test --workspace --locked 2>&1 | Tee-Object -FilePath (Join-Path $rawDir.FullName 'cargo-test.txt')
+          $testExit = $LASTEXITCODE
+          $testOut | ForEach-Object { Write-Output $_ }
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($testExit -ne 0) {
+            throw "cargo test failed with exit code $testExit"
+          }
           $passed = 0
           $failed = 0
           $ignored = 0

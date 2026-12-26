@@ -25,7 +25,7 @@ pub use crate::ops::{SaveOps, SaveStage};
 pub use crate::session::{
     ERROR_UNABLE_TO_MOVE_REPLACEMENT, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2,
     ERROR_UNABLE_TO_REMOVE_REPLACED, ProcessSaveGate, SaveCapability, SaveExecution, SaveOutcome,
-    SaveRequest, SaveRequestId, SaveResult, Session, SessionGeneration, SessionId,
+    SaveRequest, SaveRequestId, SaveResult, Session, SessionGeneration, SessionId, SkillSnapshot,
     VerifiedBaseline, execute_save, handle_replace_error,
 };
 

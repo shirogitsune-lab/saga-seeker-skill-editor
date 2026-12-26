@@ -229,3 +229,361 @@ fn s2_13_multi_section_session_undo_redo_dirty_and_stale_save() {
     assert!(session.dirty());
     assert!(session.recovery_retained());
 }
+
+fn synthetic_aud69_html() -> Vec<u8> {
+    // 8 memories (0..5 HTML-linked, 6..7 JSON-only) + 2 original skills + 1 default skill + unknown attrs/keys
+    let mut mem_json = Vec::new();
+    let mut mem_html = Vec::new();
+    mem_json.push(
+        r#"{"id":"m0","title":"記憶A","summary":"s0","location":"l0","intent":"i0","outcome":"o0","tags":["t0a","t0b"],"isPlaceholder":false,"customKeep":7}"#.to_owned(),
+    );
+    mem_html.push(
+        r#"<li data-keep="orig0" data-memory-id="m0" data-memory-title="記憶A" data-memory-summary="s0" data-memory-location="l0" data-memory-intent="i0" data-memory-outcome="o0" data-memory-tags="t0a|t0b">記憶A</li>"#.to_owned(),
+    );
+    for idx in 1..8 {
+        mem_json.push(format!(
+            r#"{{"id":"m{idx}","title":"記憶{idx}","summary":"s{idx}","location":"l{idx}","intent":"i{idx}","outcome":"o{idx}","tags":["t{idx}"],"isPlaceholder":false}}"#
+        ));
+        if idx < 6 {
+            mem_html.push(format!(
+                r#"<li data-memory-id="m{idx}" data-memory-title="記憶{idx}" data-memory-summary="s{idx}" data-memory-location="l{idx}" data-memory-intent="i{idx}" data-memory-outcome="o{idx}" data-memory-tags="[&quot;t{idx}&quot;]">記憶{idx}</li>"#
+            ));
+        }
+    }
+    format!(
+        "<!DOCTYPE html>\r\n<html lang=\"ja\">\n<body>\r\n\
+         <h1 id=\"name-value\">原本名</h1>\r\n\
+         <img id=\"icon-value\" src=\"data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=\">\n\
+         <section id=\"detail\">\r\n\
+           <div class=\"tab-content\" data-tab-key=\"Basic Settings\">基本A</div>\n\
+           <div class=\"tab-content\" data-tab-key=\"Appearance\">黒髪</div>\r\n\
+           <div class=\"tab-content\" data-tab-key=\"Personality\">冷静</div>\n\
+           <div class=\"tab-content\" data-tab-key=\"Speaking Style\">丁寧</div>\r\n\
+           <div class=\"tab-content\" data-tab-key=\"Background\">旅人</div>\n\
+           <div class=\"tab-content\" data-tab-key=\"Special Skills &amp; Role\">探索</div>\r\n\
+           <div class=\"tab-content\" data-tab-key=\"Other Traits\">（未入力）</div>\n\
+         </section>\r\n\
+         <ul id=\"abilities-value\">\n\
+           <li><span class=\"ability-label\" data-i18n-key=\"Strength\">筋力</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">D</span></li>\r\n\
+           <li><span class=\"ability-label\" data-i18n-key=\"Endurance\">耐久力</span><ul class=\"parameter-block\"><li class=\"active\"></li><li></li><li></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">E</span></li>\n\
+           <li><span class=\"ability-label\" data-i18n-key=\"Intelligence\">知力</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">C</span></li>\r\n\
+           <li><span class=\"ability-label\" data-i18n-key=\"Willpower\">精神力</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li></li><li></li></ul><span class=\"parameter-rank\">B</span></li>\n\
+           <li><span class=\"ability-label\" data-i18n-key=\"Agility\">素早さ</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li></li></ul><span class=\"parameter-rank\">A</span></li>\r\n\
+           <li><span class=\"ability-label\" data-i18n-key=\"Luck\">運</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li></ul><span class=\"parameter-rank\">S</span></li>\n\
+         </ul>\r\n\
+         <ul id=\"skills-value\">\
+         <li data-skill-id=\"ai-orig-1\" data-skill-name=\"剣技A\" data-skill-type=\"\" data-skill-description=\"説明A\" data-skill-extra=\"keep\">剣技A</li>\
+         <li data-skill-id=\"sk2\" data-skill-name=\"守備A\" data-skill-type=\"\" data-skill-description=\"防御A\">守備A</li>\
+         <li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li>\
+         </ul>\n\
+         <ul id=\"personality-value\"><li>慎重</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li></ul>\r\n\
+         <ul id=\"memories-value\">{mem_html}</ul>\n\
+         <script id=\"character-sheet-data\" type=\"application/json\">\r\n\
+         {{\"formatVersion\":\"1.0.0\",\"exportedAt\":\"2026-12-26T00:00:00Z\",\"data\":{{\
+         \"name\":\"原本名\",\"nameReading\":\"げんぽんめい\",\
+         \"profile\":{{\"basicSettings\":\"基本A\",\"appearance\":\"黒髪\",\"personality\":\"冷静\",\"speechStyle\":\"丁寧\",\"background\":\"旅人\",\"talentsAndRole\":\"探索\",\"otherFeatures\":\"\"}},\
+         \"status\":{{\"strength\":\"D\",\"endurance\":\"E\",\"intelligence\":\"C\",\"mentalStrength\":\"B\",\"agility\":\"A\",\"luck\":\"S\",\"charm\":\"E\"}},\
+         \"icon\":{{\"mime\":\"image/webp\",\"dataUri\":\"data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=\"}},\
+         \"skills\":[{{\"id\":\"ai-orig-1\",\"name\":\"剣技A\",\"type\":\"\",\"key\":\"\",\"description\":\"説明A\",\"extraSkill\":99}},{{\"id\":\"sk2\",\"name\":\"守備A\",\"type\":\"\",\"key\":\"\",\"description\":\"防御A\"}}],\
+         \"personalities\":[{{\"id\":1,\"name\":\"慎重\",\"type\":\"長所\",\"karma\":\"+1\"}}],\
+         \"memories\":[{mem_json}]\
+         }}}}\r\n</script>\r\n</body>\n</html>\r\n",
+        mem_html = mem_html.join(""),
+        mem_json = mem_json.join(", ")
+    )
+    .into_bytes()
+}
+
+#[test]
+fn aud_69_post_save_undo_redo_and_delayed_skill_save() {
+    let ops = WindowsSaveOps;
+
+    // -------------------------------------------------------------------------
+    // Case 1 & 3: Edit memory title A -> B, save B, Undo -> A & dirty=true;
+    //             Save As C -> reloaded HTML & JSON both have A;
+    //             Also check B -> Undo -> Redo (without re-saving) returns to B & dirty=false.
+    // -------------------------------------------------------------------------
+    {
+        let dir = TempDirGuard::new("aud69-mem-title");
+        let path_a = dir.path().join("orig.html");
+        let path_b = dir.path().join("save_b.html");
+        let path_c = dir.path().join("save_c.html");
+        let raw_a = synthetic_aud69_html();
+        let sha_a = Sha256Digest::of(&raw_a);
+        fs::write(&path_a, &raw_a).expect("write orig");
+
+        let mut session = Session::open_file(&path_a, ProcessSaveGate::new(), &ops).unwrap();
+        session
+            .edit_memory_field(0, MemoryField::Title, "記憶B")
+            .unwrap();
+        session
+            .save_as(&path_b, &SaveDestination::New, &ops)
+            .unwrap();
+        assert!(!session.dirty());
+
+        // Undo after saving B -> live value must be A, dirty must be true!
+        assert!(session.undo().unwrap());
+        assert_eq!(session.memories()[0].title, "記憶A");
+        assert!(
+            session.dirty(),
+            "AUD-69: dirty must be true after post-save memory Undo"
+        );
+
+        // Case 3: Redo without re-saving -> returns to B and dirty becomes false!
+        assert!(session.redo().unwrap());
+        assert_eq!(session.memories()[0].title, "記憶B");
+        assert!(
+            !session.dirty(),
+            "AUD-69: dirty must be false after Redo back to saved B"
+        );
+
+        // Undo again to A and Save As C -> reloaded HTML & JSON must both have A!
+        assert!(session.undo().unwrap());
+        assert_eq!(session.memories()[0].title, "記憶A");
+        assert!(session.dirty());
+        session
+            .save_as(&path_c, &SaveDestination::New, &ops)
+            .unwrap();
+        assert!(!session.dirty());
+
+        let bytes_c = fs::read(&path_c).unwrap();
+        let text_c = String::from_utf8(bytes_c.clone()).unwrap();
+        let reloaded_c = load_character_sheet(bytes_c).unwrap();
+        assert_eq!(reloaded_c.memories()[0].record.title, "記憶A");
+        assert!(text_c.contains(r#"data-memory-title="記憶A""#));
+        assert!(text_c.contains(">記憶A</li>"));
+        assert!(text_c.contains(r#""customKeep":7"#));
+        assert!(text_c.contains(r#"data-keep="orig0""#));
+        assert_eq!(Sha256Digest::of(&fs::read(&path_a).unwrap()), sha_a);
+    }
+
+    // -------------------------------------------------------------------------
+    // Case 2a: Original skill name & description A -> B, save B, Undo -> A,
+    //          Save As C -> target skill, non-skN ID, unknown fields/attrs restored!
+    // -------------------------------------------------------------------------
+    {
+        let dir = TempDirGuard::new("aud69-skill-undo");
+        let path_a = dir.path().join("orig.html");
+        let path_b = dir.path().join("save_b.html");
+        let path_c = dir.path().join("save_c.html");
+        let raw_a = synthetic_aud69_html();
+        let sha_a = Sha256Digest::of(&raw_a);
+        fs::write(&path_a, &raw_a).expect("write orig");
+
+        let mut session = Session::open_file(&path_a, ProcessSaveGate::new(), &ops).unwrap();
+        session
+            .edit_original_skill(0, "剣技B", "説明B", false)
+            .unwrap();
+        session
+            .save_as(&path_b, &SaveDestination::New, &ops)
+            .unwrap();
+        assert!(!session.dirty());
+
+        assert!(session.undo().unwrap());
+        assert_eq!(session.skills()[0].name.as_deref(), Some("剣技A"));
+        assert_eq!(session.skills()[0].description.as_deref(), Some("説明A"));
+        assert!(
+            session.dirty(),
+            "AUD-69: dirty must be true after post-save skill Undo"
+        );
+
+        // Redo without re-saving -> returns to B & dirty=false
+        assert!(session.redo().unwrap());
+        assert_eq!(session.skills()[0].name.as_deref(), Some("剣技B"));
+        assert!(!session.dirty());
+
+        // Undo again and Save As C -> HTML & JSON must restore 剣技A / 説明A with ai-orig-1 & extras!
+        assert!(session.undo().unwrap());
+        assert!(session.dirty());
+        session
+            .save_as(&path_c, &SaveDestination::New, &ops)
+            .unwrap();
+
+        let bytes_c = fs::read(&path_c).unwrap();
+        let text_c = String::from_utf8(bytes_c.clone()).unwrap();
+        let reloaded_c = load_character_sheet(bytes_c).unwrap();
+        assert_eq!(reloaded_c.skills()[0].id.as_deref(), Some("ai-orig-1"));
+        assert_eq!(reloaded_c.skills()[0].name.as_deref(), Some("剣技A"));
+        assert_eq!(reloaded_c.skills()[0].description.as_deref(), Some("説明A"));
+        assert_eq!(reloaded_c.skills()[1].name.as_deref(), Some("守備A"));
+        assert!(text_c.contains(r#"data-skill-name="剣技A""#));
+        assert!(text_c.contains(r#"data-skill-description="説明A""#));
+        assert!(text_c.contains(r#"data-skill-extra="keep""#));
+        assert!(text_c.contains(r#""extraSkill":99"#));
+        assert_eq!(Sha256Digest::of(&fs::read(&path_a).unwrap()), sha_a);
+    }
+
+    // -------------------------------------------------------------------------
+    // Case 2b: Memory reorder across 6↔7 display boundary (6 -> 1), save B,
+    //          Undo -> original order restored, Save As C -> display boundary &
+    //          unedited parts verified!
+    // -------------------------------------------------------------------------
+    {
+        let dir = TempDirGuard::new("aud69-mem-reorder");
+        let path_a = dir.path().join("orig.html");
+        let path_b = dir.path().join("save_b.html");
+        let path_c = dir.path().join("save_c.html");
+        let raw_a = synthetic_aud69_html();
+        let sha_a = Sha256Digest::of(&raw_a);
+        fs::write(&path_a, &raw_a).expect("write orig");
+
+        let mut session = Session::open_file(&path_a, ProcessSaveGate::new(), &ops).unwrap();
+        session.move_memory(6, 1).unwrap();
+        assert_eq!(session.memories()[1].id, "m6");
+        session
+            .save_as(&path_b, &SaveDestination::New, &ops)
+            .unwrap();
+        assert!(!session.dirty());
+
+        let reloaded_b = load_character_sheet(fs::read(&path_b).unwrap()).unwrap();
+        assert_eq!(reloaded_b.memories()[1].record.id, "m6");
+        assert!(reloaded_b.memories()[1].html_li_span.is_some());
+        assert_eq!(reloaded_b.memories()[6].record.id, "m5");
+        assert!(reloaded_b.memories()[6].html_li_span.is_none());
+
+        // Undo after saving B -> m1 back at index 1, m6 back at index 6 (JSON-only)
+        assert!(session.undo().unwrap());
+        assert_eq!(session.memories()[1].id, "m1");
+        assert_eq!(session.memories()[5].id, "m5");
+        assert_eq!(session.memories()[6].id, "m6");
+        assert!(
+            session.dirty(),
+            "AUD-69: dirty must be true after post-save memory reorder Undo"
+        );
+
+        session
+            .save_as(&path_c, &SaveDestination::New, &ops)
+            .unwrap();
+        let bytes_c = fs::read(&path_c).unwrap();
+        let text_c = String::from_utf8(bytes_c.clone()).unwrap();
+        let reloaded_c = load_character_sheet(bytes_c).unwrap();
+        let ids_c: Vec<&str> = reloaded_c
+            .memories()
+            .iter()
+            .map(|e| e.record.id.as_str())
+            .collect();
+        assert_eq!(ids_c, vec!["m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7"]);
+        assert!(reloaded_c.memories()[5].html_li_span.is_some());
+        assert!(reloaded_c.memories()[6].html_li_span.is_none());
+        assert!(text_c.contains(r#"data-keep="orig0""#));
+        assert!(text_c.contains(r#""nameReading":"げんぽんめい""#));
+        assert_eq!(Sha256Digest::of(&fs::read(&path_a).unwrap()), sha_a);
+    }
+
+    // -------------------------------------------------------------------------
+    // Case 4: Edit ONLY a skill, execute_save, Undo BEFORE apply_save_result ->
+    //         delayed success does NOT overwrite live value, and dirty &
+    //         recovery_retained BOTH remain true while live != published!
+    // -------------------------------------------------------------------------
+    {
+        let dir = TempDirGuard::new("aud69-delayed-skill");
+        let path_a = dir.path().join("orig.html");
+        let path_b = dir.path().join("save_b.html");
+        let path_c = dir.path().join("save_c.html");
+        fs::write(&path_a, synthetic_aud69_html()).expect("write orig");
+
+        let mut session = Session::open_file(&path_a, ProcessSaveGate::new(), &ops).unwrap();
+        session
+            .edit_original_skill(0, "剣技遅延", "説明遅延", false)
+            .unwrap();
+        let req = session
+            .begin_save(&path_b, SaveDestination::New)
+            .expect("begin skill save");
+        let pinned_gen = req.saved_generation();
+        let res = execute_save(req, |_| pinned_gen, &ops);
+        assert!(res.is_ok());
+
+        // Undo BEFORE applying delayed result
+        assert!(session.undo().unwrap());
+        let outcome = session
+            .apply_save_result(res)
+            .expect("apply delayed result");
+        assert!(matches!(
+            outcome,
+            SaveOutcome::Saved {
+                post_publish_edit_pending: true,
+                ..
+            }
+        ));
+        assert!(
+            session.dirty(),
+            "AUD-69: dirty must remain true after delayed skill-only save + Undo"
+        );
+        assert!(
+            session.recovery_retained(),
+            "AUD-69: recovery_retained must remain true after delayed skill-only save + Undo"
+        );
+
+        // Save As C confirms live state was NOT overwritten by delayed save B (remains 剣技A)
+        session
+            .save_as(&path_c, &SaveDestination::New, &ops)
+            .unwrap();
+        let reloaded_b = load_character_sheet(fs::read(&path_b).unwrap()).unwrap();
+        let reloaded_c = load_character_sheet(fs::read(&path_c).unwrap()).unwrap();
+        assert_eq!(reloaded_b.skills()[0].name.as_deref(), Some("剣技遅延"));
+        assert_eq!(reloaded_c.skills()[0].name.as_deref(), Some("剣技A"));
+        assert!(!session.dirty());
+    }
+
+    // -------------------------------------------------------------------------
+    // Case 5: Multi-section edit -> save B -> partial Undo -> edit another section ->
+    //         re-save C -> each section matches exact history; original & unedited protected!
+    // -------------------------------------------------------------------------
+    {
+        let dir = TempDirGuard::new("aud69-multi-partial-undo");
+        let path_a = dir.path().join("orig.html");
+        let path_b = dir.path().join("save_b.html");
+        let path_c = dir.path().join("save_c.html");
+        let raw_a = synthetic_aud69_html();
+        let sha_a = Sha256Digest::of(&raw_a);
+        fs::write(&path_a, &raw_a).expect("write orig");
+
+        let mut session = Session::open_file(&path_a, ProcessSaveGate::new(), &ops).unwrap();
+        // Edit 1: name
+        session.edit_name("名前B").unwrap();
+        // Edit 2: skill 0
+        session
+            .edit_original_skill(0, "剣技B", "説明B", false)
+            .unwrap();
+        // Edit 3: memory 0 title
+        session
+            .edit_memory_field(0, MemoryField::Title, "記憶B")
+            .unwrap();
+        session
+            .save_as(&path_b, &SaveDestination::New, &ops)
+            .unwrap();
+        assert!(!session.dirty());
+
+        // Partial Undo: undo memory 0 (back to 記憶A) and skill 0 (back to 剣技A), keep 名前B!
+        assert!(session.undo().unwrap());
+        assert!(session.undo().unwrap());
+        assert!(session.dirty());
+        assert_eq!(session.name_value(), Some("名前B"));
+        assert_eq!(session.memories()[0].title, "記憶A");
+
+        // Edit another section (status) and re-save to C
+        session
+            .edit_status_rank(StatusField::Strength, StatusRank::S)
+            .unwrap();
+        session
+            .save_as(&path_c, &SaveDestination::New, &ops)
+            .unwrap();
+        assert!(!session.dirty());
+
+        let bytes_c = fs::read(&path_c).unwrap();
+        let text_c = String::from_utf8(bytes_c.clone()).unwrap();
+        let reloaded_c = load_character_sheet(bytes_c).unwrap();
+        assert_eq!(reloaded_c.name_value(), Some("名前B"));
+        assert_eq!(reloaded_c.skills()[0].name.as_deref(), Some("剣技A"));
+        assert_eq!(reloaded_c.skills()[0].description.as_deref(), Some("説明A"));
+        assert_eq!(reloaded_c.memories()[0].record.title, "記憶A");
+        assert_eq!(
+            reloaded_c.status_rank(StatusField::Strength),
+            Some(StatusRank::S)
+        );
+        assert!(text_c.contains(r#""nameReading":"げんぽんめい""#));
+        assert!(text_c.contains(r#""extraSkill":99"#));
+        assert!(text_c.contains(r#""customKeep":7"#));
+        assert_eq!(Sha256Digest::of(&fs::read(&path_a).unwrap()), sha_a);
+    }
+}

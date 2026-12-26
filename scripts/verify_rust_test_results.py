@@ -2,7 +2,7 @@
 """Verify `cargo test --workspace --locked` output against required R3-S1 and R3-S2 acceptance tests (AUD-61).
 
 Prevents false-pass CI runs when required tests are deleted, ignored, skipped, or unparseable.
-Separately tracks R3-S1 (28 tests + 3 compile_fail doctests) and R3-S2 (14 tests + S1 regression)
+Separately tracks R3-S1 (28 tests + 3 compile_fail doctests) and R3-S2 (15 tests + S1 regression)
 and outputs a machine-readable JSON summary for dynamic GitHub Actions Job Summary generation.
 
 Usage:
@@ -74,7 +74,10 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
     "S2-10": ("s2_10_icon_subicons_voice_preservation",),
     "S2-11": ("s2_11_survey_319_synthetic_regression_suite",),
     "S2-12": ("s2_12_differential_comparison_all_sections_against_v230",),
-    "S2-13": ("s2_13_multi_section_session_undo_redo_dirty_and_stale_save",),
+    "S2-13": (
+        "s2_13_multi_section_session_undo_redo_dirty_and_stale_save",
+        "aud_69_post_save_undo_redo_and_delayed_skill_save",
+    ),
     "S2-14": ("s2_14_invalid_inputs_bounds_and_patch_conflicts",),
 }
 
@@ -271,7 +274,15 @@ def run_self_test() -> int:
         print(f"SELF_TEST_FAILED(missing S2 required not detected): {errs_s2}", file=sys.stderr)
         return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (6/6 cases passed)")
+    # 6. Missing AUD-69 post-save Undo/Redo regression test under S2-13
+    missing_aud69 = [f"test {n} ... ok" for n in required_all if "aud_69" not in n] + doctest_lines
+    missing_aud69.append(f"test result: ok. {len(missing_aud69)} passed; 0 failed; 0 ignored;")
+    a69_sum, errs_a69 = verify_test_log("\n".join(missing_aud69))
+    if not any("[test-missing]" in e and "aud_69" in e for e in errs_a69) or a69_sum["groups"]["S2-13"] != "失敗":
+        print(f"SELF_TEST_FAILED(missing AUD-69 required not detected): {errs_a69}", file=sys.stderr)
+        return 1
+
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (7/7 cases passed)")
     return 0
 
 

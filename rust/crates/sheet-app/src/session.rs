@@ -9,8 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use sheet_core::{
-    CharacterSheet, CharacterSheetDraft, MemoryField, MemoryRecord, PersonalityKeywordRecord,
-    ProfileField, StatusField, StatusRank, load_character_sheet, render_and_verify,
+    CharacterSheet, CharacterSheetDraft, CoreError, MemoryField, MemoryRecord,
+    PersonalityKeywordRecord, ProfileField, SkillKind, StatusField, StatusRank,
+    load_character_sheet, render_and_verify,
 };
 
 use crate::identity::{
@@ -306,11 +307,21 @@ impl SaveResult {
     }
 }
 
+/// Semantic snapshot of one skill slot tracked in Undo/Redo and stale-save checks (AUD-69).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillSnapshot {
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub kind: SkillKind,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SemanticState {
     name: Option<String>,
     profile: BTreeMap<ProfileField, String>,
     status: BTreeMap<StatusField, StatusRank>,
+    skills: Vec<SkillSnapshot>,
     personalities: Vec<PersonalityKeywordRecord>,
     memories: Vec<MemoryRecord>,
 }
@@ -445,6 +456,10 @@ impl Session {
         self.current.semantic.status.get(&field).copied()
     }
 
+    pub fn skills(&self) -> &[SkillSnapshot] {
+        &self.current.semantic.skills
+    }
+
     pub fn personalities(&self) -> &[PersonalityKeywordRecord] {
         &self.current.semantic.personalities
     }
@@ -518,16 +533,22 @@ impl Session {
         description: impl Into<String>,
         repair_id_confirmed: bool,
     ) -> Result<(), AppError> {
+        let name = name.into();
+        let description = description.into();
         let mut next = self.current.clone();
         next.draft.edit_original_skill(
             self.verified_baseline.sheet(),
             index,
-            name,
-            description,
+            name.clone(),
+            description.clone(),
             repair_id_confirmed,
         )?;
         if next.draft == self.current.draft {
             return Ok(());
+        }
+        if let Some(slot) = next.semantic.skills.get_mut(index) {
+            slot.name = Some(name);
+            slot.description = Some(description);
         }
         self.commit_edit(next);
         Ok(())
@@ -585,16 +606,18 @@ impl Session {
     }
 
     /// Undoes the last edit across any section. Works across verified saves while preserving `dirty` accuracy.
-    /// Never clears `recovery_retained` while `SaveUncertain` is active (AUD-36 / AUD-52).
+    /// Never clears `recovery_retained` while `SaveUncertain` is active (AUD-36 / AUD-52 / AUD-69).
+    /// If draft reconstruction fails, `undo_stack`, `redo_stack`, and `current` remain untouched.
     pub fn undo(&mut self) -> Result<bool, AppError> {
-        let Some(prev) = self.undo_stack.pop() else {
+        let Some(prev) = self.undo_stack.last() else {
             return Ok(false);
         };
         let next_draft = rebuild_draft(
             self.verified_baseline.sheet(),
             self.verified_baseline.sha256,
-            &prev,
+            prev,
         )?;
+        let prev = self.undo_stack.pop().expect("undo_stack checked non-empty");
         self.redo_stack.push(self.current.clone());
         self.current = EditSnapshot {
             semantic: prev.semantic,
@@ -607,16 +630,18 @@ impl Session {
     }
 
     /// Redoes the last undone edit across any section.
-    /// Never clears `recovery_retained` while `SaveUncertain` is active (AUD-36 / AUD-52).
+    /// Never clears `recovery_retained` while `SaveUncertain` is active (AUD-36 / AUD-52 / AUD-69).
+    /// If draft reconstruction fails, `undo_stack`, `redo_stack`, and `current` remain untouched.
     pub fn redo(&mut self) -> Result<bool, AppError> {
-        let Some(next) = self.redo_stack.pop() else {
+        let Some(next) = self.redo_stack.last() else {
             return Ok(false);
         };
         let next_draft = rebuild_draft(
             self.verified_baseline.sheet(),
             self.verified_baseline.sha256,
-            &next,
+            next,
         )?;
+        let next = self.redo_stack.pop().expect("redo_stack checked non-empty");
         self.undo_stack.push(self.current.clone());
         self.current = EditSnapshot {
             semantic: next.semantic,
@@ -1292,6 +1317,16 @@ fn snapshot_semantic(sheet: &CharacterSheet) -> SemanticState {
         name: sheet.name_value().map(str::to_owned),
         profile,
         status,
+        skills: sheet
+            .skills()
+            .iter()
+            .map(|e| SkillSnapshot {
+                id: e.id.clone(),
+                name: e.name.clone(),
+                description: e.description.clone(),
+                kind: e.classification.kind,
+            })
+            .collect(),
         personalities: sheet
             .personalities()
             .iter()
@@ -1325,6 +1360,27 @@ fn rebuild_draft(
             draft.set_status_rank(baseline, field, rank)?;
         }
     }
+
+    // Reconstruct skill edits against the updated baseline (AUD-69).
+    let base_skills = baseline.skills();
+    if snapshot.semantic.skills.len() != base_skills.len() {
+        return Err(AppError::Core(CoreError::InvalidEdit(
+            "cannot rebuild skill draft across differing skill counts".to_owned(),
+        )));
+    }
+    for (idx, target) in snapshot.semantic.skills.iter().enumerate() {
+        let base = &base_skills[idx];
+        if base.name != target.name || base.description != target.description {
+            draft.edit_original_skill(
+                baseline,
+                idx,
+                target.name.as_deref().unwrap_or(""),
+                target.description.as_deref().unwrap_or(""),
+                false,
+            )?;
+        }
+    }
+
     let base_personalities: Vec<PersonalityKeywordRecord> = baseline
         .personalities()
         .iter()
@@ -1332,6 +1388,66 @@ fn rebuild_draft(
         .collect();
     if snapshot.semantic.personalities != base_personalities {
         draft.set_personalities(baseline, snapshot.semantic.personalities.clone())?;
+    }
+
+    // Reconstruct memory order, field edits, and tag edits against the updated baseline (AUD-69).
+    let target_mems = &snapshot.semantic.memories;
+    let mut working: Vec<MemoryRecord> = baseline
+        .memories()
+        .iter()
+        .map(|e| e.record.clone())
+        .collect();
+    if working != *target_mems {
+        if working.len() != target_mems.len() {
+            return Err(AppError::Core(CoreError::InvalidEdit(
+                "cannot rebuild memory draft across differing memory counts".to_owned(),
+            )));
+        }
+        for (pos, target) in target_mems.iter().enumerate() {
+            let src_pos = (pos..working.len())
+                .find(|&i| {
+                    if target.is_placeholder {
+                        working[i].is_placeholder
+                    } else {
+                        !working[i].is_placeholder && working[i].id == target.id
+                    }
+                })
+                .ok_or_else(|| {
+                    AppError::Core(CoreError::InvalidEdit(format!(
+                        "cannot locate memory '{}' in updated baseline",
+                        target.id
+                    )))
+                })?;
+            if src_pos != pos {
+                draft.move_memory(baseline, src_pos, pos)?;
+                let item = working.remove(src_pos);
+                working.insert(pos, item);
+            }
+        }
+        const ALL_MEM_FIELDS: [MemoryField; 5] = [
+            MemoryField::Title,
+            MemoryField::Summary,
+            MemoryField::Location,
+            MemoryField::Intent,
+            MemoryField::Outcome,
+        ];
+        for (pos, target) in target_mems.iter().enumerate() {
+            if !working[pos].is_placeholder && !target.is_placeholder {
+                for field in ALL_MEM_FIELDS {
+                    if working[pos].field_value(field) != target.field_value(field) {
+                        draft.set_memory_field(
+                            baseline,
+                            pos,
+                            field,
+                            target.field_value(field).to_owned(),
+                        )?;
+                    }
+                }
+                if working[pos].tags != target.tags {
+                    draft.set_memory_tags(baseline, pos, target.tags.clone())?;
+                }
+            }
+        }
     }
     Ok(draft)
 }

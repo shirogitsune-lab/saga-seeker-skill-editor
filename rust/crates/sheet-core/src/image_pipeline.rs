@@ -12,14 +12,15 @@
 use std::io::Cursor;
 
 use image::imageops::FilterType;
+use image::metadata::Orientation as CrateOrientation;
 use image::{DynamicImage, ImageFormat as ImgCrateFormat, ImageReader, Limits};
 
 use crate::CoreError;
 use crate::image_check::{
     ExifOrientation, ICON_TARGET_SIZE, ICON_WEBP_DATA_URI_PREFIX, ImageFormat, ImagePreDecodeInfo,
-    MAX_IMAGE_DIMENSION, MAX_IMAGE_ESTIMATED_PEAK_BYTES, SquareCropRect, WEBP_OUTPUT_RESERVE_BYTES,
-    center_square_crop, encode_standard_base64, validate_image_before_decode, validate_square_crop,
-    validate_webp_data_uri,
+    MAX_IMAGE_DIMENSION, MAX_IMAGE_ESTIMATED_PEAK_BYTES, PipelineMemoryEstimate, SquareCropRect,
+    center_square_crop, encode_standard_base64, estimate_pipeline_peak_bytes,
+    validate_image_before_decode, validate_square_crop, validate_webp_data_uri,
 };
 
 /// Canonical lossy WebP output quality (matches Python v2.3.0 specification).
@@ -82,6 +83,7 @@ pub struct ConvertedWebpIcon {
     pub quality: f32,
     pub source_info: ImagePreDecodeInfo,
     pub applied_crop: SquareCropRect,
+    pub memory_estimate: PipelineMemoryEstimate,
 }
 
 /// Converts a PNG, JPEG, or WebP byte buffer into a canonical 512×512 lossy WebP (quality 90)
@@ -102,10 +104,31 @@ pub fn convert_image_to_512_webp_with_encoder(
     crop: Option<SquareCropRect>,
     encoder: &dyn WebpEncoder,
 ) -> Result<ConvertedWebpIcon, CoreError> {
-    // 1. Pre-decode security and dimension/memory budget verification.
+    // 1. Pre-decode security, dimension, color-depth, and default-crop peak verification.
     let info = validate_image_before_decode(encoded, expected_format)?;
+    let (ow, oh) = info.oriented_dimensions();
 
-    // 2. Bounded decode via `image` crate (PNG/JPEG/WebP only, explicit Limits).
+    // 2. Resolve and verify exact stage-wise peak memory for the actual requested crop BEFORE decode.
+    let rect = match crop {
+        Some(explicit) => validate_square_crop(ow, oh, explicit)?,
+        None => center_square_crop(ow, oh)?,
+    };
+    let pre_est = estimate_pipeline_peak_bytes(
+        info.width,
+        info.height,
+        info.decoded_bytes_per_pixel,
+        info.decoded_is_rgba8,
+        info.orientation,
+        rect,
+    )?;
+    if pre_est.peak_bytes > MAX_IMAGE_ESTIMATED_PEAK_BYTES {
+        return Err(CoreError::InvalidEdit(format!(
+            "estimated pipeline peak memory {} exceeds maximum {MAX_IMAGE_ESTIMATED_PEAK_BYTES}",
+            pre_est.peak_bytes
+        )));
+    }
+
+    // 3. Bounded decode via `image` crate (PNG/JPEG/WebP only, explicit Limits).
     if info.format == ImageFormat::Jpeg && !encoded.ends_with(b"\xff\xd9") {
         return Err(CoreError::InvalidEdit(
             "truncated JPEG stream: missing EOI marker".to_owned(),
@@ -123,11 +146,12 @@ pub fn convert_image_to_512_webp_with_encoder(
     limits.max_alloc = Some(MAX_IMAGE_ESTIMATED_PEAK_BYTES);
     reader.limits(limits);
 
-    let decoded = reader
+    let mut decoded = reader
         .decode()
         .map_err(|e| CoreError::InvalidEdit(format!("image decode failed: {e}")))?;
 
-    // 3. Cross-check decoded dimensions and actual color depth against pre-decode budget.
+    // 4. Cross-check decoded dimensions and actual color depth against stage-wise peak budget
+    //    before allocating any further orientation/crop/resize buffers.
     if decoded.width() != info.width || decoded.height() != info.height {
         return Err(CoreError::InvalidEdit(format!(
             "decoded dimensions {}x{} disagree with pre-decode header {}x{}",
@@ -137,58 +161,64 @@ pub fn convert_image_to_512_webp_with_encoder(
             info.height
         )));
     }
-    let decoded_bpp = u64::from(decoded.color().bytes_per_pixel());
-    let decoded_bytes = info
-        .pixel_count
-        .checked_mul(decoded_bpp)
-        .ok_or(CoreError::SpanOverflow)?;
-    let rgba_working_bytes = info
-        .pixel_count
-        .checked_mul(4)
-        .ok_or(CoreError::SpanOverflow)?;
-    let actual_peak_estimate = decoded_bytes
-        .checked_add(rgba_working_bytes)
-        .and_then(|v| v.checked_add(WEBP_OUTPUT_RESERVE_BYTES))
-        .ok_or(CoreError::SpanOverflow)?;
-    if actual_peak_estimate > MAX_IMAGE_ESTIMATED_PEAK_BYTES {
+    let actual_bpp = decoded.color().bytes_per_pixel();
+    let actual_is_rgba8 = matches!(decoded, DynamicImage::ImageRgba8(_));
+    let actual_est = estimate_pipeline_peak_bytes(
+        decoded.width(),
+        decoded.height(),
+        actual_bpp,
+        actual_is_rgba8,
+        info.orientation,
+        rect,
+    )?;
+    if actual_est.peak_bytes > MAX_IMAGE_ESTIMATED_PEAK_BYTES {
+        drop(decoded);
         return Err(CoreError::InvalidEdit(format!(
-            "actual decoded peak memory {actual_peak_estimate} exceeds maximum {MAX_IMAGE_ESTIMATED_PEAK_BYTES}"
+            "actual decoded pipeline peak memory {} exceeds maximum {MAX_IMAGE_ESTIMATED_PEAK_BYTES}",
+            actual_est.peak_bytes
         )));
     }
 
-    // 4. Normalize EXIF orientation (1..=8).
-    let oriented = apply_exif_orientation(decoded, info.orientation);
-    let (ow, oh) = info.oriented_dimensions();
-    if oriented.width() != ow || oriented.height() != oh {
+    // 5. Normalize EXIF orientation (1..=8): in-place for 1..=4, 1 rotated buffer + in-place flip for 5..=8.
+    decoded.apply_orientation(to_crate_orientation(info.orientation));
+    if decoded.width() != ow || decoded.height() != oh {
         return Err(CoreError::InvalidEdit(format!(
             "oriented dimensions {}x{} disagree with expected {}x{}",
-            oriented.width(),
-            oriented.height(),
+            decoded.width(),
+            decoded.height(),
             ow,
             oh
         )));
     }
 
-    // 5. Square crop (explicit or centered) and Lanczos3 resize to 512×512 RGBA8.
-    let rect = match crop {
-        Some(explicit) => validate_square_crop(ow, oh, explicit)?,
-        None => center_square_crop(ow, oh)?,
-    };
-    let cropped = oriented
-        .crop_imm(rect.x, rect.y, rect.side, rect.side)
-        .to_rgba8();
-    let resized = if rect.side == ICON_TARGET_SIZE {
-        cropped
+    // 6. Square crop: move ownership with zero copy on full-frame crop; drop source immediately
+    //    after partial crop so source + cropped + RGBA8 never coexist simultaneously.
+    let cropped = if rect.x == 0 && rect.y == 0 && rect.side == ow && rect.side == oh {
+        decoded
     } else {
-        image::imageops::resize(
-            &cropped,
+        let sub = decoded.crop_imm(rect.x, rect.y, rect.side, rect.side);
+        drop(decoded);
+        sub
+    };
+
+    // 7. Convert to RGBA8 via `into_rgba8` (zero-copy move when already `DynamicImage::ImageRgba8`).
+    let cropped_rgba = cropped.into_rgba8();
+
+    // 8. Resize to 512×512 RGBA8 and immediately drop `cropped_rgba` before WebP encoding.
+    let resized = if rect.side == ICON_TARGET_SIZE {
+        cropped_rgba
+    } else {
+        let out = image::imageops::resize(
+            &cropped_rgba,
             ICON_TARGET_SIZE,
             ICON_TARGET_SIZE,
             FilterType::Lanczos3,
-        )
+        );
+        drop(cropped_rgba);
+        out
     };
 
-    // 6. Encode lossy WebP at quality 90 via isolated encoder seam.
+    // 9. Encode lossy WebP at quality 90 via isolated encoder seam.
     let webp_bytes = encoder.encode_rgba_lossy(
         resized.as_raw(),
         ICON_TARGET_SIZE,
@@ -196,7 +226,7 @@ pub fn convert_image_to_512_webp_with_encoder(
         ICON_WEBP_QUALITY,
     )?;
 
-    // 7. Verify encoded container and build canonical data URI.
+    // 10. Verify encoded container and build canonical data URI.
     let out_info = validate_image_before_decode(&webp_bytes, Some(ImageFormat::Webp))?;
     if out_info.width != ICON_TARGET_SIZE || out_info.height != ICON_TARGET_SIZE {
         return Err(CoreError::PostRenderValidation(format!(
@@ -218,18 +248,19 @@ pub fn convert_image_to_512_webp_with_encoder(
         quality: ICON_WEBP_QUALITY,
         source_info: info,
         applied_crop: rect,
+        memory_estimate: actual_est,
     })
 }
 
-fn apply_exif_orientation(img: DynamicImage, orientation: ExifOrientation) -> DynamicImage {
+fn to_crate_orientation(orientation: ExifOrientation) -> CrateOrientation {
     match orientation {
-        ExifOrientation::Normal => img,
-        ExifOrientation::FlipHorizontal => img.fliph(),
-        ExifOrientation::Rotate180 => img.rotate180(),
-        ExifOrientation::FlipVertical => img.flipv(),
-        ExifOrientation::Transpose => img.rotate90().fliph(),
-        ExifOrientation::Rotate90Cw => img.rotate90(),
-        ExifOrientation::Transverse => img.rotate270().fliph(),
-        ExifOrientation::Rotate270Cw => img.rotate270(),
+        ExifOrientation::Normal => CrateOrientation::NoTransforms,
+        ExifOrientation::FlipHorizontal => CrateOrientation::FlipHorizontal,
+        ExifOrientation::Rotate180 => CrateOrientation::Rotate180,
+        ExifOrientation::FlipVertical => CrateOrientation::FlipVertical,
+        ExifOrientation::Transpose => CrateOrientation::Rotate90FlipH,
+        ExifOrientation::Rotate90Cw => CrateOrientation::Rotate90,
+        ExifOrientation::Transverse => CrateOrientation::Rotate270FlipH,
+        ExifOrientation::Rotate270Cw => CrateOrientation::Rotate270,
     }
 }

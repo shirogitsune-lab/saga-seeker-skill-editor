@@ -349,3 +349,243 @@ fn s3_09_real_image_decode_exif_crop_and_512_webp_q90() {
         converted_webp.webp_bytes.len()
     );
 }
+
+fn synthetic_png_header(width: u32, height: u32, bit_depth: u8, color_type: u8) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(33);
+    buf.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    buf.extend_from_slice(&13u32.to_be_bytes());
+    buf.extend_from_slice(b"IHDR");
+    buf.extend_from_slice(&width.to_be_bytes());
+    buf.extend_from_slice(&height.to_be_bytes());
+    buf.push(bit_depth);
+    buf.push(color_type);
+    buf.extend_from_slice(&[0, 0, 0]);
+    buf.extend_from_slice(&[0, 0, 0, 0]);
+    buf
+}
+
+#[test]
+fn aud_77_stage_peak_memory_and_16bit_pre_decode_rejection() {
+    use sheet_core::{
+        MAX_IMAGE_ESTIMATED_PEAK_BYTES, WEBP_OUTPUT_RESERVE_BYTES, estimate_pipeline_peak_bytes,
+        validate_image_before_decode,
+    };
+
+    // 1. RGBA8 full-frame vs partial crop stage-wise breakdown (5120x5120 = 100 MiB/frame).
+    let est_5120_full = estimate_pipeline_peak_bytes(
+        5120,
+        5120,
+        4,
+        true,
+        ExifOrientation::Normal,
+        SquareCropRect {
+            x: 0,
+            y: 0,
+            side: 5120,
+        },
+    )
+    .expect("5120x5120 RGBA8 full-frame estimate");
+    let frame_100m = 5120u64 * 5120 * 4;
+    let resize_5120 = frame_100m + (5120u64 * 512 * 16) + (512u64 * 512 * 4);
+    assert_eq!(est_5120_full.decode_bytes, frame_100m);
+    assert_eq!(est_5120_full.orientation_bytes, frame_100m);
+    assert_eq!(est_5120_full.crop_bytes, frame_100m); // zero-copy full-frame move
+    assert_eq!(est_5120_full.rgba8_convert_bytes, frame_100m); // zero-copy into_rgba8
+    assert_eq!(est_5120_full.resize_bytes, resize_5120); // 141 MiB
+    assert_eq!(
+        est_5120_full.encode_bytes,
+        (512u64 * 512 * 4) + WEBP_OUTPUT_RESERVE_BYTES
+    );
+    assert_eq!(est_5120_full.peak_bytes, resize_5120);
+    assert!(est_5120_full.peak_bytes <= MAX_IMAGE_ESTIMATED_PEAK_BYTES);
+
+    // Partial crop on 5120x5120 (4096x4096 = 64 MiB): Stage 3 holds source + cropped = 164 MiB <= 256 MiB.
+    let est_5120_partial = estimate_pipeline_peak_bytes(
+        5120,
+        5120,
+        4,
+        true,
+        ExifOrientation::Normal,
+        SquareCropRect {
+            x: 0,
+            y: 0,
+            side: 4096,
+        },
+    )
+    .expect("5120x5120 partial crop estimate");
+    assert_eq!(
+        est_5120_partial.crop_bytes,
+        frame_100m + (4096u64 * 4096 * 4)
+    );
+    assert!(est_5120_partial.peak_bytes <= MAX_IMAGE_ESTIMATED_PEAK_BYTES);
+
+    // 6000x6000 RGBA8: full-frame Normal is 185.2 MiB (accepted), but 5900x5900 partial crop is 270.1 MiB (rejected before decode!).
+    let rgba8_6000_hdr = synthetic_png_header(6000, 6000, 8, 6);
+    let info_6000 = validate_image_before_decode(&rgba8_6000_hdr, Some(ImageFormat::Png))
+        .expect("6000x6000 RGBA8 full-frame fits within 256 MiB after zero-copy optimization");
+    assert_eq!(info_6000.decoded_bytes_per_pixel, 4);
+    assert!(info_6000.decoded_is_rgba8);
+    assert!(info_6000.estimated_peak_bytes <= MAX_IMAGE_ESTIMATED_PEAK_BYTES);
+    let err_6000_partial = convert_image_to_512_webp(
+        &rgba8_6000_hdr,
+        Some(ImageFormat::Png),
+        Some(SquareCropRect {
+            x: 0,
+            y: 0,
+            side: 5900,
+        }),
+    );
+    assert!(
+        err_6000_partial.is_err(),
+        "6000x6000 partial crop 5900x5900 exceeds 256 MiB and must fail before decode"
+    );
+
+    // 2. 16-bit PNG pre-decode color-depth check & conservative fallback.
+    //    5120x5120 RGBA16 needs 200 MiB (RGBA16) + 100 MiB (RGBA8) = 300 MiB > 256 MiB -> rejected BEFORE decode.
+    let rgba16_5120 = synthetic_png_header(5120, 5120, 16, 6);
+    assert!(
+        validate_image_before_decode(&rgba16_5120, Some(ImageFormat::Png)).is_err(),
+        "5120x5120 16-bit RGBA PNG must be rejected before decode"
+    );
+    // 4096x4096 RGBA16 needs 128 MiB + 64 MiB = 192 MiB <= 256 MiB -> accepted pre-decode.
+    let rgba16_4096 = synthetic_png_header(4096, 4096, 16, 6);
+    let info_16_4096 = validate_image_before_decode(&rgba16_4096, Some(ImageFormat::Png))
+        .expect("4096x4096 16-bit RGBA PNG fits within 256 MiB");
+    assert_eq!(info_16_4096.decoded_bytes_per_pixel, 8);
+    assert!(!info_16_4096.decoded_is_rgba8);
+    assert_eq!(
+        info_16_4096.estimated_peak_bytes,
+        (4096u64 * 4096 * 8) + (4096u64 * 4096 * 4)
+    );
+    // Unknown PNG color_type falls back conservatively to 8 bpp non-RGBA8.
+    let unknown_ct = synthetic_png_header(100, 100, 8, 99);
+    let info_unknown = validate_image_before_decode(&unknown_ct, Some(ImageFormat::Png))
+        .expect("small unknown color_type falls back conservatively");
+    assert_eq!(info_unknown.decoded_bytes_per_pixel, 8);
+    assert!(!info_unknown.decoded_is_rgba8);
+
+    // Real small 16-bit RGBA16 PNG end-to-end conversion (64x64 -> 512x512 WebP q=90).
+    let img16: image::ImageBuffer<Rgba<u16>, Vec<u16>> =
+        ImageBuffer::from_fn(64, 64, |x, y| match (x >= 32, y >= 32) {
+            (false, false) => Rgba([56000, 7000, 7000, 65535]),
+            (true, false) => Rgba([7000, 54000, 10000, 65535]),
+            (false, true) => Rgba([7000, 12000, 56000, 65535]),
+            (true, true) => Rgba([59000, 54000, 7000, 32768]),
+        });
+    let mut png16_bytes = Vec::new();
+    DynamicImage::ImageRgba16(img16)
+        .write_to(&mut Cursor::new(&mut png16_bytes), ImgFmt::Png)
+        .expect("encode 16-bit PNG");
+    let conv16 = convert_image_to_512_webp(&png16_bytes, Some(ImageFormat::Png), None)
+        .expect("small 16-bit RGBA16 PNG conversion should succeed");
+    assert_eq!(conv16.source_info.decoded_bytes_per_pixel, 8);
+    assert!(!conv16.source_info.decoded_is_rgba8);
+    assert_quadrants_canonical(&conv16.webp_bytes, true);
+
+    // 3. EXIF orientation: in-place (1..=4) vs axis-swapping (5..=8).
+    let crop_6000 = SquareCropRect {
+        x: 0,
+        y: 0,
+        side: 6000,
+    };
+    for orient in [
+        ExifOrientation::Normal,
+        ExifOrientation::FlipHorizontal,
+        ExifOrientation::Rotate180,
+        ExifOrientation::FlipVertical,
+    ] {
+        let est = estimate_pipeline_peak_bytes(6000, 6000, 4, true, orient, crop_6000).unwrap();
+        assert_eq!(est.orientation_bytes, 6000u64 * 6000 * 4);
+        assert!(est.peak_bytes <= MAX_IMAGE_ESTIMATED_PEAK_BYTES);
+    }
+    for orient in [
+        ExifOrientation::Transpose,
+        ExifOrientation::Rotate90Cw,
+        ExifOrientation::Transverse,
+        ExifOrientation::Rotate270Cw,
+    ] {
+        let est = estimate_pipeline_peak_bytes(6000, 6000, 4, true, orient, crop_6000).unwrap();
+        assert_eq!(est.orientation_bytes, 2 * 6000u64 * 6000 * 4);
+        assert!(est.peak_bytes > MAX_IMAGE_ESTIMATED_PEAK_BYTES);
+    }
+
+    // 4. Exact 256 MiB boundary: below, equal, and above.
+    //    8192 x 4096 RGBA8 with Rotate90Cw (6): Stage 2 = 2 * 4 * 8192 * 4096 = 268,435,456 == 256 MiB exact!
+    let est_exact = estimate_pipeline_peak_bytes(
+        8192,
+        4096,
+        4,
+        true,
+        ExifOrientation::Rotate90Cw,
+        SquareCropRect {
+            x: 0,
+            y: 0,
+            side: 4096,
+        },
+    )
+    .unwrap();
+    assert_eq!(est_exact.peak_bytes, MAX_IMAGE_ESTIMATED_PEAK_BYTES);
+    let est_below = estimate_pipeline_peak_bytes(
+        8192,
+        4095,
+        4,
+        true,
+        ExifOrientation::Rotate90Cw,
+        SquareCropRect {
+            x: 0,
+            y: 0,
+            side: 4095,
+        },
+    )
+    .unwrap();
+    assert!(est_below.peak_bytes < MAX_IMAGE_ESTIMATED_PEAK_BYTES);
+    let est_above = estimate_pipeline_peak_bytes(
+        8192,
+        4097,
+        4,
+        true,
+        ExifOrientation::Rotate90Cw,
+        SquareCropRect {
+            x: 0,
+            y: 0,
+            side: 4097,
+        },
+    )
+    .unwrap();
+    assert!(est_above.peak_bytes > MAX_IMAGE_ESTIMATED_PEAK_BYTES);
+
+    // 5. Arithmetic overflow detection returns typed CoreError::SpanOverflow.
+    assert_eq!(
+        estimate_pipeline_peak_bytes(
+            u32::MAX,
+            u32::MAX,
+            8,
+            false,
+            ExifOrientation::Rotate90Cw,
+            SquareCropRect {
+                x: 0,
+                y: 0,
+                side: u32::MAX,
+            },
+        ),
+        Err(CoreError::SpanOverflow)
+    );
+
+    // 6. Failed image conversion preserves existing sheet icon and pending draft edits.
+    let existing_png_uri = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let original_html = build_synthetic_sheet(&SyntheticSheetOptions {
+        icon_mime: "image/png",
+        icon_uri: existing_png_uri,
+        ..Default::default()
+    });
+    let sheet = load_character_sheet(original_html).expect("load sheet");
+    let mut draft = CharacterSheetDraft::new();
+    draft.set_name(&sheet, "保護確認").expect("set_name");
+    assert!(convert_image_to_512_webp(&rgba16_5120, Some(ImageFormat::Png), None).is_err());
+    let rendered = render_and_verify(&sheet, &draft).expect("render after rejected conversion");
+    assert_eq!(rendered.reloaded().name_value(), Some("保護確認"));
+    assert_eq!(
+        rendered.reloaded().icon_info().map(|i| i.data_uri.as_str()),
+        Some(existing_png_uri)
+    );
+}

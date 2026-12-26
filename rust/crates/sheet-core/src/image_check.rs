@@ -71,6 +71,26 @@ impl ExifOrientation {
     }
 }
 
+/// Stage-by-stage simultaneous pixel and working buffer peak memory estimate (bytes).
+///
+/// Matches the exact buffer lifetimes of `image_pipeline::convert_image_to_512_webp_with_encoder`:
+/// 1. Decode: `decoded_buf`
+/// 2. EXIF orientation: in-place for 1..=4 (`decoded_buf`), 1 rotated copy + in-place flip for 5..=8 (`2 * decoded_buf`)
+/// 3. Crop: zero-copy move for full-frame crop (`decoded_buf`), else `decoded_buf + crop_decoded_buf` (source dropped immediately)
+/// 4. RGBA8 conversion (`into_rgba8`): zero-copy move if already RGBA8 (`crop_rgba8_buf`), else `crop_decoded_buf + crop_rgba8_buf`
+/// 5. Resize (`imageops::resize` to 512×512): zero-copy if `side == 512`, else `crop_rgba8_buf + (side * 512 * 16) + (512 * 512 * 4)`
+/// 6. Encode 512×512 WebP: `(512 * 512 * 4) + WEBP_OUTPUT_RESERVE_BYTES`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PipelineMemoryEstimate {
+    pub decode_bytes: u64,
+    pub orientation_bytes: u64,
+    pub crop_bytes: u64,
+    pub rgba8_convert_bytes: u64,
+    pub resize_bytes: u64,
+    pub encode_bytes: u64,
+    pub peak_bytes: u64,
+}
+
 /// Verified pre-decode image metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImagePreDecodeInfo {
@@ -79,6 +99,8 @@ pub struct ImagePreDecodeInfo {
     pub width: u32,
     pub height: u32,
     pub pixel_count: u64,
+    pub decoded_bytes_per_pixel: u8,
+    pub decoded_is_rgba8: bool,
     pub estimated_peak_bytes: u64,
     pub orientation: ExifOrientation,
     pub has_alpha: bool,
@@ -129,12 +151,122 @@ pub fn reject_external_url_or_svg(input: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
-/// Enforces all fixed pre-decode dimension, pixel-count, peak-memory, and overflow bounds.
-pub fn check_image_bounds(
+/// Computes exact stage-by-stage simultaneous peak memory for the 512×512 WebP pipeline.
+///
+/// Uses checked arithmetic throughout and returns [`CoreError::SpanOverflow`] on overflow.
+pub fn estimate_pipeline_peak_bytes(
+    width: u32,
+    height: u32,
+    decoded_bytes_per_pixel: u8,
+    decoded_is_rgba8: bool,
+    orientation: ExifOrientation,
+    crop: SquareCropRect,
+) -> Result<PipelineMemoryEstimate, CoreError> {
+    if width == 0 || height == 0 || decoded_bytes_per_pixel == 0 {
+        return Err(CoreError::InvalidEdit(
+            "image dimensions and color depth must be positive".to_owned(),
+        ));
+    }
+    let (ow, oh) = if orientation.swaps_axes() {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    let crop = validate_square_crop(ow, oh, crop)?;
+
+    let pixels = u64::from(width)
+        .checked_mul(u64::from(height))
+        .ok_or(CoreError::SpanOverflow)?;
+    let decoded_buf = pixels
+        .checked_mul(u64::from(decoded_bytes_per_pixel))
+        .ok_or(CoreError::SpanOverflow)?;
+
+    // Stage 1: Decode
+    let decode_bytes = decoded_buf;
+
+    // Stage 2: EXIF orientation (1..=4 in-place; 5..=8 allocate 1 rotated buffer + in-place flip)
+    let orientation_bytes = if orientation.swaps_axes() {
+        decoded_buf.checked_mul(2).ok_or(CoreError::SpanOverflow)?
+    } else {
+        decoded_buf
+    };
+
+    // Stage 3: Square crop (full-frame moves ownership with 0 extra allocation; partial crop
+    // allocates cropped buffer while source is live, then drops source immediately)
+    let crop_pixels = u64::from(crop.side)
+        .checked_mul(u64::from(crop.side))
+        .ok_or(CoreError::SpanOverflow)?;
+    let crop_decoded_buf = crop_pixels
+        .checked_mul(u64::from(decoded_bytes_per_pixel))
+        .ok_or(CoreError::SpanOverflow)?;
+    let is_full_frame_crop = crop.x == 0 && crop.y == 0 && crop.side == ow && crop.side == oh;
+    let crop_bytes = if is_full_frame_crop {
+        decoded_buf
+    } else {
+        decoded_buf
+            .checked_add(crop_decoded_buf)
+            .ok_or(CoreError::SpanOverflow)?
+    };
+
+    // Stage 4: Convert cropped image to RGBA8 via `into_rgba8` (zero-copy when already ImageRgba8)
+    let crop_rgba8_buf = crop_pixels.checked_mul(4).ok_or(CoreError::SpanOverflow)?;
+    let rgba8_convert_bytes = if decoded_is_rgba8 {
+        crop_rgba8_buf
+    } else {
+        crop_decoded_buf
+            .checked_add(crop_rgba8_buf)
+            .ok_or(CoreError::SpanOverflow)?
+    };
+
+    // Stage 5: Resize to 512×512 (`imageops::resize` allocates `vertical_sample` Rgba32FImage
+    // of `crop.side × 512 × 16` bytes + target `512 × 512 × 4` bytes while `cropped_rgba` is live)
+    let target_rgba8_buf = u64::from(ICON_TARGET_SIZE)
+        .checked_mul(u64::from(ICON_TARGET_SIZE))
+        .and_then(|px| px.checked_mul(4))
+        .ok_or(CoreError::SpanOverflow)?;
+    let resize_bytes = if crop.side == ICON_TARGET_SIZE {
+        crop_rgba8_buf
+    } else {
+        let vertical_tmp_f32 = u64::from(crop.side)
+            .checked_mul(u64::from(ICON_TARGET_SIZE))
+            .and_then(|px| px.checked_mul(16))
+            .ok_or(CoreError::SpanOverflow)?;
+        crop_rgba8_buf
+            .checked_add(vertical_tmp_f32)
+            .and_then(|v| v.checked_add(target_rgba8_buf))
+            .ok_or(CoreError::SpanOverflow)?
+    };
+
+    // Stage 6: Lossy WebP encode of 512×512 RGBA8
+    let encode_bytes = target_rgba8_buf
+        .checked_add(WEBP_OUTPUT_RESERVE_BYTES)
+        .ok_or(CoreError::SpanOverflow)?;
+
+    let peak_bytes = decode_bytes
+        .max(orientation_bytes)
+        .max(crop_bytes)
+        .max(rgba8_convert_bytes)
+        .max(resize_bytes)
+        .max(encode_bytes);
+
+    Ok(PipelineMemoryEstimate {
+        decode_bytes,
+        orientation_bytes,
+        crop_bytes,
+        rgba8_convert_bytes,
+        resize_bytes,
+        encode_bytes,
+        peak_bytes,
+    })
+}
+
+/// Validates encoded byte length, dimensions, and total pixel count without assuming a specific
+/// color depth or crop.
+fn check_image_dimensions_and_size(
     width: u32,
     height: u32,
     encoded_bytes: usize,
-) -> Result<(u64, u64), CoreError> {
+) -> Result<u64, CoreError> {
     if encoded_bytes == 0 {
         return Err(CoreError::InvalidEdit("image buffer is empty".to_owned()));
     }
@@ -162,7 +294,17 @@ pub fn check_image_bounds(
             "image pixel count {pixel_count} exceeds maximum {MAX_IMAGE_PIXELS}"
         )));
     }
-    // Conservative peak estimate: RGBA source + RGBA working buffer + 16 MiB WebP output reserve.
+    Ok(pixel_count)
+}
+
+/// Enforces all fixed pre-decode dimension, pixel-count, peak-memory, and overflow bounds
+/// (conservative 2×RGBA8 + 16 MiB reserve fallback when format/orientation/crop are unknown).
+pub fn check_image_bounds(
+    width: u32,
+    height: u32,
+    encoded_bytes: usize,
+) -> Result<(u64, u64), CoreError> {
+    let pixel_count = check_image_dimensions_and_size(width, height, encoded_bytes)?;
     let rgba_bytes = pixel_count.checked_mul(4).ok_or(CoreError::SpanOverflow)?;
     let peak = rgba_bytes
         .checked_mul(2)
@@ -206,16 +348,34 @@ pub fn validate_image_before_decode(
         ));
     }
 
-    let (format, width, height, orientation, has_alpha) =
+    let (format, width, height, orientation, has_alpha, decoded_bytes_per_pixel, decoded_is_rgba8) =
         if encoded.starts_with(b"\x89PNG\r\n\x1a\n") {
-            let (w, h, alpha) = parse_png_header(encoded)?;
-            (ImageFormat::Png, w, h, ExifOrientation::Normal, alpha)
+            let (w, h, alpha, bpp, is_rgba8) = parse_png_header(encoded)?;
+            (
+                ImageFormat::Png,
+                w,
+                h,
+                ExifOrientation::Normal,
+                alpha,
+                bpp,
+                is_rgba8,
+            )
         } else if encoded.starts_with(b"\xff\xd8") {
             let (w, h, orient) = parse_jpeg_header(encoded)?;
-            (ImageFormat::Jpeg, w, h, orient, false)
+            // Conservative JPEG decode upper bound: up to 4 bpp (CMYK/YCCK) and requires RGBA8 conversion.
+            (ImageFormat::Jpeg, w, h, orient, false, 4, false)
         } else if encoded.len() >= 12 && &encoded[0..4] == b"RIFF" && &encoded[8..12] == b"WEBP" {
             let (w, h, alpha) = parse_webp_header(encoded)?;
-            (ImageFormat::Webp, w, h, ExifOrientation::Normal, alpha)
+            // WebP decodes to Rgba8 (4 bpp) when alpha is present, Rgb8 (3 bpp, conservatively 4) otherwise.
+            (
+                ImageFormat::Webp,
+                w,
+                h,
+                ExifOrientation::Normal,
+                alpha,
+                4,
+                alpha,
+            )
         } else {
             return Err(CoreError::InvalidEdit(
                 "unsupported or corrupt image signature".to_owned(),
@@ -230,7 +390,27 @@ pub fn validate_image_before_decode(
         )));
     }
 
-    let (pixel_count, estimated_peak_bytes) = check_image_bounds(width, height, encoded.len())?;
+    let pixel_count = check_image_dimensions_and_size(width, height, encoded.len())?;
+    let (ow, oh) = if orientation.swaps_axes() {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    let default_crop = center_square_crop(ow, oh)?;
+    let mem_est = estimate_pipeline_peak_bytes(
+        width,
+        height,
+        decoded_bytes_per_pixel,
+        decoded_is_rgba8,
+        orientation,
+        default_crop,
+    )?;
+    if mem_est.peak_bytes > MAX_IMAGE_ESTIMATED_PEAK_BYTES {
+        return Err(CoreError::InvalidEdit(format!(
+            "estimated pipeline peak memory {} exceeds maximum {MAX_IMAGE_ESTIMATED_PEAK_BYTES}",
+            mem_est.peak_bytes
+        )));
+    }
 
     Ok(ImagePreDecodeInfo {
         format,
@@ -238,7 +418,9 @@ pub fn validate_image_before_decode(
         width,
         height,
         pixel_count,
-        estimated_peak_bytes,
+        decoded_bytes_per_pixel,
+        decoded_is_rgba8,
+        estimated_peak_bytes: mem_est.peak_bytes,
         orientation,
         has_alpha,
     })
@@ -321,7 +503,7 @@ pub fn validate_square_crop(
     Ok(rect)
 }
 
-fn parse_png_header(data: &[u8]) -> Result<(u32, u32, bool), CoreError> {
+fn parse_png_header(data: &[u8]) -> Result<(u32, u32, bool, u8, bool), CoreError> {
     if data.len() < 33 {
         return Err(CoreError::InvalidEdit("truncated PNG header".to_owned()));
     }
@@ -331,9 +513,24 @@ fn parse_png_header(data: &[u8]) -> Result<(u32, u32, bool), CoreError> {
     }
     let width = u32::from_be_bytes([data[16], data[17], data[18], data[19]]);
     let height = u32::from_be_bytes([data[20], data[21], data[22], data[23]]);
+    let bit_depth = data[24];
     let color_type = data[25];
     let has_alpha = matches!(color_type, 4 | 6);
-    Ok((width, height, has_alpha))
+    // Determine exact decoded bytes/pixel from PNG IHDR; fall back conservatively to 8 bpp
+    // (and non-RGBA8) if color_type/bit_depth is unrecognized.
+    let (decoded_bpp, decoded_is_rgba8) = match (color_type, bit_depth) {
+        (0, 1 | 2 | 4 | 8) => (1u8, false),
+        (0, 16) => (2u8, false),
+        (2, 8) => (3u8, false),
+        (2, 16) => (6u8, false),
+        (3, 1 | 2 | 4 | 8) => (4u8, false), // Palette may expand to RGB8 or RGBA8 (tRNS)
+        (4, 8) => (2u8, false),
+        (4, 16) => (4u8, false),
+        (6, 8) => (4u8, true), // Guaranteed DynamicImage::ImageRgba8
+        (6, 16) => (8u8, false),
+        _ => (8u8, false), // Conservative upper bound
+    };
+    Ok((width, height, has_alpha, decoded_bpp, decoded_is_rgba8))
 }
 
 fn parse_jpeg_header(data: &[u8]) -> Result<(u32, u32, ExifOrientation), CoreError> {

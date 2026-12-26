@@ -14,9 +14,9 @@
 | `S3-04` | デフォルトスキル 96 件・性格キーワード 150 件カタログ | `s3_04_default_skills_and_personality_catalogs` | `default_skills.csv`（96 件・3 種別各 32 件・ID `"1".."96"`・5 項目不可分）と `personality_keywords.csv`（150 件・4 項目厳密一致）の読込・検証・検索・絞り込み・選択値照合を確認し、未知値を改変しない | `fc04c0f` CI #17・#18 合格（回帰維持） |
 | `S3-05` | ボイス CSV カタログ（1 MiB 上限・8 列厳格） | `s3_05_voice_catalog_csv_bounds_and_validation`（`voiceId` 設定・解除の局所 JSON パッチは `S3-08` の `s3_08_main_icon_png_preservation_and_webp_replacement_and_voice_patch` で検証） | UTF-8/UTF-8-SIG・NUL 禁止・厳格引用・8 列・許容列挙値・重複 ID 拒否・1 MiB 境界（ちょうど 1 MiB 許容／1 MiB+1 拒否）・欠損時の既存 `voiceId` 保持を確認する | `fc04c0f` CI #17・#18 合格（回帰維持） |
 | `S3-06` | 画像展開前セキュリティ検査（PNG/JPEG/WebP・EXIF・正方形切抜計算） | `s3_06_image_pre_decode_bounds_exif_and_crop_validation` | 符号化 ≤64 MiB、各辺 1..16,384 px、≤6,400 万画素、推定ピーク ≤256 MiB、乗算オーバーフロー、破損、形式偽装、外部 URL、SVG 拒否、EXIF Orientation（1..8）解析、および正方形切抜座標検証を確認する | `fc04c0f` CI #17・#18 合格（回帰維持） |
-| `S3-07` | 追加アイコン（`subIcons` 最大 8 件・読込時検証・未知キー保持・`voiceId` 同時削除） | `s3_07_sub_icons_validation_and_local_patch`, `aud_74_simultaneous_voice_and_sub_icons_removal`, `aud_75_sub_icons_load_validation_and_unknown_key_preservation` | 読込時 Base64・RIFF/WEBP 検証（非展開）、新規・変更時の 20 UTF-16 単位・空白のみ禁止・サロゲート禁止、外側/内側未知キー保持、最後 1 件削除および `voiceId` 同時削除時のコンマ重複回避と未編集区間保持を確認する | ローカル検証済み（AUD-74・75 修正済み・独立再監査待ち） |
+| `S3-07` | 追加アイコン（`subIcons` 最大 8 件・読込時検証・未知キー保持・`voiceId` 同時削除） | `s3_07_sub_icons_validation_and_local_patch`, `aud_74_simultaneous_voice_and_sub_icons_removal`, `aud_75_sub_icons_load_validation_and_unknown_key_preservation` | 読込時 Base64・RIFF/WEBP 検証（非展開）、新規・変更時の 20 UTF-16 単位・空白のみ禁止・サロゲート禁止、専用編集 API による外側/内側未知キー保持、最後 1 件削除および `voiceId` 同時削除時のコンマ重複回避と未編集区間保持を確認する | `e3e25ea` 独立監査確認済み（回帰維持） |
 | `S3-08` | メイン画像（`icon`）の非展開保持・既成 1×1 WebP 差替・`voiceId` 局所パッチ（`T-SURVEY-08`） | `s3_08_main_icon_png_preservation_and_webp_replacement_and_voice_patch` | 既存未編集 PNG を読込時に展開・再符号化せず保持し、既成 1×1 WebP 差替および `voiceId` 設定・解除で `data.icon.{mime,dataUri}`・`img#icon-value[src]`・`data.voiceId` が局所更新され未編集区間が保持されることを確認する | `fc04c0f` CI #17・#18 合格（回帰維持） |
-| `S3-09` | PNG/JPEG/WebP 実画素デコード・EXIF 回転 1..8・切抜・512×512 WebP 品質 90 変換 | `s3_09_real_image_decode_exif_crop_and_512_webp_q90` | 展開前制限＋デコーダ `Limits`・実寸/色深度整合、透過 RGBA PNG・EXIF 1..8 JPEG・明示切抜 WebP の 512×512 WebP 品質 90 変換（スパイで `quality == 90.0` 検証）、破損/切断/形式不一致拒否、シート反映・再読込・未編集 PNG 非再符号化を確認する | 案 A 承認済み・ローカル実装/検証済み（独立再監査待ち） |
+| `S3-09` | PNG/JPEG/WebP 実画素デコード・EXIF 回転 1..8・切抜・512×512 WebP 品質 90 変換・段階別 256 MiB 上限整合（AUD-77） | `s3_09_real_image_decode_exif_crop_and_512_webp_q90`, `aud_77_stage_peak_memory_and_16bit_pre_decode_rejection` | デコード前色深度取得（未対応は 8 bpp 安全側）＋段階別最大ピーク（256 MiB・オーバーフロー検出）と実確保バッファ（`apply_orientation` による 1..4 in-place、全面切抜のゼロコピー移動、部分切抜後の早期解放、`into_rgba8` ゼロコピー、`resize` の `Rgba32FImage` 中間バッファ考慮）の一致、透過 RGBA PNG・16 bit PNG・EXIF 1..8 JPEG・明示切抜 WebP の 512×512 WebP 品質 90 変換とシート反映・未編集画像保持を確認する | 変換経路は `e3e25ea` 確認済み・AUD-77 修正ローカル検証済み（独立再監査待ち） |
 
 ## 2. 主要依存追加の承認結果と検証（案 A 正式採用・2026-12-26）
 
@@ -41,6 +41,8 @@
 | 案 B（不採用） | `image` ＋ `image-webp` | 不採用 | 純 Rust だが可逆 WebP のみで品質 90 非可逆仕様を満たせない |
 | 案 C（不採用） | `image` ＋ `zenwebp` 等 | 不採用 | 成熟度・監査実績が `libwebp` より浅く現時点の供給網審査負荷が高い |
 
-## 3. 後続工程への移管事項（AUD-76）
+## 3. 後続工程への移管事項（AUD-76・AUD-78・R4 GUI 接続規約）
 
-- **AUD-76（R3-S4 初期へ移管）**: `scripts/check_vault_consistency.py` による `S2`・`S3` の試験 ID と試験関数名の機械照合（目的欄を残したまま関数名だけを交換した変異を自己試験で検出する。`S2-15` の S1 回帰群および `S3-02` の Python スクリプト例外を明示的に扱う）。今回 `S3-01`・`S3-05`・`S3-08` の正本関数名および `S3-05` の `voiceId` 編集確認箇所は本書 1 節で同期済みである。
+- **AUD-76（R3-S4 初期へ移管）**: `scripts/check_vault_consistency.py` による `S2`・`S3` の試験 ID と試験関数名の機械照合（目的欄を残したまま関数名だけを交換した変異を自己試験で検出する。`S2-15` の S1 回帰群および `S3-02` の Python スクリプト例外を明示的に扱う）。
+- **AUD-78（R3-S4 初期の依存関係記録整備へ移管）**: `notices.txt` に `libwebp-sys`（MIT）だけでなく同梱 C ライブラリの上流 `libwebp` の著作権表示・BSD-3-Clause ライセンス本文を採用版ソースに照らして収録し、CI 成果物で検証する。また、Windows PE インポート表および生成 WebP 容量はローカル測定値として扱い、再現コマンドと匿名化した結果を CI 成果物へ追加し、配布前に製品バイナリで再確認する。
+- **R4 GUI 接続規約（追加アイコン）**: R4 で追加アイコンの用途変更・並替・削除を接続する際は、元の項目を識別して未知キーを保持できる専用 API（`edit_sub_icon_label`・`reorder_sub_icons`・`remove_sub_icon`）を使用すること。`set_sub_icons` は完全一致しない項目を新規として扱うため、既存項目の用途変更には使用しない。

@@ -3,8 +3,8 @@
 
 Prevents false-pass CI runs when required tests are deleted, ignored, skipped, or unparseable.
 Separately tracks R3-S1 (28 tests + 3 compile_fail doctests), R3-S2 (16 tests + S1 regression),
-and R3-S3 (10 tests: AUD-70, AUD-73, 3 catalogs, pre-decode image checks, AUD-74/75 subIcons/voice,
-icon/voiceId patch, and S3-09 real 512x512 WebP q90 pipeline) and outputs a machine-readable JSON
+and R3-S3 (11 tests: AUD-70, AUD-73, 3 catalogs, pre-decode image checks, AUD-74/75 subIcons/voice,
+icon/voiceId patch, S3-09 real 512x512 WebP q90 pipeline, and AUD-77 stage-wise peak memory) and outputs a machine-readable JSON
 summary for dynamic GitHub Actions Job Summary generation.
 
 Usage:
@@ -93,7 +93,10 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "aud_75_sub_icons_load_validation_and_unknown_key_preservation",
     ),
     "S3-08": ("s3_08_main_icon_png_preservation_and_webp_replacement_and_voice_patch",),
-    "S3-09": ("s3_09_real_image_decode_exif_crop_and_512_webp_q90",),
+    "S3-09": (
+        "s3_09_real_image_decode_exif_crop_and_512_webp_q90",
+        "aud_77_stage_peak_memory_and_16bit_pre_decode_rejection",
+    ),
 }
 
 S1_GROUPS = ("S1-01", "S1-02", "S1-03", "S1-04", "S1-05", "S1-06", "S1-07")
@@ -318,11 +321,12 @@ def run_self_test() -> int:
         print(f"SELF_TEST_FAILED(missing S3 required not detected): {errs_s3}", file=sys.stderr)
         return 1
 
-    # 9. Missing S3-09 / AUD-74 / AUD-75 tests must fail their groups
+    # 9. Missing S3-09 / AUD-74 / AUD-75 / AUD-77 tests must fail their groups
     for needle, group in (
         ("s3_09", "S3-09"),
         ("aud_74", "S3-07"),
         ("aud_75", "S3-07"),
+        ("aud_77", "S3-09"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -331,7 +335,7 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (10/10 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (11/11 cases passed)")
     return 0
 
 

@@ -30,7 +30,7 @@ sources:
 | **R2（製品設計）** | **正式合格済み**（2026-12-26 開発者決定、基点 `64bb3a6`） | GPT 監査で AUD-47〜49・51 修正および AUD-52 設計合格、AUD-50 残件を AUD-53 へ移管 |
 | **R3-S1（安全基盤）** | **正式合格済み**（2026-12-26 開発者決定、基点 `d31748e`） | Rust Product CI #9・#10 全 31 試験合格、通常 CI #95 Python 996 試験合格、AUD-63〜65・AGPL 適用独立監査合格。AUD-66〜68 は移管・初期記述修正として管理 |
 | **R3-S2（全 9 区画・局所パッチ・319 件合成回帰）** | **正式合格済み**（2026-12-26 開発者決定、基点 `39490bc`） | Rust Product CI #15・#16 各 47 件成功（成果物 20 件 SHA 一致）、CI #98 Python 498×2 成功、AUD-72 保存後 Undo 制限を正式採用（ADR 0003 追記済み） |
-| **R3-S3（カタログ・画像処理）** | **案 A 承認済み・`S3-01`〜`S3-09`・AUD-74・75 ローカル検証済み（正式合格保留・独立再監査待ち）** | 基点 `fc04c0f`（CI #17・#18 各 54 件成功）に続き、開発者が案 A（`image`＋`webp`＋`libwebp-sys`、`WebpEncoder` 隔離）を承認。AUD-74・75 修正と `S3-09` 実画像 512×512 WebP 品質 90 変換を実装しローカル 57 試験で検証済み。AUD-76（S2/S3 関数名機械照合）は R3-S4 初期へ移管（`docs/rust-migration/r3-s3-plan-and-matrix.md`） |
+| **R3-S3（カタログ・画像処理）** | **案 A 承認済み・AUD-74/75/S3-09 経路確認済み・AUD-77 修正ローカル検証済み（正式合格保留・独立再監査待ち）** | 基点 `e3e25ea`（CI #19・#20 各 57 件成功・成果物 20 件 SHA 一致、CI #100 Python 498×2 成功）で AUD-74・75・S3-09 経路を確認済み。段階別 256 MiB メモリ上限整合（AUD-77）を修正しローカル 58 試験で検証済み。AUD-76・AUD-78 は R3-S4 初期へ移管（`docs/rust-migration/r3-s3-plan-and-matrix.md`） |
 | **R3-S4〜R7（AI Markdown〜公開）** | **未着手・未承認** | R3-S4 以降への移行、GUI 本実装、素材再配布、`main` 統合、リリース公開はいずれも個別承認が必要 |
 
 ## 2. R3-S1 改訂見積もりと旧値の区別（AUD-46）
@@ -67,6 +67,6 @@ sources:
 
 ## 関連ノート
 
-- [AUD-41〜46 監査記録](../audits/AUD-41-46.md) / [AUD-47〜52 監査記録](../audits/AUD-47-52.md) / [AUD-53〜54 監査記録](../audits/AUD-53-54.md) / [AUD-55〜56 監査記録](../audits/AUD-55-56.md) / [AUD-57〜62 監査記録](../audits/AUD-57-62.md) / [AUD-63〜65 監査記録](../audits/AUD-63-65.md) / [AUD-66〜68 移管・改善記録](../audits/AUD-66-68.md) / [AUD-69〜71 監査記録・移管台帳](../audits/AUD-69-71.md) / [AUD-72 監査記録](../audits/AUD-72.md) / [AUD-74〜76 監査記録](../audits/AUD-74-76.md)
+- [AUD-41〜46 監査記録](../audits/AUD-41-46.md) / [AUD-47〜52 監査記録](../audits/AUD-47-52.md) / [AUD-53〜54 監査記録](../audits/AUD-53-54.md) / [AUD-55〜56 監査記録](../audits/AUD-55-56.md) / [AUD-57〜62 監査記録](../audits/AUD-57-62.md) / [AUD-63〜65 監査記録](../audits/AUD-63-65.md) / [AUD-66〜68 移管・改善記録](../audits/AUD-66-68.md) / [AUD-69〜71 監査記録・移管台帳](../audits/AUD-69-71.md) / [AUD-72 監査記録](../audits/AUD-72.md) / [AUD-74〜76 監査記録](../audits/AUD-74-76.md) / [AUD-77〜78 監査記録](../audits/AUD-77-78.md)
 - [GPUI 採用と AGPL 4段階適用手順](../decisions/gpui-and-agpl-timeline.md)
 - [試験ID・再現手順・CIマトリクス](../testing/test-and-ci-matrix.md)

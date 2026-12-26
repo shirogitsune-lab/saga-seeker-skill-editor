@@ -1,0 +1,493 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 shirogitsune-lab
+
+//! S1-01, S1-02, S1-03a..d, and S1-05 real Windows NTFS acceptance tests.
+
+#![cfg(windows)]
+
+use std::fs::{self, OpenOptions};
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use sheet_app::{
+    ProcessSaveGate, SaveCapability, SaveFailure, SaveOps, SaveOutcome, SaveStage, Session,
+    Sha256Digest, TargetProbe, TargetSnapshot, WindowsSaveOps,
+};
+use sheet_core::{ProfileField, SectionName, Severity, load_character_sheet};
+
+static DIR_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let id = DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let path = std::env::temp_dir().join(format!("ssse-r3-s1-{tag}-{pid}-{id}"));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("create temp dir");
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn synthetic_s1_html(name_html: &str) -> Vec<u8> {
+    format!(
+        "<!DOCTYPE html>\r\n\
+         <html lang=\"ja\">\n\
+         <head><meta charset=\"UTF-8\"><title>S1 Synthetic</title></head>\r\n\
+         <body>\n\
+         <h1 id=\"name-value\">{name_html}</h1>\r\n\
+         <img id=\"icon-value\" src=\"data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=\">\n\
+         <section id=\"detail\">\r\n\
+           <div class=\"tab-content\" data-tab-key=\"Basic Settings\">初期値A<br>二行目</div>\n\
+           <div class=\"tab-content\" data-tab-key=\"Appearance\">黒髪</div>\r\n\
+           <div class=\"tab-content\" data-tab-key=\"Personality\">冷静</div>\n\
+           <div class=\"tab-content\" data-tab-key=\"Speaking Style\">丁寧語</div>\r\n\
+           <div class=\"tab-content\" data-tab-key=\"Background\">記録者</div>\n\
+           <div class=\"tab-content\" data-tab-key=\"Special Skills &amp; Role\">調査</div>\r\n\
+           <div class=\"tab-content\" data-tab-key=\"Other Traits\">（未入力）</div>\n\
+         </section>\r\n\
+         <ul id=\"abilities-value\">\n\
+           <li><span class=\"ability-label\" data-i18n-key=\"Strength\">筋力</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">D</span></li>\r\n\
+           <li><span class=\"ability-label\" data-i18n-key=\"Endurance\">耐久力</span><ul class=\"parameter-block\"><li class=\"active\"></li><li></li><li></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">E</span></li>\n\
+           <li><span class=\"ability-label\" data-i18n-key=\"Intelligence\">知力</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">C</span></li>\r\n\
+           <li><span class=\"ability-label\" data-i18n-key=\"Willpower\">精神力</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li></li><li></li></ul><span class=\"parameter-rank\">B</span></li>\n\
+           <li><span class=\"ability-label\" data-i18n-key=\"Agility\">素早さ</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li></li></ul><span class=\"parameter-rank\">A</span></li>\r\n\
+           <li><span class=\"ability-label\" data-i18n-key=\"Luck\">運</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li></ul><span class=\"parameter-rank\">S</span></li>\n\
+         </ul>\r\n\
+         <ul id=\"skills-value\"><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li></ul>\n\
+         <ul id=\"personality-value\"><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li></ul>\r\n\
+         <ul id=\"memories-value\"><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li></ul>\n\
+         <script id=\"character-sheet-data\" type=\"application/json\">\r\n\
+         {{\n\
+           \"formatVersion\": \"1.0.0\",\r\n\
+           \"exportedAt\": \"2026-12-26T00:00:00.000Z\",\n\
+           \"data\": {{\r\n\
+             \"name\": \"テスト冒険者\",\n\
+             \"nameReading\": \"てすとぼうけんしゃ\",\r\n\
+             \"profile\": {{\n\
+               \"basicSettings\": \"初期値A\\n二行目\",\r\n\
+               \"appearance\": \"黒髪\",\n\
+               \"personality\": \"冷静\",\r\n\
+               \"speechStyle\": \"丁寧語\",\n\
+               \"background\": \"記録者\",\r\n\
+               \"talentsAndRole\": \"調査\",\n\
+               \"otherFeatures\": \"\"\r\n\
+             }},\n\
+             \"status\": {{\r\n\
+               \"strength\": \"D\",\n\
+               \"endurance\": \"E\",\r\n\
+               \"intelligence\": \"C\",\n\
+               \"mentalStrength\": \"B\",\r\n\
+               \"agility\": \"A\",\n\
+               \"luck\": \"S\",\r\n\
+               \"charm\": \"E\"\n\
+             }},\r\n\
+             \"icon\": {{\n\
+               \"mime\": \"image/webp\",\r\n\
+               \"dataUri\": \"data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=\"\n\
+             }},\r\n\
+             \"skills\": [],\n\
+             \"personalities\": [],\r\n\
+             \"memories\": []\n\
+           }}\r\n\
+         }}\n\
+         </script>\r\n\
+         </body>\n\
+         </html>\r\n"
+    )
+    .into_bytes()
+}
+
+#[test]
+fn s1_01_and_s1_02_open_edit_save_as_and_verify_on_real_ntfs() {
+    let dir = TempDir::new("s1-01-02");
+    let path_a = dir.path().join("original_a.html");
+    let path_b = dir.path().join("saved_b.html");
+    let raw_a = synthetic_s1_html("意図的不一致の名前");
+    let sha_a = Sha256Digest::of(&raw_a);
+    fs::write(&path_a, &raw_a).expect("write A");
+
+    let ops = WindowsSaveOps;
+    let gate = ProcessSaveGate::new();
+    let mut session = Session::open_file(&path_a, gate, &ops).expect("open A");
+
+    // S1-01 checks
+    let name_diag = {
+        let sheet = session.verified_baseline().sheet();
+        assert!(!sheet.whole_sheet_read_only());
+        assert!(sheet.is_section_editable(SectionName::Profile));
+        let d = sheet
+            .diagnostic_baseline()
+            .section(SectionName::Name)
+            .clone();
+        assert!(!d.editable);
+        assert_eq!(d.severity, Severity::Error);
+        assert_eq!(d.diagnostic_codes, vec!["json-html-mismatch"]);
+        d
+    };
+
+    // S1-02: edit basicSettings to a different byte length value `b` and save to B
+    let val_b = "変更後B（長い文字列</script>&<>）\n二行目B";
+    session
+        .edit_profile_field(ProfileField::BasicSettings, val_b)
+        .expect("edit");
+    assert!(session.dirty());
+
+    let outcome = session.save_as(&path_b, None, &ops).expect("save B");
+    assert_eq!(
+        outcome,
+        SaveOutcome::Saved {
+            dest: path_b.clone(),
+            post_publish_edit_pending: false,
+        }
+    );
+    assert!(!session.dirty());
+    assert_eq!(session.last_saved_dir(), Some(dir.path()));
+
+    // Verify A is byte-for-byte unchanged
+    assert_eq!(Sha256Digest::of(&fs::read(&path_a).unwrap()), sha_a);
+
+    // Reload B from disk and verify
+    let bytes_b = fs::read(&path_b).expect("read B");
+    let reloaded_b = load_character_sheet(bytes_b.clone()).expect("reload B");
+    assert_eq!(
+        reloaded_b.profile_value(ProfileField::BasicSettings),
+        Some(val_b)
+    );
+    let str_b = std::str::from_utf8(&bytes_b).unwrap();
+    assert!(str_b.contains("\"nameReading\": \"てすとぼうけんしゃ\",\r\n"));
+    assert_eq!(
+        reloaded_b.diagnostic_baseline().section(SectionName::Name),
+        &name_diag
+    );
+}
+
+#[test]
+fn s1_03a_b_c_d_continuous_saves_and_undo_redo_dirty_semantics() {
+    let dir = TempDir::new("s1-03");
+    let path_a = dir.path().join("a.html");
+    let path_b = dir.path().join("b.html");
+    let path_c_unmod = dir.path().join("c_unmod.html");
+    let path_c_edit = dir.path().join("c_edit.html");
+
+    let raw_a = synthetic_s1_html("テスト冒険者");
+    let sha_a = Sha256Digest::of(&raw_a);
+    fs::write(&path_a, &raw_a).unwrap();
+
+    let ops = WindowsSaveOps;
+    let mut session = Session::open_file(&path_a, ProcessSaveGate::new(), &ops).unwrap();
+    let val_a = session
+        .profile_value(ProfileField::BasicSettings)
+        .unwrap()
+        .to_owned();
+    let val_b = "値B・別バイト長";
+    let val_c = "値C・さらに長いバイト長の更新値";
+
+    // A -> edit b -> save B
+    session
+        .edit_profile_field(ProfileField::BasicSettings, val_b)
+        .unwrap();
+    session.save_as(&path_b, None, &ops).unwrap();
+    let bytes_b = fs::read(&path_b).unwrap();
+    let sha_b = Sha256Digest::of(&bytes_b);
+
+    // S1-03a: unmodified save B -> C_unmod must match B byte-for-byte
+    session.save_as(&path_c_unmod, None, &ops).unwrap();
+    let bytes_c_unmod = fs::read(&path_c_unmod).unwrap();
+    assert_eq!(bytes_c_unmod, bytes_b);
+    assert!(!session.dirty());
+    assert_eq!(Sha256Digest::of(&fs::read(&path_a).unwrap()), sha_a);
+
+    // S1-03c: after B/C_unmod save, Undo -> a (dirty=true), Redo -> b (dirty=false)
+    assert!(session.undo().unwrap());
+    assert_eq!(
+        session.profile_value(ProfileField::BasicSettings),
+        Some(val_a.as_str())
+    );
+    assert!(session.dirty());
+    assert!(session.redo().unwrap());
+    assert_eq!(
+        session.profile_value(ProfileField::BasicSettings),
+        Some(val_b)
+    );
+    assert!(!session.dirty());
+
+    // S1-03b: re-edit b -> c and save C_edit; B stays b, A stays a
+    session
+        .edit_profile_field(ProfileField::BasicSettings, val_c)
+        .unwrap();
+    session.save_as(&path_c_edit, None, &ops).unwrap();
+    let reloaded_c = load_character_sheet(fs::read(&path_c_edit).unwrap()).unwrap();
+    assert_eq!(
+        reloaded_c.profile_value(ProfileField::BasicSettings),
+        Some(val_c)
+    );
+    assert_eq!(Sha256Digest::of(&fs::read(&path_b).unwrap()), sha_b);
+    assert_eq!(Sha256Digest::of(&fs::read(&path_a).unwrap()), sha_a);
+
+    // S1-03d: after C_edit save, Undo -> b (dirty=true), Redo -> c (dirty=false)
+    assert!(session.undo().unwrap());
+    assert_eq!(
+        session.profile_value(ProfileField::BasicSettings),
+        Some(val_b)
+    );
+    assert!(session.dirty());
+    assert!(session.redo().unwrap());
+    assert_eq!(
+        session.profile_value(ProfileField::BasicSettings),
+        Some(val_c)
+    );
+    assert!(!session.dirty());
+    assert_eq!(Sha256Digest::of(&fs::read(&path_a).unwrap()), sha_a);
+}
+
+#[test]
+fn s1_05_ntfs_original_hardlink_lock_external_update_and_new_race() {
+    let dir = TempDir::new("s1-05-ntfs");
+    let path_a = dir.path().join("orig_a.html");
+    let path_a_hardlink = dir.path().join("orig_a_hardlink.html");
+    let path_b = dir.path().join("existing_b.html");
+    let path_d = dir.path().join("race_d.html");
+
+    let raw_a = synthetic_s1_html("テスト冒険者");
+    let sha_a = Sha256Digest::of(&raw_a);
+    fs::write(&path_a, &raw_a).unwrap();
+    fs::hard_link(&path_a, &path_a_hardlink).expect("create NTFS hardlink");
+    fs::write(&path_b, &raw_a).unwrap();
+
+    let ops = WindowsSaveOps;
+    let mut session = Session::open_file(&path_a, ProcessSaveGate::new(), &ops).unwrap();
+    session
+        .edit_profile_field(ProfileField::BasicSettings, "S1-05編集値")
+        .unwrap();
+
+    // 1. Direct overwrite of original A rejected
+    assert_eq!(
+        session.save_as(&path_a, None, &ops).unwrap_err(),
+        SaveFailure::OriginalOverwriteRejected
+    );
+
+    // 2. Hardlink to original A rejected via NTFS volume serial + file index
+    assert_eq!(
+        session.save_as(&path_a_hardlink, None, &ops).unwrap_err(),
+        SaveFailure::OriginalOverwriteRejected
+    );
+    assert_eq!(Sha256Digest::of(&fs::read(&path_a).unwrap()), sha_a);
+
+    // 3. Exclusive sharing lock on B -> IndeterminateTarget (code 32), draft & Available preserved
+    {
+        let _lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&path_b)
+            .expect("open exclusively");
+        let err = session.save_as(&path_b, None, &ops).unwrap_err();
+        assert!(
+            matches!(err, SaveFailure::IndeterminateTarget { code: 32, .. }),
+            "expected sharing violation 32, got {err:?}"
+        );
+    }
+    assert!(session.dirty());
+    assert_eq!(session.save_capability(), SaveCapability::Available);
+
+    // 4. External update between overwrite confirmation and save -> ExternalUpdateBeforePublish
+    let TargetProbe::Existing { identity, sha256 } = ops.probe_file(&path_b) else {
+        panic!("B should exist");
+    };
+    let snap = TargetSnapshot { identity, sha256 };
+    let external_bytes = b"external-update-content";
+    fs::write(&path_b, external_bytes).unwrap();
+    assert_eq!(
+        session.save_as(&path_b, Some(&snap), &ops).unwrap_err(),
+        SaveFailure::ExternalUpdateBeforePublish
+    );
+    assert_eq!(fs::read(&path_b).unwrap(), external_bytes);
+
+    // 5. Same-name file appearing at new target D right before publish -> aborted, external D intact
+    struct RaceCreateD {
+        target: PathBuf,
+    }
+    impl SaveOps for RaceCreateD {
+        fn probe_file(&self, p: &Path) -> TargetProbe {
+            WindowsSaveOps.probe_file(p)
+        }
+        fn read_bytes(&self, p: &Path) -> Result<Vec<u8>, sheet_app::AppError> {
+            WindowsSaveOps.read_bytes(p)
+        }
+        fn write_temp_and_sync(&self, d: &Path, b: &[u8]) -> Result<PathBuf, sheet_app::AppError> {
+            WindowsSaveOps.write_temp_and_sync(d, b)
+        }
+        fn allocate_backup_path(&self, d: &Path) -> Result<PathBuf, sheet_app::AppError> {
+            WindowsSaveOps.allocate_backup_path(d)
+        }
+        fn rename_new_non_overwriting(
+            &self,
+            t: &Path,
+            d: &Path,
+        ) -> Result<(), sheet_app::Win32Error> {
+            WindowsSaveOps.rename_new_non_overwriting(t, d)
+        }
+        fn replace_existing(
+            &self,
+            d: &Path,
+            t: &Path,
+            b: Option<&Path>,
+        ) -> Result<(), sheet_app::Win32Error> {
+            WindowsSaveOps.replace_existing(d, t, b)
+        }
+        fn remove_file(&self, p: &Path) -> Result<(), sheet_app::AppError> {
+            WindowsSaveOps.remove_file(p)
+        }
+        fn path_exists(&self, p: &Path) -> bool {
+            WindowsSaveOps.path_exists(p)
+        }
+        fn on_stage(&self, stage: SaveStage) {
+            if stage == SaveStage::BeforePublish {
+                fs::write(&self.target, b"concurrent-external-d").unwrap();
+            }
+        }
+    }
+    let race_ops = RaceCreateD {
+        target: path_d.clone(),
+    };
+    assert_eq!(
+        session.save_as(&path_d, None, &race_ops).unwrap_err(),
+        SaveFailure::ExternalUpdateBeforePublish
+    );
+    assert_eq!(fs::read(&path_d).unwrap(), b"concurrent-external-d");
+    assert_eq!(Sha256Digest::of(&fs::read(&path_a).unwrap()), sha_a);
+}
+
+fn get_sddl(path: &Path) -> String {
+    let out = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            &format!("(Get-Acl -LiteralPath '{}').Sddl", path.display()),
+        ])
+        .output()
+        .expect("run Get-Acl");
+    assert!(out.status.success(), "Get-Acl failed");
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+#[test]
+fn s1_05_ntfs_restricted_dacl_inheritance_and_access_denied() {
+    let dir = TempDir::new("s1-05-dacl");
+    let path_a = dir.path().join("orig_a.html");
+    let path_b = dir.path().join("dacl_b.html");
+    let path_denied = dir.path().join("denied_c.html");
+    let raw_a = synthetic_s1_html("テスト冒険者");
+    fs::write(&path_a, &raw_a).unwrap();
+    fs::write(&path_b, &raw_a).unwrap();
+    fs::write(&path_denied, &raw_a).unwrap();
+
+    let user = std::env::var("USERNAME").expect("USERNAME env");
+
+    // 1. Apply restricted explicit DACL (disable inheritance, grant current user Full Control)
+    let st = Command::new("icacls")
+        .arg(&path_b)
+        .args(["/inheritance:r", "/grant:r", &format!("{user}:(F)")])
+        .output()
+        .expect("icacls restrict");
+    assert!(st.status.success(), "icacls restrict failed: {st:?}");
+    let sddl_before = get_sddl(&path_b);
+
+    let ops = WindowsSaveOps;
+    let mut session = Session::open_file(&path_a, ProcessSaveGate::new(), &ops).unwrap();
+    session
+        .edit_profile_field(ProfileField::BasicSettings, "DACL継承テスト値")
+        .unwrap();
+
+    let outcome = session
+        .save_as(&path_b, None, &ops)
+        .expect("save over restricted DACL");
+    assert!(matches!(outcome, SaveOutcome::Saved { .. }));
+    let sddl_after = get_sddl(&path_b);
+    assert_eq!(
+        sddl_before, sddl_after,
+        "ReplaceFileW(dwReplaceFlags=0) must preserve restricted DACL"
+    );
+
+    // 2. Deny read access on `path_denied` -> probe_file MUST return Indeterminate(5), NOT NotFound
+    let st_deny = Command::new("icacls")
+        .arg(&path_denied)
+        .args(["/deny", &format!("{user}:(R)")])
+        .output()
+        .expect("icacls deny");
+    assert!(st_deny.status.success(), "icacls deny failed: {st_deny:?}");
+
+    session
+        .edit_profile_field(ProfileField::BasicSettings, "アクセス拒否テスト")
+        .unwrap();
+    let err = session.save_as(&path_denied, None, &ops).unwrap_err();
+
+    // Always restore permissions before asserting so cleanup succeeds even on failure!
+    let _ = Command::new("icacls")
+        .arg(&path_denied)
+        .args(["/remove:d", &user])
+        .output();
+
+    assert!(
+        matches!(err, SaveFailure::IndeterminateTarget { code: 5, .. }),
+        "ERROR_ACCESS_DENIED(5) must be IndeterminateTarget, never NotFound; got {err:?}"
+    );
+    assert!(session.dirty());
+    assert_eq!(session.save_capability(), SaveCapability::Available);
+}
+
+#[test]
+fn s1_05_win32_non_overwriting_rename_rejects_existing_and_cancel_preserves_state() {
+    let dir = TempDir::new("s1-05-rename-cancel");
+    let path_a = dir.path().join("orig_a.html");
+    let path_existing = dir.path().join("already_there.html");
+    let raw_a = synthetic_s1_html("テスト冒険者");
+    fs::write(&path_a, &raw_a).unwrap();
+    fs::write(&path_existing, b"do-not-overwrite").unwrap();
+
+    // 1. Direct Win32 SetFileInformationByHandle(FileRenameInfo, ReplaceIfExists=FALSE) test:
+    let ops = WindowsSaveOps;
+    let temp = ops.write_temp_and_sync(dir.path(), b"new-content").unwrap();
+    let err = ops
+        .rename_new_non_overwriting(&temp, &path_existing)
+        .unwrap_err();
+    assert_eq!(err.code, 183, "expected ERROR_ALREADY_EXISTS (183)");
+    assert_eq!(fs::read(&path_existing).unwrap(), b"do-not-overwrite");
+    let _ = ops.remove_file(&temp);
+
+    // 2. Save cancel (user cancels dialog before invoking save_as): baseline, draft, dirty,
+    // last_saved_dir, and SaveCapability::Available remain completely unchanged.
+    let mut session = Session::open_file(&path_a, ProcessSaveGate::new(), &ops).unwrap();
+    let base_sha = session.verified_baseline().sha256();
+    session
+        .edit_profile_field(ProfileField::BasicSettings, "取消後も保持されるドラフト")
+        .unwrap();
+    let chosen_dest: Option<PathBuf> = None; // simulated dialog cancel
+    if let Some(dest) = chosen_dest {
+        let _ = session.save_as(dest, None, &ops);
+    }
+    assert_eq!(session.verified_baseline().sha256(), base_sha);
+    assert_eq!(
+        session.profile_value(ProfileField::BasicSettings),
+        Some("取消後も保持されるドラフト")
+    );
+    assert!(session.dirty());
+    assert_eq!(session.last_saved_dir(), None);
+    assert_eq!(session.save_capability(), SaveCapability::Available);
+}

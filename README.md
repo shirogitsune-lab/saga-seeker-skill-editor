@@ -173,7 +173,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Mode onefile
 
 Saga & Seekerおよび関連するコンテンツの権利は各権利者に帰属します。本プロジェクトは相互運用を目的とした非公式ツールであり、ゲームの開発元・販売元との提携や公認を示すものではありません。
 
-v3.0.0では、権利を確認した新規の自作部分に GNU Affero General Public License version 3 only（`AGPL-3.0-only`）を採用します。本格実装の開始時に対象を明示して適用する予定です。既にMITで公開した部分の許諾は維持します。[移行の範囲と手順](docs/rust-migration/agpl.md)を参照してください。
+v3.0.0 向けの新規自作 Rust 製品コード（`rust/crates/{sheet-core,sheet-app,sheet-desktop}/` およびその新規自作試験コード）には、2026-12-26 の適用開始コミット（親 SHA `f3d3f16f52f20d61475bb55276e58b767b443196`）から GNU Affero General Public License version 3 only（`AGPL-3.0-only`、本文: [rust/LICENSE-AGPL-3.0](rust/LICENSE-AGPL-3.0)）を適用しています。ルート [LICENSE](LICENSE)、公開済みの Python 版（v2.3.0 まで）、`experiments/` の既存試作、および既存文書の MIT 許諾は維持します。詳細は [移行の範囲と手順](docs/rust-migration/agpl.md) を参照してください。
 
 ## AIによる学習利用について
 

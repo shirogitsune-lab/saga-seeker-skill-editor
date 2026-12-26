@@ -1,0 +1,25 @@
+[graph]
+targets = ["x86_64-pc-windows-msvc"]
+
+[licenses]
+# External dependencies must remain strictly permissive.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Unicode-3.0",
+]
+# Explicitly validate that our 3 first-party workspace crates declare AGPL-3.0-only
+# (rather than ignoring private crates).
+exceptions = [
+    { crate = "sheet-core@0.0.0-r3-s1", allow = ["AGPL-3.0-only"] },
+    { crate = "sheet-app@0.0.0-r3-s1", allow = ["AGPL-3.0-only"] },
+    { crate = "sheet-desktop@0.0.0-r3-s1", allow = ["AGPL-3.0-only"] },
+]
+
+[bans]
+multiple-versions = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

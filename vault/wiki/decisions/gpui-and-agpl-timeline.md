@@ -24,7 +24,7 @@ sources:
 
 - **現行（変更なし）**: ルート `LICENSE`、Python 版（v2.3.0 まで）、`experiments/` 試作の自作部分は **MIT License** を維持。第三者ライブラリ・ゲーム由来データは各条件を維持。
 - **任意声明（`REQUESTS.md`）**: 日英併記の作者による任意のお願い（利用条件ではない）。MITNC は `v1.1` タグ（`35898a4f6658b5317b4cb900c1c011153b6a8f50`）を理念の参考資料に固定し、条文転載・バッジ・SPDX 識別子を設けない。
-- **将来（v3.0.0 新規自作部分）**: `AGPL-3.0-only` を採用予定。新規製品コードを一度 MIT で公開してから AGPL へ切り替える運用は採らない。現在 **未発効**。
+- **v3.0.0 新規自作 Rust 製品コード（2026-12-26 正式適用）**: `rust/crates/{sheet-core,sheet-app,sheet-desktop}/` および付属新規自作試験コードへ `AGPL-3.0-only`（`Copyright (c) 2026 shirogitsune-lab`、本文 `rust/LICENSE-AGPL-3.0`、適用開始親 SHA `f3d3f16f52f20d61475bb55276e58b767b443196`）を適用。ルート `LICENSE` は現行 MIT を維持。
 
 ## AGPL-3.0-only 4 段階適用順序（AUD-45 矛盾解消済み）
 
@@ -32,7 +32,7 @@ sources:
 |---|---|---|
 | **1. R2 補完（完了・準備段階）** | 対象パス案（`rust/crates/{sheet-core,sheet-app,sheet-desktop}`）、除外範囲、転用元台帳、権利確認事項、確認手順を文書化。**製品用 `Cargo.lock` は未作成** | ルート `LICENSE` 非変更・AGPL 未発効を維持 |
 | **2. R2 正式合格・R3-S1 着手承認後（現在・ローカル作業承認済み）** | ローカルで製品用 `rust/` ワークスペースを作成し、依存関係（`rfd` 通常依存化含む）と `rust/Cargo.lock` を確定 | コミット・push・AGPL 発効は行わずローカルに保持 |
-| **3. 製品コードの初回 push 前（公開ゲート・今回停止位置）** | ローカル固定済み `rust/Cargo.lock` に基づき、SBOM・NOTICE・第三者条件・著作権表示・SPDX（`AGPL-3.0-only`）・改変なし AGPL v3 本文・`Cargo.toml` メタデータ・開始親 SHA・権利確認と開発者の適用承認を照合 | 1 項目でも未確認または開発者承認前なら製品コードを GitHub へ push（公開）しない |
+| **3. 製品コードの初回 push（2026-12-26 適用済み）** | ローカル固定済み `rust/Cargo.lock`（全 29 件＝Windows 解決 21 件＋非対象ターゲット 8 件）に基づき、SBOM・NOTICE・`cargo audit`（0 件）・`cargo deny`（自作 3 クレート `AGPL-3.0-only` 明示検証）・著作権表示・SPDX・`rust/LICENSE-AGPL-3.0`・適用開始親 SHA（`f3d3f16f52f20d61475bb55276e58b767b443196`）を確定して適用 | ルート `LICENSE` の MIT 維持・非公開素材除外を維持 |
 | **4. 配布前（R6–R7）** | 配布 EXE の SHA-256 に対応するソース・ビルド手順・ロックファイル・通知の未認証取得と再構築を検証（単一 EXE は第 6 条(d)、将来ネットワーク対話版のみ第 13 条） | 未確認なら正式配布へ進まない |
 
 ## 次期アプリアイコン（白と青の狐）

@@ -1,6 +1,20 @@
 # v3の権利台帳と適用手順
 
-2026-12-23　[ADR 0015](../adr/0015-v3-gpui-agpl.md)で `AGPL-3.0-only` を採用。現在は準備段階。今回のR1-B修正を含む試作に新しい許諾を適用しない。[日英の声明](../../README.md#aiによる学習利用について)は作者の要望に限る。追加の同意、利用制限、機能制限は設けず、ライセンス本文・第三者通知には挿入しない。
+2026-12-26　開発者承認により、新規自作のRust製品コード（`rust/crates/{sheet-core,sheet-app,sheet-desktop}/` および付属する新規自作試験コード）へ **GNU Affero General Public License version 3 only（`AGPL-3.0-only`）** を正式適用した。ルート [LICENSE](../../LICENSE)、公開済みPython版（v2.3.0まで）、`experiments/` の既存試作、既存MIT文書は現行のMIT Licenseを維持する。[日英の声明（REQUESTS.md）](../../REQUESTS.md) は引き続き作者による任意のお願いであり、利用条件・ライセンス本文・第三者通知には組み込まない。
+
+## 2026-12-26 AGPL-3.0-only 正式適用記録
+
+| 項目 | 確定値 |
+|---|---|
+| 適用ライセンス | GNU Affero General Public License version 3 only（`AGPL-3.0-only`） |
+| 著作権表示 | `Copyright (c) 2026 shirogitsune-lab` |
+| 適用開始日 | 2026-12-26（開発者承認） |
+| 適用開始親 SHA | `f3d3f16f52f20d61475bb55276e58b767b443196`（Commit 1: AUD-53・54 および運用規則更新） |
+| ライセンス本文 | `rust/LICENSE-AGPL-3.0`（GNU公式本文無改変、SHA-256 `0D96A4FF68AD6D4B6F1F30F713B18D5184912BA8DD389F86AA7710DB079ABCB0`） |
+| 適用対象 | `rust/crates/sheet-core/`、`rust/crates/sheet-app/`、`rust/crates/sheet-desktop/` の新規自作ソース・試験コード、および各 `Cargo.toml`（`license = "AGPL-3.0-only"`） |
+| 既存 MIT 維持範囲 | ルート `LICENSE`、Python 版 `src/`・`tests/`、`experiments/` 既存試作、既存 MIT 文書、ワークスペース補助スクリプト・CI 定義（特記ない限り既存リポジトリ条件を維持） |
+| 非公開・除外範囲 | `assets/app_icon_v3.png`、非公開ボイス CSV（U05）、実キャラクターシート、ゲーム由来データ |
+| `Cargo.lock` ターゲット差分 | 全ターゲット 29 件 = `x86_64-pc-windows-msvc` 解決 21 件（自作 3＋外部 18）＋非対象ターゲット 8 件（`libc@0.2.192` および `windows_{aarch64,i686,x86_64}_{gnu,gnullvm,msvc}@0.52.6` の 7 件） |
 
 ## 2026-12-23の照合
 
@@ -24,7 +38,7 @@
 |---|---|---|---|
 | **1. 今回の R2 補完（完了・準備段階）** | `rust/crates/{sheet-core,sheet-app,sheet-desktop}` の対象パス案、既存 MIT 部分・ゲーム由来データ・第三者コードの除外範囲、転用元と表示の台帳、権利者確認事項、確認手順を文書化する。**製品用 `Cargo.lock` は未作成として扱う** | 本台帳および [r2-ui-and-plan.md](r2-ui-and-plan.md#r3-agpl-30-only-公開前チェックリストaud-45-4-段階順序) | 準備段階として記録し、ルート `LICENSE` 非変更・AGPL 未発効を維持 |
 | **2. R2 正式合格・R3-S1 着手承認後（ローカル作成）** | ローカルで製品用 `rust/` ワークスペースを作成し、依存関係（`rfd` 通常依存化含む）と `rust/Cargo.lock` を確定する | ローカル作成済みの `rust/Cargo.toml` と `rust/Cargo.lock` | 承認前に `rust/` や製品用 `Cargo.lock` を作成しない |
-| **3. 製品コードの初回 push 前（公開ゲート）** | ローカル固定済み `rust/Cargo.lock` に基づき、SBOM（`cargo cyclonedx`）・第三者通知（`cargo about`＋上流 NOTICE）・第三者条件・著作権表示・SPDX（`AGPL-3.0-only`）・改変なし [GNU AGPL v3.0 本文](https://www.gnu.org/licenses/agpl-3.0.html)・各 `Cargo.toml` メタデータ・開始親 SHA・権利確認と開発者の適用承認を照合する | 監査ツール出力、`cargo deny` 合格結果、開発者の権利確認・適用承認記録 | 必要な権利確認と適用承認が済むまで、製品コードを GitHub へ push（公開）しない |
+| **3. 製品コードの初回 push（2026-12-26 適用・実行）** | ローカル固定済み `rust/Cargo.lock` に基づき、SBOM・第三者通知・第三者条件・著作権表示（`Copyright (c) 2026 shirogitsune-lab`）・SPDX（`AGPL-3.0-only`）・改変なし `rust/LICENSE-AGPL-3.0`・各 `Cargo.toml` メタデータ・適用開始親 SHA（`f3d3f16f52f20d61475bb55276e58b767b443196`）を照合し、開発者承認のもと Commit 2 から適用開始 | ルート `LICENSE` は現行 MIT を維持。未確認の第三者素材（狐アイコン・非公開ボイス CSV）は除外を維持 |
 | **4. 配布前（R6–R7）** | 配布物（単一 EXE）の SHA-256 に対応するソースアーカイブ、ビルド手順、ロックファイル、第三者通知の未認証取得と再構築を検証する。単一 EXE 配布は **AGPL 第 6 条(d)**、将来ネットワーク越しに対話する改変版を提供する場合のみ **AGPL 第 13 条** を別途確認する | 隔離環境での未認証取得・展開・再構築ログ、SHA-256 照合表、通知照合表 | 1 項目でも未確認なら正式配布（GitHub Release 公開）へ進まない |
 
 1. 開始コミットには親 SHA、適用日、対象パス、除外・転用元（MIT 許諾文と著作権表示の保持）と権利者を記し、後続の台帳へ確定した開始 SHA を記録する。現在はいずれも未確定であり、ルート `LICENSE` の変更や AGPL の発効は行っていない。

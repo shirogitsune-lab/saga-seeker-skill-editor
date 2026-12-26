@@ -35,15 +35,17 @@ R2 設計は既存の正本を上書きせず、互換性・安全性・権利�
 - **R1-B 証跡と供給網**: [移行再開案内](README.md)、[R1-B 計画](r1b-plan.md)、[試験票](trial.md)、[再現手順](reproduce.md)、[依存検査](supply.md)、[工数見積もり（履歴）](effort.md)
 - **権利と任意のお願い**: [v3 の権利台帳と適用手順](agpl.md)、[作者からのお願い（REQUESTS.md）](../../REQUESTS.md)（現行 MIT および将来の `AGPL-3.0-only` とは独立した任意声明）
 
-## R2 設計の要約と開発者承認待ち事項
+## R2 設計の要約と承認状況（2026-12-26 更新）
 
-R2 では、将来の `rust/` ワークスペースを **`sheet-core`（純粋コア、`#![forbid(unsafe_code)]`）**、**`sheet-app`（Session・Windows 原子的保存・復旧・設定移行、GUI 非依存）**、**`sheet-desktop`（GPUI Kit 1.0.0 実行ファイル）** の 3 クレートに分割する構成を提案する。R1-B で確認した GPUI のビルド負荷（クリーン約 195 秒、1行差分約 50 秒）から R3 の非 GUI 試験と Windows 障害注入を切り離し、`sheet-core` 全体の `unsafe` 禁止をコンパイラで強制できるためである。
+2026-12-26 の開発者承認により、[ADR 0016](../adr/0016-v3-rust-workspace-and-core-architecture.md) のうち **4 項目を正式採用**した：
+1. `rust/` の **3-crate 構成**（`sheet-core` `#![forbid(unsafe_code)]` / `sheet-app` GUI非依存・Win32 FFI隔離 / `sheet-desktop` GPUI Kit 1.0.0）
+2. **性格とスキルの編集可否の分離**（`T-CORE-04b`）
+3. **重複 JSON キー検出の全 9 区画拡大**（`T-CORE-02b`）
+4. **プロフィールの Undo 履歴共有**（主窓・比較別窓、`T-UI-02b`）
 
-R3 着手前に開発者の判断を要する主要項目は [ADR 0016](../adr/0016-v3-rust-workspace-and-core-architecture.md#3-開発者承認待ち事項) に集約した。主な項目は以下の 6 点である。
+R3 着手前に開発者の判断を要する残余項目は [ADR 0016](../adr/0016-v3-rust-workspace-and-core-architecture.md#3-今後判断する事項開発者承認待ち) に集約した（4 点）：
 
-1. 3-crate 構成（`sheet-core` / `sheet-app` / `sheet-desktop`）および主要依存（`serde` / `serde_json` / `html5ever` / `pulldown-cmark` / `image` / `base64` / `thiserror` / `tracing` / `tempfile` / `windows` / `rfd` 等）の採否
-2. v2.3.0 固有挙動の整理（性格キーワード編集可否のスキル読取専用からの分離、全 9 区画への重複 JSON キー検出の拡大、別窓比較の Undo 粒度）
-3. `assets/app_icon_v3.png`（白と青の狐）の公開・再配布条件の確定と正式同梱の可否
-4. 非公開ボイスカタログ（`voice_presets.csv`）の配布方針（U05）の確定
-5. `rust/` への `AGPL-3.0-only` 発効時期・著作権表示・MIT 転用範囲の確定（[公開前チェックリスト](r2-ui-and-plan.md#r3-agpl-30-only-公開前チェックリスト)）
-6. R3 最初の垂直スライス（合成 HTML 読込→1項目編集→別名保存→未編集区間と再読込値の照合）の着手承認
+1. `assets/app_icon_v3.png`（白と青の狐）の公開・再配布条件の確定と正式同梱の可否
+2. 非公開ボイスカタログ（`voice_presets.csv`）の配布方針（U05）の確定
+3. R3 承認後・初回製品コード push 前の `AGPL-3.0-only` 適用承認と公開前照合（[公開前チェックリスト](r2-ui-and-plan.md#r3-agpl-30-only-公開前チェックリスト)）
+4. GPT 独立再監査後の R2 正式合格および R3（または R3-S1 先行枠 8.0–14.5 人日）の着手承認

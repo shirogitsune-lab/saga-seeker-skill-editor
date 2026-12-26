@@ -33,7 +33,7 @@
 
 ### 4. 参考資料
 
-本方針の理念上の参考資料として、MITNC v1.1（[公式説明](https://github.com/the-shop/mitnc) / [v1.1原文](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)）を参照しています。参照先は v1.1 に固定し、後続版が公開されても自動で切り替えません。
+本方針の理念上の参考資料として、MITNC v1.1（[v1.1公式説明](https://github.com/the-shop/mitnc/tree/v1.1) / [v1.1原文](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)、タグ `v1.1` = コミット `35898a4f6658b5317b4cb900c1c011153b6a8f50`）を参照しています。参照先は v1.1 に固定し、後続版が公開されても自動で切り替えません。
 
 本プロジェクトはMITNCをライセンスとして採用していません。MITNCの条文転載、独自の許諾条項の追加、およびMITNCのライセンスバッジやSPDX識別子の付与は行いません。
 
@@ -70,6 +70,6 @@ This request applies solely to works to which the author holds rights and does n
 
 ### 4. Philosophical Reference
 
-As a philosophical reference only, this document cites MITNC v1.1 ([official overview](https://github.com/the-shop/mitnc) / [v1.1 text](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)). The reference is pinned strictly to v1.1 and does not automatically switch to subsequent versions.
+As a philosophical reference only, this document cites MITNC v1.1 ([v1.1 official overview](https://github.com/the-shop/mitnc/tree/v1.1) / [v1.1 text](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE), tag `v1.1` = commit `35898a4f6658b5317b4cb900c1c011153b6a8f50`). The reference is pinned strictly to v1.1 and does not automatically switch to subsequent versions.
 
 This project does not adopt MITNC as a license. It does not reproduce MITNC license clauses, add custom license terms, or attach any MITNC license badge or SPDX identifier.

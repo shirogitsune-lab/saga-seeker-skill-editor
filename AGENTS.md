@@ -12,6 +12,7 @@ Before changing code, read these files in order:
 3. Relevant decisions under `docs/adr/`.
 4. `README.md` for user-facing behavior and commands.
 5. For the Rust migration experiment, read [the restart guide](docs/rust-migration/README.md) before touching the worktree. Follow its links to the approved phase, trial limits and outstanding evidence.
+6. Read [the shared knowledge base index](vault/index.md) and the notes relevant to your task, then verify older summaries against primary sources.
 
 Treat the implementation and tests as the final authority when documentation disagrees.
 Surface the disagreement before changing behavior.
@@ -109,6 +110,16 @@ git check-ignore .venv dist work tests/private_fixtures
 
 Stop if real HTML, private fixtures, generated EXEs, `dist`, `build`, `work`, or `.venv` are staged.
 Do not invent Git identity settings. Releases use semantic version tags and include onefile, onedir ZIP, and `SHA256SUMS.txt`.
+
+## Shared Knowledge Base (`vault/`)
+
+This repository maintains a GitHub-shared OKF v0.3 knowledge base under `vault/`. Follow these shared rules alongside the safety and approval rules above:
+
+1. At the start of work, verify the branch, target commit SHA, approved scope, and unresolved audit items. Follow links from relevant vault notes to primary sources (code, tests, ADRs, migration specs, CI runs) and verify any older summary against the primary source.
+2. When design decisions, compatibility contracts, failure causes, test conditions, audit status, roadmap estimates, or licensing conditions change, update the primary documents, affected vault notes, indexes, and `vault/log.md` in the same unit of work. Do not create empty log entries when no knowledge changed.
+3. Strictly distinguish fixed, verified, independently audited, and developer-approved states. Never change a status without evidence. Verify the final outcome of any previously in-progress CI run at the start of the next task.
+4. Gemini handles implementation, local verification, and knowledge base updates. GPT independently audits the exact same GitHub commit SHA (diff, primary sources, test evidence, and vault consistency). The developer makes phase-transition and release decisions. Gemini reflects GPT's audit findings with evidence in subsequent commits.
+5. Keep `vault/` fully navigable via standard GitHub Markdown and relative links even where Knowledge Compiler skills or CLIs are unavailable. Preserve a single writer, explicit `git add <paths>`, public/private boundaries (never commit `vault/raw/`, `vault/wiki/entities/`, `.obsidian/`, raw logs, personal paths, or private sheets), and all existing approval gates.
 
 ## Documentation Maintenance
 

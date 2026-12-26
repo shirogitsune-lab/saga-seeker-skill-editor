@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use sheet_core::{
@@ -20,6 +21,37 @@ use crate::{AppError, SaveFailure, Win32Error};
 pub const ERROR_UNABLE_TO_REMOVE_REPLACED: u32 = 1175;
 pub const ERROR_UNABLE_TO_MOVE_REPLACEMENT: u32 = 1176;
 pub const ERROR_UNABLE_TO_MOVE_REPLACEMENT_2: u32 = 1177;
+
+static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_SAVE_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Unique identifier for one editing [`Session`] instance (AUD-64).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SessionId(u64);
+
+impl SessionId {
+    fn next_unique() -> Self {
+        Self(NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed))
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// Unique identifier for one in-flight [`SaveRequest`] issued by a [`Session`] (AUD-64).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SaveRequestId(u64);
+
+impl SaveRequestId {
+    fn next_unique() -> Self {
+        Self(NEXT_SAVE_REQUEST_ID.fetch_add(1, Ordering::Relaxed))
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
 
 /// Monotonic session generation counter used to guard pre-publish and post-publish races (AUD-39).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -143,9 +175,33 @@ pub enum SaveOutcome {
     },
 }
 
-/// Immutable save request snapshot capturing the pinned `saved_generation` at save start (AUD-58).
-#[derive(Debug, Clone)]
+/// Single-use, non-`Clone` save request snapshot pinning `session_id`, `request_id`, and
+/// `saved_generation` at save start (AUD-58 / AUD-64).
+///
+/// Ownership enforces at compile time that a cancelled request cannot be executed (AUD64-03)
+/// and that the same request cannot be executed twice (AUD64-04):
+///
+/// ```compile_fail
+/// use sheet_app::{SaveRequest, Session, WindowsSaveOps, execute_save};
+/// fn cannot_execute_cancelled(session: &mut Session, req: SaveRequest) {
+///     let _ = session.cancel_save(req);
+///     let g = session.generation();
+///     let _ = execute_save(req, |_| g, &WindowsSaveOps);
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use sheet_app::{SaveRequest, Session, WindowsSaveOps, execute_save};
+/// fn cannot_execute_twice(session: &Session, req: SaveRequest) {
+///     let g = session.generation();
+///     let _ = execute_save(req, |_| g, &WindowsSaveOps);
+///     let _ = execute_save(req, |_| g, &WindowsSaveOps);
+/// }
+/// ```
+#[derive(Debug)]
 pub struct SaveRequest {
+    session_id: SessionId,
+    request_id: SaveRequestId,
     saved_generation: SessionGeneration,
     dest: PathBuf,
     dest_dir: PathBuf,
@@ -157,6 +213,14 @@ pub struct SaveRequest {
 }
 
 impl SaveRequest {
+    pub fn session_id(&self) -> SessionId {
+        self.session_id
+    }
+
+    pub fn request_id(&self) -> SaveRequestId {
+        self.request_id
+    }
+
     pub fn saved_generation(&self) -> SessionGeneration {
         self.saved_generation
     }
@@ -170,7 +234,7 @@ impl SaveRequest {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 enum BackupDisposition {
     None,
     Deleted,
@@ -183,10 +247,9 @@ enum BackupDisposition {
     },
 }
 
-/// Completed file-system save execution awaiting application back to [`Session`] (AUD-58).
-#[derive(Debug, Clone)]
+/// Completed file-system save payload embedded inside [`SaveResult`] (AUD-58 / AUD-64).
+#[derive(Debug)]
 pub struct SaveExecution {
-    saved_generation: SessionGeneration,
     dest: PathBuf,
     dest_dir: PathBuf,
     reloaded_sheet: CharacterSheet,
@@ -195,17 +258,56 @@ pub struct SaveExecution {
 }
 
 impl SaveExecution {
-    pub fn saved_generation(&self) -> SessionGeneration {
-        self.saved_generation
-    }
-
     pub fn dest(&self) -> &Path {
         &self.dest
     }
 }
 
+/// Single-use, non-`Clone` result of [`execute_save`] correlated to its originating
+/// [`SessionId`], [`SaveRequestId`], and [`SessionGeneration`] on both success and failure (AUD-64).
+///
+/// Ownership enforces at compile time that the same result cannot be applied twice (AUD64-05):
+///
+/// ```compile_fail
+/// use sheet_app::{SaveResult, Session};
+/// fn cannot_apply_twice(session: &mut Session, res: SaveResult) {
+///     let _ = session.apply_save_result(res);
+///     let _ = session.apply_save_result(res);
+/// }
+/// ```
+#[derive(Debug)]
+pub struct SaveResult {
+    session_id: SessionId,
+    request_id: SaveRequestId,
+    saved_generation: SessionGeneration,
+    outcome: Result<SaveExecution, SaveFailure>,
+}
+
+impl SaveResult {
+    pub fn session_id(&self) -> SessionId {
+        self.session_id
+    }
+
+    pub fn request_id(&self) -> SaveRequestId {
+        self.request_id
+    }
+
+    pub fn saved_generation(&self) -> SessionGeneration {
+        self.saved_generation
+    }
+
+    pub fn is_ok(&self) -> bool {
+        self.outcome.is_ok()
+    }
+
+    pub fn is_err(&self) -> bool {
+        self.outcome.is_err()
+    }
+}
+
 /// Active editing session for one loaded character sheet.
 pub struct Session {
+    session_id: SessionId,
     gate: ProcessSaveGate,
     initial_original: InitialOriginalPin,
     verified_baseline: VerifiedBaseline,
@@ -215,7 +317,7 @@ pub struct Session {
     redo_stack: Vec<BTreeMap<ProfileField, String>>,
     last_saved_dir: Option<PathBuf>,
     generation: SessionGeneration,
-    saving_in_flight: bool,
+    in_flight_request: Option<SaveRequestId>,
     recovery_retained: bool,
     /// Profile values of the most recent published save whose generation mismatched the live
     /// session (AUD-63). Keeps `dirty()` true whenever the live editor differs from what was
@@ -264,6 +366,7 @@ impl Session {
         };
 
         Ok(Self {
+            session_id: SessionId::next_unique(),
             gate,
             initial_original,
             verified_baseline,
@@ -273,10 +376,18 @@ impl Session {
             redo_stack: Vec::new(),
             last_saved_dir: None,
             generation: SessionGeneration::new(1),
-            saving_in_flight: false,
+            in_flight_request: None,
             recovery_retained: false,
             stale_published_profile: None,
         })
+    }
+
+    pub fn session_id(&self) -> SessionId {
+        self.session_id
+    }
+
+    pub fn in_flight_request_id(&self) -> Option<SaveRequestId> {
+        self.in_flight_request
     }
 
     pub fn initial_original(&self) -> &InitialOriginalPin {
@@ -297,7 +408,7 @@ impl Session {
 
     /// Single gate for all save entry points (button, menu, shortcut, close dialog) (AUD-36).
     pub fn can_start_save(&self) -> bool {
-        self.gate.is_available() && !self.saving_in_flight
+        self.gate.is_available() && self.in_flight_request.is_none()
     }
 
     pub fn last_saved_dir(&self) -> Option<&Path> {
@@ -394,8 +505,11 @@ impl Session {
             ));
         };
 
-        self.saving_in_flight = true;
+        let request_id = SaveRequestId::next_unique();
+        self.in_flight_request = Some(request_id);
         Ok(SaveRequest {
+            session_id: self.session_id,
+            request_id,
             saved_generation: self.generation,
             dest,
             dest_dir,
@@ -407,20 +521,34 @@ impl Session {
         })
     }
 
-    /// Cancels an unexecuted [`SaveRequest`], releasing the in-flight lock without altering
-    /// `VerifiedBaseline`, `draft`, `dirty`, `last_saved_dir`, or `SaveCapability`.
-    pub fn cancel_save(&mut self, _request: SaveRequest) {
-        self.saving_in_flight = false;
+    /// Cancels an unexecuted [`SaveRequest`] by value, verifying that both `session_id` and
+    /// `request_id` match this session's active in-flight save (AUD-64).
+    ///
+    /// A mismatched request from another session is rejected without releasing this session's
+    /// active in-flight lock.
+    pub fn cancel_save(&mut self, request: SaveRequest) -> Result<(), SaveFailure> {
+        if request.session_id != self.session_id
+            || self.in_flight_request != Some(request.request_id)
+        {
+            return Err(SaveFailure::MismatchedSaveRequest);
+        }
+        self.in_flight_request = None;
+        Ok(())
     }
 
-    /// Applies the result of [`execute_save`] back to this [`Session`], checking real
-    /// `SessionGeneration` equality to prevent stale saves from clobbering newer edits (AUD-58).
-    pub fn apply_save_result(
-        &mut self,
-        execution: Result<SaveExecution, SaveFailure>,
-    ) -> Result<SaveOutcome, SaveFailure> {
-        self.saving_in_flight = false;
-        let exec = match execution {
+    /// Applies the single-use [`SaveResult`] of [`execute_save`] back to this [`Session`],
+    /// verifying `session_id`, `request_id`, and `saved_generation` (AUD-58 / AUD-63 / AUD-64).
+    ///
+    /// Any result whose `(session_id, request_id)` does not match this session's active in-flight
+    /// save (whether success or failure) is rejected with [`SaveFailure::MismatchedSaveResult`]
+    /// without altering the active in-flight lock or any session state.
+    pub fn apply_save_result(&mut self, result: SaveResult) -> Result<SaveOutcome, SaveFailure> {
+        if result.session_id != self.session_id || self.in_flight_request != Some(result.request_id)
+        {
+            return Err(SaveFailure::MismatchedSaveResult);
+        }
+        self.in_flight_request = None;
+        let exec = match result.outcome {
             Ok(exec) => exec,
             Err(failure) => {
                 if matches!(failure, SaveFailure::Uncertain { .. }) {
@@ -431,9 +559,10 @@ impl Session {
         };
 
         // Stage 8-3: Compare current live session generation with the pinned saved_generation.
-        // If subsequent edits occurred while the save was executing, NEVER overwrite them,
-        // keep old VerifiedBaseline, dirty=true, recovery_retained=true, and last_saved_dir unchanged.
-        let post_publish_edit_pending = self.generation != exec.saved_generation;
+        // If subsequent edits/undos occurred while the save was executing, NEVER overwrite them,
+        // keep old VerifiedBaseline, record stale_published_profile so dirty() stays true when
+        // live != published, and retain recovery_retained.
+        let post_publish_edit_pending = self.generation != result.saved_generation;
         if post_publish_edit_pending {
             self.stale_published_profile = Some(snapshot_profile(&exec.reloaded_sheet));
             self.recovery_retained = self.dirty() || !self.gate.is_available();
@@ -475,7 +604,7 @@ impl Session {
         }
     }
 
-    /// Executes the 8-stage protected Save As protocol synchronously (AUD-35/36/37/39/42/43/44/52/57/58).
+    /// Executes the 8-stage protected Save As protocol synchronously (AUD-35/36/37/39/42/43/44/52/57/58/63/64).
     pub fn save_as(
         &mut self,
         dest: impl AsRef<Path>,
@@ -484,14 +613,31 @@ impl Session {
     ) -> Result<SaveOutcome, SaveFailure> {
         let request = self.begin_save(dest, destination.clone())?;
         let pinned_gen = request.saved_generation();
-        let execution = execute_save(&request, |_| pinned_gen, ops);
-        self.apply_save_result(execution)
+        let result = execute_save(request, |_| pinned_gen, ops);
+        self.apply_save_result(result)
     }
 }
 
-/// Executes the 8-stage file-system save protocol for a [`SaveRequest`] without holding a mutable
-/// borrow of [`Session`], querying `current_generation(stage)` at pre-publish checkpoints (AUD-58).
-pub fn execute_save<F>(
+/// Executes the 8-stage file-system save protocol by consuming [`SaveRequest`] by value,
+/// checking the shared [`ProcessSaveGate`] at entry and Stage 7, and querying
+/// `current_generation(stage)` at pre-publish checkpoints (AUD-58 / AUD-64).
+pub fn execute_save<F>(request: SaveRequest, current_generation: F, ops: &dyn SaveOps) -> SaveResult
+where
+    F: Fn(SaveStage) -> SessionGeneration,
+{
+    let session_id = request.session_id;
+    let request_id = request.request_id;
+    let saved_generation = request.saved_generation;
+    let outcome = execute_save_inner(&request, current_generation, ops);
+    SaveResult {
+        session_id,
+        request_id,
+        saved_generation,
+        outcome,
+    }
+}
+
+fn execute_save_inner<F>(
     request: &SaveRequest,
     current_generation: F,
     ops: &dyn SaveOps,
@@ -499,6 +645,14 @@ pub fn execute_save<F>(
 where
     F: Fn(SaveStage) -> SessionGeneration,
 {
+    // Entry gate check (AUD-64): refuse to start if another session latched SaveUncertain
+    // after this SaveRequest was created.
+    if !request.gate.is_available() {
+        return Err(SaveFailure::SaveBlockedByCapability(
+            request.gate.capability(),
+        ));
+    }
+
     let dest = request.dest.as_path();
     let dest_dir = request.dest_dir.as_path();
 
@@ -579,8 +733,14 @@ where
         ));
     }
 
-    // Stage 7: Final pre-publish re-check (real SessionGeneration, original pin, destination state).
+    // Stage 7: Final pre-publish re-check (shared gate, real SessionGeneration, original pin, destination state).
     ops.on_stage(SaveStage::BeforePublish);
+    if !request.gate.is_available() {
+        let _ = ops.remove_file(&temp_path);
+        return Err(SaveFailure::SaveBlockedByCapability(
+            request.gate.capability(),
+        ));
+    }
     if current_generation(SaveStage::BeforePublish) != request.saved_generation {
         let _ = ops.remove_file(&temp_path);
         return Err(SaveFailure::GenerationChangedBeforePublish);
@@ -820,7 +980,6 @@ where
     };
 
     Ok(SaveExecution {
-        saved_generation: request.saved_generation,
         dest: dest.to_path_buf(),
         dest_dir: dest_dir.to_path_buf(),
         reloaded_sheet,

@@ -454,7 +454,7 @@ fn s1_07_generation_changes_pre_and_post_publish() {
             .unwrap();
         assert_ne!(session.generation(), gen_a);
 
-        let exec = execute_save(&req_a, |_| session.generation(), &WindowsSaveOps);
+        let exec = execute_save(req_a, |_| session.generation(), &WindowsSaveOps);
         assert_eq!(
             session.apply_save_result(exec).unwrap_err(),
             SaveFailure::GenerationChangedBeforePublish
@@ -490,7 +490,7 @@ fn s1_07_generation_changes_pre_and_post_publish() {
 
         let fault_ops = FaultOps::default();
         let exec = execute_save(
-            &req_a,
+            req_a,
             |stage| {
                 if stage == SaveStage::BeforePublish {
                     session
@@ -546,7 +546,8 @@ fn s1_07_generation_changes_pre_and_post_publish() {
         let gen_a = req_a.saved_generation();
 
         // Worker executes save A while session is still at gen_a
-        let exec_a = execute_save(&req_a, |_| gen_a, &WindowsSaveOps).unwrap();
+        let exec_a = execute_save(req_a, |_| gen_a, &WindowsSaveOps);
+        assert!(exec_a.is_ok());
         assert_eq!(exec_a.saved_generation(), gen_a);
 
         // Meanwhile, user makes edit B on the live session before save A's result is applied
@@ -556,7 +557,7 @@ fn s1_07_generation_changes_pre_and_post_publish() {
         assert_ne!(session.generation(), gen_a);
 
         // Stale save result A now arrives
-        let outcome = session.apply_save_result(Ok(exec_a)).unwrap();
+        let outcome = session.apply_save_result(exec_a).unwrap();
         assert_eq!(
             outcome,
             SaveOutcome::Saved {
@@ -1223,7 +1224,7 @@ fn aud_59_cancel_save_request_preserves_all_state() {
 
     let req = session.begin_save(&path_b, SaveDestination::New).unwrap();
     assert!(!session.can_start_save(), "in-flight save blocks re-entry");
-    session.cancel_save(req);
+    session.cancel_save(req).unwrap();
 
     assert!(!path_b.exists());
     assert_eq!(Sha256Digest::of(&fs::read(&path_a).unwrap()), sha_a);
@@ -1259,13 +1260,14 @@ fn aud_63_stale_save_undo_redo_dirty_and_recovery_transitions() {
             .unwrap();
         let req = session.begin_save(&path_b, SaveDestination::New).unwrap();
         let saved_gen = req.saved_generation();
-        let exec = execute_save(&req, |_| saved_gen, &WindowsSaveOps).unwrap();
+        let exec = execute_save(req, |_| saved_gen, &WindowsSaveOps);
+        assert!(exec.is_ok());
 
         assert!(session.undo().unwrap());
         let gen_after_undo = session.generation();
         assert_ne!(gen_after_undo, saved_gen);
 
-        let outcome = session.apply_save_result(Ok(exec)).unwrap();
+        let outcome = session.apply_save_result(exec).unwrap();
         assert_eq!(
             outcome,
             SaveOutcome::Saved {
@@ -1314,14 +1316,15 @@ fn aud_63_stale_save_undo_redo_dirty_and_recovery_transitions() {
             .unwrap();
         let req = session.begin_save(&path_b, SaveDestination::New).unwrap();
         let saved_gen = req.saved_generation();
-        let exec = execute_save(&req, |_| saved_gen, &WindowsSaveOps).unwrap();
+        let exec = execute_save(req, |_| saved_gen, &WindowsSaveOps);
+        assert!(exec.is_ok());
 
         assert!(session.undo().unwrap());
         assert!(session.redo().unwrap());
         let gen_after_redo = session.generation();
         assert_ne!(gen_after_redo, saved_gen);
 
-        let outcome = session.apply_save_result(Ok(exec)).unwrap();
+        let outcome = session.apply_save_result(exec).unwrap();
         assert_eq!(
             outcome,
             SaveOutcome::Saved {
@@ -1362,13 +1365,14 @@ fn aud_63_stale_save_undo_redo_dirty_and_recovery_transitions() {
             .unwrap();
         let req = session.begin_save(&path_b, SaveDestination::New).unwrap();
         let saved_gen = req.saved_generation();
-        let exec = execute_save(&req, |_| saved_gen, &WindowsSaveOps).unwrap();
+        let exec = execute_save(req, |_| saved_gen, &WindowsSaveOps);
+        assert!(exec.is_ok());
 
         session
             .edit_profile_field(ProfileField::BasicSettings, "編集C")
             .unwrap();
         let gen_c = session.generation();
-        let outcome = session.apply_save_result(Ok(exec)).unwrap();
+        let outcome = session.apply_save_result(exec).unwrap();
         assert!(matches!(
             outcome,
             SaveOutcome::Saved {
@@ -1413,7 +1417,8 @@ fn aud_63_stale_save_undo_redo_dirty_and_recovery_transitions() {
             .unwrap();
         let req = session.begin_save(&path_b, SaveDestination::New).unwrap();
         let saved_gen = req.saved_generation();
-        let exec = execute_save(&req, |_| saved_gen, &WindowsSaveOps).unwrap();
+        let exec = execute_save(req, |_| saved_gen, &WindowsSaveOps);
+        assert!(exec.is_ok());
 
         // Multiple Undos back to old baseline A
         assert!(session.undo().unwrap());
@@ -1422,7 +1427,7 @@ fn aud_63_stale_save_undo_redo_dirty_and_recovery_transitions() {
             session.profile_value(ProfileField::BasicSettings),
             Some("初期A")
         );
-        let outcome = session.apply_save_result(Ok(exec)).unwrap();
+        let outcome = session.apply_save_result(exec).unwrap();
         assert!(matches!(
             outcome,
             SaveOutcome::Saved {
@@ -1515,7 +1520,8 @@ fn aud_63_stale_save_undo_redo_dirty_and_recovery_transitions() {
             corrupt_dest_after_publish: true,
             ..Default::default()
         };
-        let exec_err = execute_save(&req, |_| saved_gen, &fault_ops);
+        let exec_err = execute_save(req, |_| saved_gen, &fault_ops);
+        assert!(exec_err.is_err());
         // User undoes to A before applying the Uncertain failure
         assert!(session.undo().unwrap());
         let err = session.apply_save_result(exec_err).unwrap_err();
@@ -1533,5 +1539,211 @@ fn aud_63_stale_save_undo_redo_dirty_and_recovery_transitions() {
         assert!(session.undo().unwrap());
         assert!(!session.can_start_save());
         assert!(session.recovery_retained());
+    }
+}
+
+#[test]
+fn aud_64_save_request_identity_correlation_and_gate_checks() {
+    let dir = TempDir::new("aud64");
+    let path_a1 = dir.path().join("a1.html");
+    let path_a2 = dir.path().join("a2.html");
+    fs::write(&path_a1, minimal_valid_html("初期1")).unwrap();
+    fs::write(&path_a2, minimal_valid_html("初期2")).unwrap();
+
+    // AUD64-01 & AUD64-06: Reject result from another session with the exact same SessionGeneration,
+    // AND preserve session_a's own active in-flight save request!
+    {
+        let gate = ProcessSaveGate::new();
+        let mut session_a = Session::open_file(&path_a1, gate.clone(), &WindowsSaveOps).unwrap();
+        let mut session_b = Session::open_file(&path_a2, gate, &WindowsSaveOps).unwrap();
+        assert_ne!(session_a.session_id(), session_b.session_id());
+
+        // Both advance to the exact same SessionGeneration (2)
+        session_a
+            .edit_profile_field(ProfileField::BasicSettings, "セッションA編集")
+            .unwrap();
+        session_b
+            .edit_profile_field(ProfileField::BasicSettings, "セッションB編集")
+            .unwrap();
+        assert_eq!(session_a.generation(), session_b.generation());
+
+        let dest_a = dir.path().join("out_a1.html");
+        let dest_b = dir.path().join("out_b1.html");
+        let req_a = session_a.begin_save(&dest_a, SaveDestination::New).unwrap();
+        let req_b = session_b.begin_save(&dest_b, SaveDestination::New).unwrap();
+        let req_a_id = req_a.request_id();
+
+        let gen_b = req_b.saved_generation();
+        let res_b = execute_save(req_b, |_| gen_b, &WindowsSaveOps);
+        assert!(res_b.is_ok());
+
+        // Delivering session_b's result to session_a MUST fail with MismatchedSaveResult
+        // and MUST NOT clear session_a's active in-flight request!
+        assert_eq!(
+            session_a.apply_save_result(res_b).unwrap_err(),
+            SaveFailure::MismatchedSaveResult
+        );
+        assert_eq!(session_a.in_flight_request_id(), Some(req_a_id));
+        assert!(!session_a.can_start_save());
+        assert_eq!(session_a.last_saved_dir(), None);
+
+        // session_a's legitimate request req_a still completes cleanly!
+        let gen_a = req_a.saved_generation();
+        let res_a = execute_save(req_a, |_| gen_a, &WindowsSaveOps);
+        assert!(matches!(
+            session_a.apply_save_result(res_a).unwrap(),
+            SaveOutcome::Saved {
+                post_publish_edit_pending: false,
+                ..
+            }
+        ));
+        assert_eq!(session_a.in_flight_request_id(), None);
+        assert!(session_a.can_start_save());
+    }
+
+    // AUD64-02 & AUD64-09 & AUD64-10: Reject cancel with another session's request without
+    // releasing session_a's lock; valid cancel unlocks next begin_save; valid save unlocks next.
+    {
+        let gate = ProcessSaveGate::new();
+        let mut session_a = Session::open_file(&path_a1, gate.clone(), &WindowsSaveOps).unwrap();
+        let mut session_b = Session::open_file(&path_a2, gate, &WindowsSaveOps).unwrap();
+
+        let dest_a = dir.path().join("out_a2.html");
+        let dest_a_next = dir.path().join("out_a2_next.html");
+        let dest_b = dir.path().join("out_b2.html");
+        let req_a = session_a.begin_save(&dest_a, SaveDestination::New).unwrap();
+        let req_b = session_b.begin_save(&dest_b, SaveDestination::New).unwrap();
+        let req_a_id = req_a.request_id();
+
+        // AUD64-02: Cancelling session_a using session_b's request fails and keeps req_a active
+        assert_eq!(
+            session_a.cancel_save(req_b).unwrap_err(),
+            SaveFailure::MismatchedSaveRequest
+        );
+        assert_eq!(session_a.in_flight_request_id(), Some(req_a_id));
+        assert!(!session_a.can_start_save());
+
+        // AUD64-09: Valid cancel releases lock so a new save request can start
+        session_a.cancel_save(req_a).unwrap();
+        assert_eq!(session_a.in_flight_request_id(), None);
+        assert!(session_a.can_start_save());
+
+        // AUD64-10: Normal completion releases lock so subsequent save request succeeds
+        let req_a2 = session_a.begin_save(&dest_a, SaveDestination::New).unwrap();
+        let g = req_a2.saved_generation();
+        let res_a2 = execute_save(req_a2, |_| g, &WindowsSaveOps);
+        session_a.apply_save_result(res_a2).unwrap();
+        assert!(session_a.can_start_save());
+        let req_a3 = session_a
+            .begin_save(&dest_a_next, SaveDestination::New)
+            .unwrap();
+        let g3 = req_a3.saved_generation();
+        let res_a3 = execute_save(req_a3, |_| g3, &WindowsSaveOps);
+        session_a.apply_save_result(res_a3).unwrap();
+        assert!(dest_a_next.exists());
+    }
+
+    // AUD64-07: Another session latches SaveUncertain AFTER req was created -> execute_save blocks!
+    {
+        let gate = ProcessSaveGate::new();
+        let mut session_a = Session::open_file(&path_a1, gate.clone(), &WindowsSaveOps).unwrap();
+        let dest_blocked = dir.path().join("blocked_entry.html");
+        let req_a = session_a
+            .begin_save(&dest_blocked, SaveDestination::New)
+            .unwrap();
+        let gen_a = req_a.saved_generation();
+
+        // Another session sharing `gate` enters SaveUncertain
+        gate.latch_uncertain("other session failed post-publish", vec![]);
+        let res = execute_save(req_a, |_| gen_a, &WindowsSaveOps);
+        assert!(matches!(
+            session_a.apply_save_result(res),
+            Err(SaveFailure::SaveBlockedByCapability(
+                SaveCapability::SaveUncertain { .. }
+            ))
+        ));
+        assert!(
+            !dest_blocked.exists(),
+            "AUD64-07: must not write destination when gate closed after begin_save"
+        );
+    }
+
+    // AUD64-08: Shared ProcessSaveGate closes right before Stage 7 publish -> temp deleted, no publish!
+    {
+        let gate = ProcessSaveGate::new();
+        let mut session_a = Session::open_file(&path_a1, gate.clone(), &WindowsSaveOps).unwrap();
+        let dest_blocked = dir.path().join("blocked_stage7.html");
+        let req_a = session_a
+            .begin_save(&dest_blocked, SaveDestination::New)
+            .unwrap();
+        let gen_a = req_a.saved_generation();
+
+        struct CloseGateBeforePublishOps {
+            gate: ProcessSaveGate,
+            last_temp: std::sync::Mutex<Option<PathBuf>>,
+        }
+        impl SaveOps for CloseGateBeforePublishOps {
+            fn probe_file(&self, p: &Path) -> TargetProbe {
+                WindowsSaveOps.probe_file(p)
+            }
+            fn read_bytes(&self, p: &Path) -> Result<Vec<u8>, AppError> {
+                WindowsSaveOps.read_bytes(p)
+            }
+            fn write_temp_and_sync(&self, d: &Path, b: &[u8]) -> Result<PathBuf, AppError> {
+                let p = WindowsSaveOps.write_temp_and_sync(d, b)?;
+                *self.last_temp.lock().unwrap() = Some(p.clone());
+                Ok(p)
+            }
+            fn allocate_backup_path(&self, d: &Path) -> Result<PathBuf, AppError> {
+                WindowsSaveOps.allocate_backup_path(d)
+            }
+            fn rename_new_non_overwriting(&self, t: &Path, d: &Path) -> Result<(), Win32Error> {
+                WindowsSaveOps.rename_new_non_overwriting(t, d)
+            }
+            fn replace_existing(
+                &self,
+                d: &Path,
+                t: &Path,
+                b: Option<&Path>,
+            ) -> Result<(), Win32Error> {
+                WindowsSaveOps.replace_existing(d, t, b)
+            }
+            fn remove_file(&self, p: &Path) -> Result<(), AppError> {
+                WindowsSaveOps.remove_file(p)
+            }
+            fn remove_verified_backup(&self, p: &Path, e: &TargetSnapshot) -> Result<(), AppError> {
+                WindowsSaveOps.remove_verified_backup(p, e)
+            }
+            fn path_exists(&self, p: &Path) -> bool {
+                WindowsSaveOps.path_exists(p)
+            }
+            fn on_stage(&self, stage: SaveStage) {
+                if stage == SaveStage::BeforePublish {
+                    self.gate
+                        .latch_uncertain("gate closed right before publish", vec![]);
+                }
+            }
+        }
+
+        let ops = CloseGateBeforePublishOps {
+            gate,
+            last_temp: std::sync::Mutex::new(None),
+        };
+        let res = execute_save(req_a, |_| gen_a, &ops);
+        assert!(matches!(
+            session_a.apply_save_result(res),
+            Err(SaveFailure::SaveBlockedByCapability(
+                SaveCapability::SaveUncertain { .. }
+            ))
+        ));
+        assert!(
+            !dest_blocked.exists(),
+            "AUD64-08: must not publish when gate closed at Stage 7"
+        );
+        let temp = ops.last_temp.lock().unwrap().clone().unwrap();
+        assert!(
+            !temp.exists(),
+            "temp file must be cleaned up on Stage 7 gate abort"
+        );
     }
 }

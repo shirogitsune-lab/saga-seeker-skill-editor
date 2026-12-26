@@ -2,7 +2,8 @@
 """Verify `cargo test --workspace --locked` output against required R3-S1 and R3-S2 acceptance tests (AUD-61).
 
 Prevents false-pass CI runs when required tests are deleted, ignored, skipped, or unparseable.
-Separately tracks R3-S1 (28 tests + 3 compile_fail doctests) and R3-S2 (16 tests + S1 regression)
+Separately tracks R3-S1 (28 tests + 3 compile_fail doctests), R3-S2 (16 tests + S1 regression),
+and R3-S3 (7 tests: AUD-70, AUD-73, 3 catalogs, pre-decode image checks, icon/voiceId/subIcons)
 and outputs a machine-readable JSON summary for dynamic GitHub Actions Job Summary generation.
 
 Usage:
@@ -80,6 +81,13 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "aud_72_skill_id_repair_history_and_post_save_undo",
     ),
     "S2-14": ("s2_14_invalid_inputs_bounds_and_patch_conflicts",),
+    "S3-01": ("s3_01_aud70_v230_diff_skills_personalities_and_memory_boundary",),
+    "S3-03": ("aud_73_null_and_duplicate_skill_id_repair_and_repeated_undo",),
+    "S3-04": ("s3_04_default_skills_and_personality_catalogs",),
+    "S3-05": ("s3_05_voice_catalog_csv_bounds_and_validation",),
+    "S3-06": ("s3_06_image_pre_decode_bounds_exif_and_crop_validation",),
+    "S3-07": ("s3_07_sub_icons_validation_and_local_patch",),
+    "S3-08": ("s3_08_main_icon_png_preservation_and_webp_replacement_and_voice_patch",),
 }
 
 S1_GROUPS = ("S1-01", "S1-02", "S1-03", "S1-04", "S1-05", "S1-06", "S1-07")
@@ -99,6 +107,7 @@ S2_GROUPS = (
     "S2-13",
     "S2-14",
 )
+S3_GROUPS = ("S3-01", "S3-03", "S3-04", "S3-05", "S3-06", "S3-07", "S3-08")
 
 REQUIRED_COMPILE_FAIL_DOCTESTS = 3
 DOCTEST_COMPILE_FAIL_RE = re.compile(
@@ -174,8 +183,10 @@ def verify_test_log(text: str) -> tuple[dict, list[str]]:
 
     s1_req_names = sorted({n for g in S1_GROUPS for n in REQUIRED_TESTS[g]})
     s2_req_names = sorted({n for g in S2_GROUPS for n in REQUIRED_TESTS[g]})
+    s3_req_names = sorted({n for g in S3_GROUPS for n in REQUIRED_TESTS[g]})
     s1_passed = sum(1 for n in s1_req_names if observed.get(n) == "ok")
     s2_passed = sum(1 for n in s2_req_names if observed.get(n) == "ok")
+    s3_passed = sum(1 for n in s3_req_names if observed.get(n) == "ok")
 
     for req in required_all:
         if req not in observed:
@@ -209,6 +220,8 @@ def verify_test_log(text: str) -> tuple[dict, list[str]]:
         "s1_required_passed": s1_passed,
         "s2_required_total": len(s2_req_names),
         "s2_required_passed": s2_passed,
+        "s3_required_total": len(s3_req_names),
+        "s3_required_passed": s3_passed,
         "compile_fail_doctests_ok": compile_fail_ok,
         "missing_required": missing,
         "not_ok_required": not_ok,
@@ -291,7 +304,15 @@ def run_self_test() -> int:
         print(f"SELF_TEST_FAILED(missing AUD-72 required not detected): {errs_a72}", file=sys.stderr)
         return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (8/8 cases passed)")
+    # 8. Missing R3-S3 test (e.g. S3-06 image pre-decode bounds)
+    missing_s3 = [f"test {n} ... ok" for n in required_all if "s3_06" not in n] + doctest_lines
+    missing_s3.append(f"test result: ok. {len(missing_s3)} passed; 0 failed; 0 ignored;")
+    s3_sum, errs_s3 = verify_test_log("\n".join(missing_s3))
+    if not any("[test-missing]" in e and "s3_06" in e for e in errs_s3) or s3_sum["groups"]["S3-06"] != "失敗":
+        print(f"SELF_TEST_FAILED(missing S3 required not detected): {errs_s3}", file=sys.stderr)
+        return 1
+
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (9/9 cases passed)")
     return 0
 
 

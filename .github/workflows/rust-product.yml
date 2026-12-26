@@ -1,4 +1,4 @@
-name: Rust Product (R3-S1/S2)
+name: Rust Product (R3-S1/S2/S3)
 
 on:
   push:
@@ -205,10 +205,11 @@ jobs:
           $testLine = '結果取得不能'
           $s1GroupsLine = '未実行'
           $s2GroupsLine = '未実行'
+          $s3GroupsLine = '未実行'
           if (Test-Path $testSummaryPath) {
             try {
               $ts = Get-Content -Raw -Encoding UTF8 $testSummaryPath | ConvertFrom-Json
-              $testLine = "passed=$($ts.passed), failed=$($ts.failed), ignored=$($ts.ignored), required=$($ts.required_passed)/$($ts.required_total) (S1=$($ts.s1_required_passed)/$($ts.s1_required_total), S2=$($ts.s2_required_passed)/$($ts.s2_required_total), doctests=$($ts.compile_fail_doctests_ok))"
+              $testLine = "passed=$($ts.passed), failed=$($ts.failed), ignored=$($ts.ignored), required=$($ts.required_passed)/$($ts.required_total) (S1=$($ts.s1_required_passed)/$($ts.s1_required_total), S2=$($ts.s2_required_passed)/$($ts.s2_required_total), S3=$($ts.s3_required_passed)/$($ts.s3_required_total), doctests=$($ts.compile_fail_doctests_ok))"
               $pairs = @()
               foreach ($g in 'S1-01','S1-02','S1-03','S1-04','S1-05','S1-06','S1-07') {
                 $st = $ts.groups.$g
@@ -223,10 +224,18 @@ jobs:
                 $s2Pairs += "$g=$st"
               }
               $s2GroupsLine = ($s2Pairs -join ', ')
+              $s3Pairs = @()
+              foreach ($g in 'S3-01','S3-03','S3-04','S3-05','S3-06','S3-07','S3-08') {
+                $st = $ts.groups.$g
+                if (-not $st) { $st = '結果取得不能' }
+                $s3Pairs += "$g=$st"
+              }
+              $s3GroupsLine = ($s3Pairs -join ', ')
             } catch {
               $testLine = '結果取得不能（JSON解析失敗）'
               $s1GroupsLine = '結果取得不能'
               $s2GroupsLine = '結果取得不能'
+              $s3GroupsLine = '結果取得不能'
             }
           } elseif ($env:OUTCOME_TESTS -eq 'skipped' -or [string]::IsNullOrEmpty($env:OUTCOME_TESTS)) {
             $testLine = '未実行'
@@ -253,7 +262,7 @@ jobs:
           $stUpload = Format-Outcome $env:OUTCOME_UPLOAD
 
           @"
-          ## Rust Product Verification Summary (R3-S1/S2)
+          ## Rust Product Verification Summary (R3-S1/S2/S3)
 
           - **Target SHA**: ``$sha``
           - **Runner**: ``windows-2025`` (GitHub-hosted Windows Server; distinct from local Windows 11 x64 NTFS verification)
@@ -261,6 +270,7 @@ jobs:
           - **Rust Tests & Build**: $stTests ($testLine)
           - **Required S1 Groups (S1-01..S1-07)**: $s1GroupsLine
           - **Required S2 Groups (S2-01..S2-15)**: $s2GroupsLine
+          - **Required S3 Groups (S3-01..S3-08)**: $s3GroupsLine
           - **Supply Chain (cargo audit / cargo deny / SBOM / NOTICE)**: $stSupply (``cargo audit``: $auditVulnLine)
           - **Vault Consistency & Self-Test**: $stVault (OKF v0.3 strict ``vault-lint`` runs locally and is recorded in ``vault/log.md``)
           - **Audit Sanitizer (AUD-55 / AUD-61)**: $stSanitize

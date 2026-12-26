@@ -36,7 +36,7 @@ sources:
 | `AUD-63`〜`65` | 結果反映前 Undo 未保存判定・保存要求識別/所有権・初回原本フルメタデータ照合 | `70c677c`・`5e73cfd`・`ff99ed2`・`b5bcd8d`・`d31748e` | **GPT 独立監査合格・R3-S1 正式合格**（Rust Product CI #9・#10 全 31 試験合格、通常 CI #95 Python 996 試験合格） | [AUD-63〜65 記録](AUD-63-65.md) |
 | `AUD-66`〜`68` | 誤配送回収（R4 継続）・原本読込競合記述（AUD-67 確認済み）・Node.js 20 警告（AUD-68 確認済み） | `ee33642`・`de0d19c`・`platform/windows.rs`・`.github/workflows/rust-product.yml` | AUD-67・68 は基点 `5225813`（CI #11・#12）で確認済み、AUD-66 は R4 実装前まで継続 | [AUD-66〜68 記録](AUD-66-68.md) |
 | `AUD-69`〜`71` | 保存後 Undo・遅延スキル保存（AUD-69）、S2-12 比較拡張（AUD-70）、Vault S2 機械検査拡張（AUD-71） | `2b382c5`・`7271e01`・`session.rs`・`s2_session_multi_section.rs` | AUD-69 の通常スキル・思い出・遅延保存・複数区画回帰は基点 `7271e01`（CI #13・#14・#97）で確認済み。ID 修復経路は AUD-72 へ分離。AUD-70・71 は R3-S3 初期移管を維持 | [AUD-69〜71 記録](AUD-69-71.md) |
-| `AUD-72` | スキル ID 修復時の履歴整合・同一枠非再採番・保存後 Undo 保護 | `sheet-core/src/sheet.rs`・`sheet-app/src/session.rs`・`s2_session_multi_section.rs`・`scripts/verify_rust_test_results.py` | **修正済み・独立再監査待ち**（ローカル 47 試験合格） | [AUD-72 記録](AUD-72.md) |
+| `AUD-72` | スキル ID 修復時の履歴整合・同一枠非再採番・保存後 Undo 保護 | `9046ec9`・`39490bc`・`docs/adr/0003-classify-skills-and-repair-ids-conservatively.md` | **正式採用・R3-S2 正式合格**（CI #15・#16 各 47 件成功、成果物 20 件 SHA 一致、CI #98 Python 498×2 成功）。追加試験 AUD-73 は R3-S3 でローカル検証済み・独立監査待ち | [AUD-72 記録](AUD-72.md) |
 
 ## 公開根拠が残る初期監査（AUD-01〜33）の要点
 

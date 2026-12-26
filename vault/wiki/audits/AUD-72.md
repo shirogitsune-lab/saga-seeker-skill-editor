@@ -40,9 +40,10 @@ sources:
   1. `sheet-core/src/sheet.rs`: 同一枠の再編集で既存の修復済み `skN` を再利用するよう修正し、`effective_skill_id`・`effective_skill_kind` を追加した。
   2. `sheet-app/src/session.rs`: `Session::edit_original_skill` で実効 ID と分類（`Original`）を履歴へ反映し、`rebuild_draft` で保存基準と ID または分類が異なる場合に `Err(CoreError::InvalidEdit)` を返すよう修正した。`undo()`・`redo()` は失敗時に履歴・現在値・`dirty` を保持する。
   3. `rust/crates/sheet-app/tests/s2_session_multi_section.rs`・`scripts/verify_rust_test_results.py`: 同意なし拒否、ID のみ修復、名前・説明を伴う修復、同一枠再編集での非再採番、保存前 Undo/Redo、保存後 Undo の拒否と状態保持、修復済みスキル再編集後の保存後 Undo/Redo、遅延保存適用前 Undo を検証する `aud_72_skill_id_repair_history_and_post_save_undo` を `S2-13` 必須試験へ追加した（ローカル全 47 試験合格）。
-- **保存後 Undo による異常 ID 復元の扱い（開発者判断の選択肢）**:
-  - 現行実装（ADR 0003 整合・保守案）: 一度検証済み保存基準（B）へ確定した修復済み ID（`skN`）を異常 ID（空・null・重複）へ戻す保存後 Undo は拒否し、履歴と出力の不一致を起こさない。
-  - 代替案（要承認）: 保存後 Undo でも元の異常 ID バイト列を復元して C へ書き戻せるようにする場合は、異常 ID 出力を許容する専用仕様の承認が必要である。
+- **2026-12-26 開発者正式採用・R3-S2 正式合格（基点 `39490bc`）**:
+  - [Rust Product #15 (`51949513226`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51949513226)（`39490bc`）・[#16 (`51949519703`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51949519703)（PR マージ SHA `3320eb8e0259510f365f23e88a354b4353b6f4f9`）各 47 件成功（必須 44＋`compile_fail` 3、Rust 成果物 20 件ハッシュ一致）、通常 [CI #98 (`51949519717`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51949519717) Python 3.11・3.13 各 498 件成功（各 5 件対象外）を確認。
+  - 現行の Undo 仕様（保存済み ID 修復に対する保存基準越え Undo/Redo を `InvalidEdit` で拒否し、拒否された操作を越えて過去の履歴に戻れない仕様）を正式採用し、`docs/adr/0003-classify-skills-and-repair-ids-conservatively.md` へ追記した。保存済み ID 修復を取り消せない理由の GUI 案内は R4 へ移管した。
+  - 追加試験 **AUD-73**（`null`・重複 ID の片方修復による再分類・未編集バイト保持・保存後 Undo 連続拒否）を R3-S3 初期で実装・ローカル検証済み（独立監査待ち）。
 
 ## 関連ノート
 

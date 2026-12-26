@@ -11,6 +11,7 @@ mod escape;
 mod html;
 mod json;
 mod models;
+mod patch;
 mod sheet;
 mod span;
 

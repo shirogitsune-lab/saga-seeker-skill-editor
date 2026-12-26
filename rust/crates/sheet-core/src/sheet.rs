@@ -11,6 +11,7 @@ use crate::CoreError;
 use crate::escape::{
     decode_plain_html_text, decode_profile_html, encode_compact_json_string_array_for_attr,
     encode_html_text, encode_profile_html, encode_script_safe_json_string, normalize_newlines,
+    patch_json_object_fields,
 };
 use crate::html::{
     ElementSpan, find_direct_lis, find_unique_descendant_by_attrs, find_unique_element_by_id,
@@ -19,8 +20,12 @@ use crate::html::{
 use crate::json::{JsonKind, JsonNode, JsonObject, parse_json};
 use crate::models::{
     IconInfo, MemoryEntry, MemoryRecord, MemoryTagEncoding, PersonalityEntry,
-    PersonalityKeywordRecord, SkillEntry, StatusField, StatusRank, SubIconInfo, VoiceState,
-    classify_skill, duplicate_skill_ids,
+    PersonalityKeywordRecord, SkillEntry, SkillKind, StatusField, StatusRank, SubIconInfo,
+    VoiceState, classify_skill, duplicate_skill_ids, next_unused_sk_id,
+};
+use crate::patch::{
+    build_patched_skill_li, encode_original_skill_json, encode_personality_json,
+    rebuild_object_array,
 };
 use crate::span::{ByteSpan, PatchPlan};
 
@@ -341,12 +346,29 @@ impl CharacterSheet {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SkillDraftOp {
+    EditOriginal {
+        name: String,
+        description: String,
+        repaired_id: Option<String>,
+    },
+    ReplaceDefaultWithOriginal {
+        new_id: String,
+        name: String,
+        description: String,
+    },
+}
+
 /// Sparse edit intent relative to a [`CharacterSheet`] baseline across supported sections.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CharacterSheetDraft {
     name_edit: Option<String>,
     profile_edits: BTreeMap<ProfileField, String>,
     status_edits: BTreeMap<StatusField, StatusRank>,
+    skill_edits: BTreeMap<usize, SkillDraftOp>,
+    skill_order: Option<Vec<usize>>,
+    personality_slots: Option<Vec<PersonalityKeywordRecord>>,
 }
 
 impl CharacterSheetDraft {
@@ -429,14 +451,221 @@ impl CharacterSheetDraft {
         Ok(())
     }
 
+    /// Edits an existing original skill's `name` and `description` (ADR 0003).
+    pub fn edit_original_skill(
+        &mut self,
+        baseline: &CharacterSheet,
+        index: usize,
+        name: impl Into<String>,
+        description: impl Into<String>,
+        repair_id_confirmed: bool,
+    ) -> Result<(), CoreError> {
+        if baseline.whole_sheet_read_only() {
+            return Err(CoreError::WholeSheetReadOnly);
+        }
+        if !baseline.is_section_editable(SectionName::Skills) {
+            return Err(CoreError::SectionReadOnly(SectionName::Skills));
+        }
+        let entry = baseline
+            .skills()
+            .get(index)
+            .ok_or_else(|| CoreError::InvalidEdit(format!("skill index {index} out of range")))?;
+        match entry.classification.kind {
+            SkillKind::Original => {}
+            SkillKind::OriginalNeedsIdRepair => {
+                if !repair_id_confirmed {
+                    return Err(CoreError::ConsentRequired(
+                        "original skill requires explicit id repair consent before editing"
+                            .to_owned(),
+                    ));
+                }
+            }
+            _ => {
+                return Err(CoreError::InvalidEdit(
+                    "only original skills can be edited with edit_original_skill".to_owned(),
+                ));
+            }
+        }
+        let name = name.into();
+        let description = description.into();
+        let repaired_id = if entry.classification.needs_id_repair {
+            Some(self.next_unused_skill_id(baseline))
+        } else {
+            None
+        };
+        if repaired_id.is_none()
+            && entry.name.as_deref() == Some(name.as_str())
+            && entry.description.as_deref() == Some(description.as_str())
+        {
+            self.skill_edits.remove(&index);
+        } else {
+            self.skill_edits.insert(
+                index,
+                SkillDraftOp::EditOriginal {
+                    name,
+                    description,
+                    repaired_id,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// Replaces a protected default skill with an original skill (requires two confirmations).
+    pub fn replace_default_skill_with_original(
+        &mut self,
+        baseline: &CharacterSheet,
+        index: usize,
+        name: impl Into<String>,
+        description: impl Into<String>,
+        first_confirmation: bool,
+        second_confirmation: bool,
+    ) -> Result<(), CoreError> {
+        if baseline.whole_sheet_read_only() {
+            return Err(CoreError::WholeSheetReadOnly);
+        }
+        if !baseline.is_section_editable(SectionName::Skills) {
+            return Err(CoreError::SectionReadOnly(SectionName::Skills));
+        }
+        if !(first_confirmation && second_confirmation) {
+            return Err(CoreError::ConsentRequired(
+                "protected default skill replacement requires two confirmations".to_owned(),
+            ));
+        }
+        let entry = baseline
+            .skills()
+            .get(index)
+            .ok_or_else(|| CoreError::InvalidEdit(format!("skill index {index} out of range")))?;
+        if entry.classification.kind != SkillKind::Default {
+            return Err(CoreError::InvalidEdit(
+                "only protected default skills can be replaced with replace_default_skill_with_original"
+                    .to_owned(),
+            ));
+        }
+        let new_id = self.next_unused_skill_id(baseline);
+        self.skill_edits.insert(
+            index,
+            SkillDraftOp::ReplaceDefaultWithOriginal {
+                new_id,
+                name: name.into(),
+                description: description.into(),
+            },
+        );
+        Ok(())
+    }
+
+    /// Reorders existing skill entries by source index permutation while preserving unedited bytes.
+    pub fn reorder_skills(
+        &mut self,
+        baseline: &CharacterSheet,
+        new_order: Vec<usize>,
+    ) -> Result<(), CoreError> {
+        if baseline.whole_sheet_read_only() {
+            return Err(CoreError::WholeSheetReadOnly);
+        }
+        if !baseline.is_section_editable(SectionName::Skills) {
+            return Err(CoreError::SectionReadOnly(SectionName::Skills));
+        }
+        let count = baseline.skills().len();
+        if new_order.len() != count {
+            return Err(CoreError::InvalidEdit(
+                "skill reorder permutation length mismatch".to_owned(),
+            ));
+        }
+        let mut seen = vec![false; count];
+        for &idx in &new_order {
+            if idx >= count || seen[idx] {
+                return Err(CoreError::InvalidEdit(
+                    "skill reorder must be a valid permutation".to_owned(),
+                ));
+            }
+            seen[idx] = true;
+        }
+        let identity: Vec<usize> = (0..count).collect();
+        if new_order == identity {
+            self.skill_order = None;
+        } else {
+            self.skill_order = Some(new_order);
+        }
+        Ok(())
+    }
+
+    /// Sets the contiguous personality keyword slots (0..=6 unique IDs), independent of `skills` (ADR 0016).
+    pub fn set_personalities(
+        &mut self,
+        baseline: &CharacterSheet,
+        keywords: Vec<PersonalityKeywordRecord>,
+    ) -> Result<(), CoreError> {
+        if baseline.whole_sheet_read_only() {
+            return Err(CoreError::WholeSheetReadOnly);
+        }
+        if !baseline.is_section_editable(SectionName::Personalities) {
+            return Err(CoreError::SectionReadOnly(SectionName::Personalities));
+        }
+        if keywords.len() > 6 {
+            return Err(CoreError::InvalidEdit(
+                "at most 6 personality keywords can be assigned".to_owned(),
+            ));
+        }
+        let mut seen_ids = HashSet::new();
+        for kw in &keywords {
+            if !seen_ids.insert(kw.id) {
+                return Err(CoreError::InvalidEdit(format!(
+                    "duplicate personality keyword id {}",
+                    kw.id
+                )));
+            }
+        }
+        let base_list: Vec<PersonalityKeywordRecord> = baseline
+            .personalities()
+            .iter()
+            .map(|e| e.keyword.clone())
+            .collect();
+        if keywords == base_list {
+            self.personality_slots = None;
+        } else {
+            self.personality_slots = Some(keywords);
+        }
+        Ok(())
+    }
+
+    fn next_unused_skill_id(&self, baseline: &CharacterSheet) -> String {
+        let mut used: Vec<&str> = baseline
+            .skills()
+            .iter()
+            .filter_map(|e| e.id.as_deref())
+            .collect();
+        for op in self.skill_edits.values() {
+            match op {
+                SkillDraftOp::EditOriginal {
+                    repaired_id: Some(id),
+                    ..
+                }
+                | SkillDraftOp::ReplaceDefaultWithOriginal { new_id: id, .. } => {
+                    used.push(id.as_str());
+                }
+                _ => {}
+            }
+        }
+        next_unused_sk_id(used)
+    }
+
     pub fn has_changes(&self) -> bool {
-        self.name_edit.is_some() || !self.profile_edits.is_empty() || !self.status_edits.is_empty()
+        self.name_edit.is_some()
+            || !self.profile_edits.is_empty()
+            || !self.status_edits.is_empty()
+            || !self.skill_edits.is_empty()
+            || self.skill_order.is_some()
+            || self.personality_slots.is_some()
     }
 
     pub fn clear(&mut self) {
         self.name_edit = None;
         self.profile_edits.clear();
         self.status_edits.clear();
+        self.skill_edits.clear();
+        self.skill_order = None;
+        self.personality_slots = None;
     }
 
     pub fn name_value<'a>(&'a self, baseline: &'a CharacterSheet) -> Option<&'a str> {
@@ -795,6 +1024,169 @@ pub fn render_and_verify(
                 plan.push(gauge_span, li_bytes);
             }
             patch_count += 8;
+        }
+    }
+
+    // 4. Skills local patches (edit original / repair ID / replace default / reorder)
+    if !draft.skill_edits.is_empty() || draft.skill_order.is_some() {
+        if !sheet.is_section_editable(SectionName::Skills) {
+            return Err(CoreError::SectionReadOnly(SectionName::Skills));
+        }
+        let raw = sheet.raw_bytes();
+        let mut patched_json_objs: BTreeMap<isize, Vec<u8>> = BTreeMap::new();
+        let mut patched_lis: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
+
+        for (&idx, op) in &draft.skill_edits {
+            let entry = sheet
+                .skills()
+                .get(idx)
+                .ok_or_else(|| CoreError::InvalidEdit(format!("skill index {idx} out of range")))?;
+            let obj_bytes = entry.json_object_span.slice(raw)?;
+            let li_span = entry
+                .html_li_span
+                .ok_or(CoreError::SectionReadOnly(SectionName::Skills))?;
+            let li_bytes = li_span.slice(raw)?;
+
+            let (new_obj, new_li) = match op {
+                SkillDraftOp::EditOriginal {
+                    name,
+                    description,
+                    repaired_id,
+                } => {
+                    let mut field_reps = vec![
+                        ("name", encode_script_safe_json_string(name)),
+                        ("description", encode_script_safe_json_string(description)),
+                    ];
+                    if let Some(rep_id) = repaired_id {
+                        field_reps.push(("id", encode_script_safe_json_string(rep_id)));
+                    }
+                    let obj_patched = patch_json_object_fields(obj_bytes, &field_reps)?;
+                    let li_patched = build_patched_skill_li(
+                        li_bytes,
+                        repaired_id.as_deref(),
+                        name,
+                        repaired_id.as_ref().map(|_| ""),
+                        description,
+                    )?;
+                    (obj_patched, li_patched)
+                }
+                SkillDraftOp::ReplaceDefaultWithOriginal {
+                    new_id,
+                    name,
+                    description,
+                } => {
+                    let obj_patched = encode_original_skill_json(new_id, name, description);
+                    let li_patched = build_patched_skill_li(
+                        li_bytes,
+                        Some(new_id),
+                        name,
+                        Some(""),
+                        description,
+                    )?;
+                    (obj_patched, li_patched)
+                }
+            };
+            patched_json_objs.insert(idx as isize, new_obj);
+            patched_lis.insert(idx, new_li);
+        }
+
+        if let Some(order) = &draft.skill_order {
+            let arr_span = sheet
+                .skills_array_span
+                .ok_or(CoreError::SectionReadOnly(SectionName::Skills))?;
+            let obj_spans: Vec<ByteSpan> =
+                sheet.skills().iter().map(|e| e.json_object_span).collect();
+            let order_isize: Vec<isize> = order.iter().map(|&i| i as isize).collect();
+            let rebuilt =
+                rebuild_object_array(raw, arr_span, &obj_spans, &order_isize, &patched_json_objs)?;
+            plan.push(arr_span, rebuilt);
+            patch_count += 1;
+
+            for (pos, &src_idx) in order.iter().enumerate() {
+                let dst_li_span = sheet.skills()[pos]
+                    .html_li_span
+                    .ok_or(CoreError::SectionReadOnly(SectionName::Skills))?;
+                let src_bytes = if let Some(p) = patched_lis.get(&src_idx) {
+                    p.clone()
+                } else {
+                    sheet.skills()[src_idx]
+                        .html_li_span
+                        .ok_or(CoreError::SectionReadOnly(SectionName::Skills))?
+                        .slice(raw)?
+                        .to_vec()
+                };
+                if src_bytes != dst_li_span.slice(raw)? {
+                    plan.push(dst_li_span, src_bytes);
+                    patch_count += 1;
+                }
+            }
+        } else {
+            for (&idx, new_obj) in &patched_json_objs {
+                let idx_u = idx as usize;
+                plan.push(sheet.skills()[idx_u].json_object_span, new_obj.clone());
+                let li_span = sheet.skills()[idx_u]
+                    .html_li_span
+                    .ok_or(CoreError::SectionReadOnly(SectionName::Skills))?;
+                plan.push(li_span, patched_lis[&idx_u].clone());
+                patch_count += 2;
+            }
+        }
+    }
+
+    // 5. Personalities local patches (independent of skills per ADR 0016!)
+    if let Some(target_slots) = &draft.personality_slots {
+        if !sheet.is_section_editable(SectionName::Personalities) {
+            return Err(CoreError::SectionReadOnly(SectionName::Personalities));
+        }
+        let raw = sheet.raw_bytes();
+        let arr_span = sheet
+            .personalities_array_span
+            .ok_or(CoreError::SectionReadOnly(SectionName::Personalities))?;
+        let base_entries = sheet.personalities();
+        let obj_spans: Vec<ByteSpan> = base_entries.iter().map(|e| e.json_object_span).collect();
+
+        if target_slots.len() == base_entries.len() {
+            for (idx, kw) in target_slots.iter().enumerate() {
+                if base_entries[idx].keyword != *kw {
+                    plan.push(
+                        base_entries[idx].json_object_span,
+                        encode_personality_json(kw),
+                    );
+                    plan.push(
+                        sheet.personality_li_content_spans[idx],
+                        encode_html_text(&kw.name),
+                    );
+                    patch_count += 2;
+                }
+            }
+        } else {
+            let mut order: Vec<isize> = Vec::with_capacity(target_slots.len());
+            let mut overrides: BTreeMap<isize, Vec<u8>> = BTreeMap::new();
+            for (idx, kw) in target_slots.iter().enumerate() {
+                if idx < base_entries.len() && base_entries[idx].keyword == *kw {
+                    order.push(idx as isize);
+                } else {
+                    let token = -((idx as isize) + 1);
+                    order.push(token);
+                    overrides.insert(token, encode_personality_json(kw));
+                }
+            }
+            let rebuilt = rebuild_object_array(raw, arr_span, &obj_spans, &order, &overrides)?;
+            plan.push(arr_span, rebuilt);
+            patch_count += 1;
+
+            for idx in 0..6 {
+                let li_span = sheet.personality_li_content_spans[idx];
+                let desired = if idx < target_slots.len() {
+                    encode_html_text(&target_slots[idx].name)
+                } else {
+                    b"&nbsp;".to_vec()
+                };
+                if desired != li_span.slice(raw)? {
+                    plan.push(li_span, desired);
+                    patch_count += 1;
+                }
+            }
         }
     }
 

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use crate::CoreError;
 use crate::escape::{
     decode_plain_html_text, decode_profile_html, encode_compact_json_string_array_for_attr,
-    encode_profile_html, encode_script_safe_json_string, normalize_newlines,
+    encode_html_text, encode_profile_html, encode_script_safe_json_string, normalize_newlines,
 };
 use crate::html::{
     ElementSpan, find_direct_lis, find_unique_descendant_by_attrs, find_unique_element_by_id,
@@ -341,15 +341,41 @@ impl CharacterSheet {
     }
 }
 
-/// Sparse edit intent relative to a [`CharacterSheet`] baseline.
+/// Sparse edit intent relative to a [`CharacterSheet`] baseline across supported sections.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CharacterSheetDraft {
+    name_edit: Option<String>,
     profile_edits: BTreeMap<ProfileField, String>,
+    status_edits: BTreeMap<StatusField, StatusRank>,
 }
 
 impl CharacterSheetDraft {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Records or clears an edit for `data.name` against `baseline`.
+    pub fn set_name(
+        &mut self,
+        baseline: &CharacterSheet,
+        new_name: impl Into<String>,
+    ) -> Result<(), CoreError> {
+        if baseline.whole_sheet_read_only() {
+            return Err(CoreError::WholeSheetReadOnly);
+        }
+        if !baseline.is_section_editable(SectionName::Name) {
+            return Err(CoreError::SectionReadOnly(SectionName::Name));
+        }
+        let Some(base_val) = baseline.name_value() else {
+            return Err(CoreError::SectionReadOnly(SectionName::Name));
+        };
+        let new_name = new_name.into();
+        if new_name == base_val {
+            self.name_edit = None;
+        } else {
+            self.name_edit = Some(new_name);
+        }
+        Ok(())
     }
 
     /// Records or clears an edit for a profile field against `baseline`.
@@ -379,12 +405,50 @@ impl CharacterSheetDraft {
         Ok(())
     }
 
+    /// Records or clears an edit for one visible status ability rank against `baseline`.
+    pub fn set_status_rank(
+        &mut self,
+        baseline: &CharacterSheet,
+        field: StatusField,
+        new_rank: StatusRank,
+    ) -> Result<(), CoreError> {
+        if baseline.whole_sheet_read_only() {
+            return Err(CoreError::WholeSheetReadOnly);
+        }
+        if !baseline.is_section_editable(SectionName::Status) {
+            return Err(CoreError::SectionReadOnly(SectionName::Status));
+        }
+        let Some(base_rank) = baseline.status_rank(field) else {
+            return Err(CoreError::SectionReadOnly(SectionName::Status));
+        };
+        if new_rank == base_rank {
+            self.status_edits.remove(&field);
+        } else {
+            self.status_edits.insert(field, new_rank);
+        }
+        Ok(())
+    }
+
     pub fn has_changes(&self) -> bool {
-        !self.profile_edits.is_empty()
+        self.name_edit.is_some() || !self.profile_edits.is_empty() || !self.status_edits.is_empty()
     }
 
     pub fn clear(&mut self) {
+        self.name_edit = None;
         self.profile_edits.clear();
+        self.status_edits.clear();
+    }
+
+    pub fn name_value<'a>(&'a self, baseline: &'a CharacterSheet) -> Option<&'a str> {
+        if let Some(edited) = self.name_edit.as_deref() {
+            Some(edited)
+        } else {
+            baseline.name_value()
+        }
+    }
+
+    pub fn edited_name(&self) -> Option<&str> {
+        self.name_edit.as_deref()
     }
 
     pub fn profile_value<'a>(
@@ -401,6 +465,17 @@ impl CharacterSheetDraft {
 
     pub fn edited_profile_fields(&self) -> &BTreeMap<ProfileField, String> {
         &self.profile_edits
+    }
+
+    pub fn status_rank(&self, baseline: &CharacterSheet, field: StatusField) -> Option<StatusRank> {
+        self.status_edits
+            .get(&field)
+            .copied()
+            .or_else(|| baseline.status_rank(field))
+    }
+
+    pub fn edited_status_fields(&self) -> &BTreeMap<StatusField, StatusRank> {
+        &self.status_edits
     }
 }
 
@@ -642,29 +717,85 @@ pub fn render_and_verify(
     if sheet.whole_sheet_read_only() {
         return Err(CoreError::WholeSheetReadOnly);
     }
-    if !sheet.is_section_editable(SectionName::Profile) {
-        return Err(CoreError::SectionReadOnly(SectionName::Profile));
-    }
 
     let mut plan = PatchPlan::new();
     let mut patch_count = 0usize;
 
-    for (&field, new_value) in draft.edited_profile_fields() {
+    // 1. Name local patch
+    if let Some(new_name) = draft.edited_name() {
+        if !sheet.is_section_editable(SectionName::Name) {
+            return Err(CoreError::SectionReadOnly(SectionName::Name));
+        }
         let slot = sheet
-            .profile_slots
-            .get(&field)
-            .ok_or(CoreError::SectionReadOnly(SectionName::Profile))?;
-        let json_replacement = encode_script_safe_json_string(new_value);
-        let display_value = if new_value.is_empty() {
+            .name_slot
+            .as_ref()
+            .ok_or(CoreError::SectionReadOnly(SectionName::Name))?;
+        let display = if new_name.is_empty() {
             EMPTY_DISPLAY
         } else {
-            new_value.as_str()
+            new_name
         };
-        let html_replacement = encode_profile_html(display_value);
-
-        plan.push(slot.json_value_span, json_replacement);
-        plan.push(slot.html_content_span, html_replacement);
+        plan.push(
+            slot.json_value_span,
+            encode_script_safe_json_string(new_name),
+        );
+        plan.push(slot.html_content_span, encode_html_text(display));
         patch_count += 2;
+    }
+
+    // 2. Profile local patches
+    if !draft.edited_profile_fields().is_empty() {
+        if !sheet.is_section_editable(SectionName::Profile) {
+            return Err(CoreError::SectionReadOnly(SectionName::Profile));
+        }
+        for (&field, new_value) in draft.edited_profile_fields() {
+            let slot = sheet
+                .profile_slots
+                .get(&field)
+                .ok_or(CoreError::SectionReadOnly(SectionName::Profile))?;
+            let json_replacement = encode_script_safe_json_string(new_value);
+            let display_value = if new_value.is_empty() {
+                EMPTY_DISPLAY
+            } else {
+                new_value.as_str()
+            };
+            let html_replacement = encode_profile_html(display_value);
+
+            plan.push(slot.json_value_span, json_replacement);
+            plan.push(slot.html_content_span, html_replacement);
+            patch_count += 2;
+        }
+    }
+
+    // 3. Status local patches
+    if !draft.edited_status_fields().is_empty() {
+        if !sheet.is_section_editable(SectionName::Status) {
+            return Err(CoreError::SectionReadOnly(SectionName::Status));
+        }
+        for (&field, &new_rank) in draft.edited_status_fields() {
+            let slot = sheet
+                .status_slots
+                .get(&field)
+                .ok_or(CoreError::SectionReadOnly(SectionName::Status))?;
+            plan.push(
+                slot.json_value_span,
+                encode_script_safe_json_string(new_rank.as_str()),
+            );
+            plan.push(
+                slot.rank_content_span,
+                new_rank.as_str().as_bytes().to_vec(),
+            );
+            let active = new_rank.active_count();
+            for (idx, &gauge_span) in slot.gauge_li_spans.iter().enumerate() {
+                let li_bytes = if idx < active {
+                    b"<li class=\"active\"></li>".to_vec()
+                } else {
+                    b"<li></li>".to_vec()
+                };
+                plan.push(gauge_span, li_bytes);
+            }
+            patch_count += 8;
+        }
     }
 
     let patched = plan.apply_and_verify(sheet.raw_bytes())?;
@@ -719,12 +850,27 @@ pub fn render_and_verify(
         }
     }
 
-    // Confirm edited profile values reloaded accurately.
+    // Confirm edited values reloaded accurately.
+    if let Some(expected_name) = draft.edited_name()
+        && reloaded.name_value() != Some(expected_name)
+    {
+        return Err(CoreError::PostRenderValidation(
+            "reloaded name did not match drafted value".to_owned(),
+        ));
+    }
     for (&field, expected) in draft.edited_profile_fields() {
         let actual = reloaded.profile_value(field);
         if actual != Some(expected.as_str()) {
             return Err(CoreError::PostRenderValidation(format!(
                 "reloaded profile field {} did not match drafted value",
+                field.json_key()
+            )));
+        }
+    }
+    for (&field, &expected_rank) in draft.edited_status_fields() {
+        if reloaded.status_rank(field) != Some(expected_rank) {
+            return Err(CoreError::PostRenderValidation(format!(
+                "reloaded status field {} did not match drafted rank",
                 field.json_key()
             )));
         }

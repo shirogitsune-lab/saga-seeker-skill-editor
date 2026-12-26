@@ -30,8 +30,28 @@ import tempfile
 from decimal import Decimal
 from pathlib import Path
 
-# General S1 acceptance test ID pattern (supports future additions such as S1-08+).
+# General S1 and S2 acceptance test ID patterns (supports future additions).
 S1_ID_RE = re.compile(r"\bS1-\d{2}[a-z]?\b")
+S2_ID_RE = re.compile(r"\bS2-\d{2}[a-z]?\b")
+
+# Per-ID semantic concept buckets for R3-S2 (AUD-71).
+S2_CONCEPT_PATTERNS: dict[str, tuple[str, ...]] = {
+    "s2_parse_nine": ("全 9 区画", "全9区画", "正常解析"),
+    "s2_mismatch_ro": ("構造不一致", "編集可否", "読取専用"),
+    "s2_dup_key": ("重複 JSON キー", "重複JSONキー"),
+    "s2_local_patch": ("局所パッチ", "未編集区間"),
+    "s2_name_profile": ("名前・プロフィール", "複数項目編集", "連続保存"),
+    "s2_skills": ("スキルの枠", "分類、並び順", "ID、分類"),
+    "s2_personalities": ("性格キーワード", "独立判定"),
+    "s2_memories": ("思い出の表示境界", "表示境界", "件数・タグ"),
+    "s2_status": ("ステータスの構造", "ステータス"),
+    "s2_icon_voice": ("画像・追加アイコン・ボイス", "既存値保持"),
+    "s2_survey": ("319 件由来", "319件由来", "T-SURVEY"),
+    "s2_v230_diff": ("v2.3.0", "差分比較"),
+    "s2_multi_undo": ("複数区画編集", "Undo/Redo"),
+    "s2_bounds": ("不正入力", "上限値", "パッチ競合"),
+    "s2_s1_reg": ("R3-S1 保存基盤", "R3-S1", "回帰検証"),
+}
 
 # Per-ID semantic concept buckets checked ONLY against the dedicated purpose column(s).
 # Deliberately distinguishes S1-03a vs S1-03b AND S1-03c (baseline B) vs S1-03d (baseline C).
@@ -111,16 +131,21 @@ def extract_concepts(text: str) -> set[str]:
     return concepts
 
 
-def parse_s1_table(
+def extract_s2_concepts(text: str) -> set[str]:
+    concepts: set[str] = set()
+    for name, needles in S2_CONCEPT_PATTERNS.items():
+        if any(n in text for n in needles):
+            concepts.add(name)
+    return concepts
+
+
+def parse_id_table(
     md_text: str,
+    id_re: re.Pattern[str],
     *,
     purpose_col_indices: tuple[int, ...],
 ) -> tuple[dict[str, str], list[str], list[str]]:
-    """Parse Markdown table rows defining S1-xx IDs in column 0.
-
-    Only reads the specified `purpose_col_indices` so unrelated columns (audit IDs, status)
-    cannot cause false passes. Also flags any multi-ID grouped row in `grouped_rows`.
-    """
+    """Parse Markdown table rows defining test IDs matching `id_re` in column 0."""
     rows: dict[str, str] = {}
     dups: list[str] = []
     grouped: list[str] = []
@@ -130,7 +155,7 @@ def parse_s1_table(
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
         if len(cells) < 2:
             continue
-        ids = S1_ID_RE.findall(cells[0])
+        ids = id_re.findall(cells[0])
         if not ids:
             continue
         if len(ids) > 1:
@@ -143,6 +168,14 @@ def parse_s1_table(
             else:
                 rows[tid] = purpose_text
     return rows, dups, grouped
+
+
+def parse_s1_table(
+    md_text: str,
+    *,
+    purpose_col_indices: tuple[int, ...],
+) -> tuple[dict[str, str], list[str], list[str]]:
+    return parse_id_table(md_text, S1_ID_RE, purpose_col_indices=purpose_col_indices)
 
 
 def normalize_range(raw: str) -> tuple[Decimal, Decimal] | None:
@@ -222,6 +255,7 @@ def check_vault(
     vault_dir: Path,
     *,
     primary_plan_path: Path | None = None,
+    primary_s2_path: Path | None = None,
     commit_checks_override: dict[str, list[str]] | None = None,
 ) -> list[str]:
     errors: list[str] = []
@@ -329,6 +363,60 @@ def check_vault(
                         f"[s1-purpose] {tid} has no overlapping purpose tokens between primary and vault"
                     )
 
+    # 2b. Bidirectional per-ID R3-S2 acceptance test IDs and purpose alignment (AUD-71)
+    primary_s2 = primary_s2_path or (
+        repo_root / "docs/rust-migration/r3-s2-compatibility-matrix.md"
+    )
+    if not primary_s2.exists():
+        errors.append("[s2] primary docs/rust-migration/r3-s2-compatibility-matrix.md missing")
+    elif vault_matrix.exists():
+        p2_rows, p2_dups, p2_grouped = parse_id_table(
+            primary_s2.read_text(encoding="utf-8"),
+            S2_ID_RE,
+            purpose_col_indices=(1,),
+        )
+        v2_rows, v2_dups, v2_grouped = parse_id_table(
+            vault_matrix.read_text(encoding="utf-8"),
+            S2_ID_RE,
+            purpose_col_indices=(1,),
+        )
+        for d in p2_dups:
+            errors.append(f"[s2-dup] primary r3-s2-compatibility-matrix.md duplicates {d}")
+        for d in v2_dups:
+            errors.append(f"[s2-dup] vault test-and-ci-matrix.md duplicates {d}")
+        for g in p2_grouped:
+            errors.append(
+                f"[s2-grouped] primary r3-s2-compatibility-matrix.md groups multiple IDs ({g}) in one row"
+            )
+        for g in v2_grouped:
+            errors.append(
+                f"[s2-grouped] vault test-and-ci-matrix.md groups multiple IDs ({g}) in one row"
+            )
+        p2_ids = set(p2_rows.keys())
+        v2_ids = set(v2_rows.keys())
+        for missing in sorted(p2_ids - v2_ids):
+            errors.append(f"[s2-missing] vault test-and-ci-matrix.md missing {missing}")
+        for extra in sorted(v2_ids - p2_ids):
+            errors.append(
+                f"[s2-extra] vault test-and-ci-matrix.md has extra ID {extra} not in primary"
+            )
+        for tid in sorted(p2_ids & v2_ids):
+            p2_c = extract_s2_concepts(p2_rows[tid])
+            v2_c = extract_s2_concepts(v2_rows[tid])
+            if p2_c or v2_c:
+                if p2_c != v2_c:
+                    errors.append(
+                        f"[s2-purpose] {tid} mismatch between primary and vault: "
+                        f"vault_only={sorted(v2_c - p2_c)} primary_only={sorted(p2_c - v2_c)}"
+                    )
+            else:
+                p2_tok = set(TOKEN_RE.findall(p2_rows[tid]))
+                v2_tok = set(TOKEN_RE.findall(v2_rows[tid]))
+                if not (p2_tok & v2_tok):
+                    errors.append(
+                        f"[s2-purpose] {tid} has no overlapping purpose tokens between primary and vault"
+                    )
+
     # 3. Audit commit-to-file verification (distinguish unavailable history vs mismatch)
     commit_checks = (
         commit_checks_override
@@ -386,8 +474,10 @@ def check_vault(
     return errors
 
 
-def _swap_rows_by_id(md_text: str, id_a: str, id_b: str) -> str:
-    """Swap the non-ID columns of two S1 table rows."""
+def _swap_rows_by_id(
+    md_text: str, id_a: str, id_b: str, id_re: re.Pattern[str] = S1_ID_RE
+) -> str:
+    """Swap the non-ID columns of two table rows matching `id_re`."""
     lines = md_text.splitlines()
     idx_a = idx_b = None
     for i, line in enumerate(lines):
@@ -396,7 +486,7 @@ def _swap_rows_by_id(md_text: str, id_a: str, id_b: str) -> str:
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
         if not cells:
             continue
-        ids = S1_ID_RE.findall(cells[0])
+        ids = id_re.findall(cells[0])
         if ids == [id_a]:
             idx_a = i
         elif ids == [id_b]:
@@ -594,6 +684,95 @@ def run_self_test(repo_root: Path, vault_dir: Path) -> int:
         )
         if not any("[commit-mismatch]" in e and "fc59dc3" in e for e in e_mismatch):
             print(f"SELF_TEST_FAILED(10b commit mismatch): {e_mismatch}", file=sys.stderr)
+            return 1
+
+        # 11. AUD-71: S2 bidirectional consistency negative & positive self-tests
+        s2_primary_src = repo_root / "docs/rust-migration/r3-s2-compatibility-matrix.md"
+        s2_primary_text = s2_primary_src.read_text(encoding="utf-8")
+
+        # 11a. One-sided S2 purpose edit (primary only)
+        p_s2_edit = tmp_root / "primary_s2_edit.md"
+        p_s2_edit.write_text(
+            s2_primary_text.replace("思い出の表示境界・件数・タグ", "ステータスの構造と編集契約"),
+            encoding="utf-8",
+        )
+        e_11a = check_vault(repo_root, vault_dir, primary_s2_path=p_s2_edit)
+        if not any("[s2-purpose]" in e and "S2-08" in e for e in e_11a):
+            print(f"SELF_TEST_FAILED(11a primary S2 purpose edit): {e_11a}", file=sys.stderr)
+            return 1
+
+        # 11b. One-sided S2 purpose edit (vault only)
+        v_11b = tmp_root / "vault_s2_edit"
+        shutil.copytree(vault_dir, v_11b)
+        m_11b = v_11b / "wiki/testing/test-and-ci-matrix.md"
+        m_11b.write_text(
+            m_11b.read_text(encoding="utf-8").replace(
+                "全 9 区画の重複 JSON キー検出", "不正入力・上限値・パッチ競合"
+            ),
+            encoding="utf-8",
+        )
+        e_11b = check_vault(repo_root, v_11b)
+        if not any("[s2-purpose]" in e and "S2-03" in e for e in e_11b):
+            print(f"SELF_TEST_FAILED(11b vault S2 purpose edit): {e_11b}", file=sys.stderr)
+            return 1
+
+        # 11c. Missing S2 row in vault
+        v_11c = tmp_root / "vault_s2_missing"
+        shutil.copytree(vault_dir, v_11c)
+        m_11c = v_11c / "wiki/testing/test-and-ci-matrix.md"
+        m_11c.write_text(
+            "\n".join(
+                ln for ln in m_11c.read_text(encoding="utf-8").splitlines() if "| `S2-08` |" not in ln
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        e_11c = check_vault(repo_root, v_11c)
+        if not any("[s2-missing]" in e and "S2-08" in e for e in e_11c):
+            print(f"SELF_TEST_FAILED(11c missing S2 row): {e_11c}", file=sys.stderr)
+            return 1
+
+        # 11d. Duplicate S2 row in vault
+        v_11d = tmp_root / "vault_s2_dup"
+        shutil.copytree(vault_dir, v_11d)
+        m_11d = v_11d / "wiki/testing/test-and-ci-matrix.md"
+        m_11d.write_text(
+            m_11d.read_text(encoding="utf-8")
+            + "| `S2-01` | 全 9 区画の正常解析 | `dup` | ローカル合格 |\n",
+            encoding="utf-8",
+        )
+        e_11d = check_vault(repo_root, v_11d)
+        if not any("[s2-dup]" in e and "S2-01" in e for e in e_11d):
+            print(f"SELF_TEST_FAILED(11d duplicate S2 row): {e_11d}", file=sys.stderr)
+            return 1
+
+        # 11e. Swapped S2 rows (S2-06 and S2-07)
+        p_s2_swap = tmp_root / "primary_s2_swap.md"
+        p_s2_swap.write_text(
+            _swap_rows_by_id(s2_primary_text, "S2-06", "S2-07", id_re=S2_ID_RE),
+            encoding="utf-8",
+        )
+        e_11e = check_vault(repo_root, vault_dir, primary_s2_path=p_s2_swap)
+        if not any("[s2-purpose]" in e and "S2-06" in e for e in e_11e) or not any(
+            "[s2-purpose]" in e and "S2-07" in e for e in e_11e
+        ):
+            print(f"SELF_TEST_FAILED(11e swapped S2-06/S2-07): {e_11e}", file=sys.stderr)
+            return 1
+
+        # 11f. Benign S2 wording variation -> MUST PASS
+        v_11f = tmp_root / "vault_s2_phrasing"
+        shutil.copytree(vault_dir, v_11f)
+        m_11f = v_11f / "wiki/testing/test-and-ci-matrix.md"
+        m_11f.write_text(
+            m_11f.read_text(encoding="utf-8").replace(
+                "319 件由来の合成回帰試験（`T-SURVEY-01`〜`08`）",
+                "319件由来の合成回帰（T-SURVEY 群）",
+            ),
+            encoding="utf-8",
+        )
+        e_11f = check_vault(repo_root, v_11f)
+        if e_11f:
+            print(f"SELF_TEST_FAILED(11f benign S2 phrasing should pass): {e_11f}", file=sys.stderr)
             return 1
     finally:
         shutil.rmtree(tmp_root, ignore_errors=True)

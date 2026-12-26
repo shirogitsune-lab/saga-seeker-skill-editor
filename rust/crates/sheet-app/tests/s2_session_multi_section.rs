@@ -842,3 +842,157 @@ fn aud_72_skill_id_repair_history_and_post_save_undo() {
         assert_eq!(Sha256Digest::of(&fs::read(&path_a).unwrap()), sha_a);
     }
 }
+
+/// AUD-73 (S3-03): Null and duplicate skill IDs in Session, single-side duplicate repair
+/// reclassification on reload, unedited byte preservation, and repeated rejected post-save Undo.
+#[test]
+fn aud_73_null_and_duplicate_skill_id_repair_and_repeated_undo() {
+    let ops = WindowsSaveOps;
+    let dir = TempDirGuard::new("aud73-null-dup");
+    let path_a = dir.path().join("orig.html");
+    let path_b = dir.path().join("save_b.html");
+    let path_c = dir.path().join("save_c.html");
+
+    let raw_a = concat!(
+        "<!DOCTYPE html>\r\n<html lang=\"ja\">\n<body>\r\n",
+        "<h1 id=\"name-value\">重複検証</h1>\r\n",
+        "<img id=\"icon-value\" src=\"data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=\">\n",
+        "<section id=\"detail\">\r\n",
+        "  <div class=\"tab-content\" data-tab-key=\"Basic Settings\">基本A</div>\n",
+        "  <div class=\"tab-content\" data-tab-key=\"Appearance\">黒髪</div>\r\n",
+        "  <div class=\"tab-content\" data-tab-key=\"Personality\">冷静</div>\n",
+        "  <div class=\"tab-content\" data-tab-key=\"Speaking Style\">丁寧</div>\r\n",
+        "  <div class=\"tab-content\" data-tab-key=\"Background\">旅人</div>\n",
+        "  <div class=\"tab-content\" data-tab-key=\"Special Skills &amp; Role\">探索</div>\r\n",
+        "  <div class=\"tab-content\" data-tab-key=\"Other Traits\">（未入力）</div>\n",
+        "</section>\r\n",
+        "<ul id=\"abilities-value\">\n",
+        "  <li><span class=\"ability-label\" data-i18n-key=\"Strength\">筋力</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">D</span></li>\r\n",
+        "  <li><span class=\"ability-label\" data-i18n-key=\"Endurance\">耐久力</span><ul class=\"parameter-block\"><li class=\"active\"></li><li></li><li></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">E</span></li>\n",
+        "  <li><span class=\"ability-label\" data-i18n-key=\"Intelligence\">知力</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">C</span></li>\r\n",
+        "  <li><span class=\"ability-label\" data-i18n-key=\"Willpower\">精神力</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li></li><li></li></ul><span class=\"parameter-rank\">B</span></li>\n",
+        "  <li><span class=\"ability-label\" data-i18n-key=\"Agility\">素早さ</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li></li></ul><span class=\"parameter-rank\">A</span></li>\r\n",
+        "  <li><span class=\"ability-label\" data-i18n-key=\"Luck\">運</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li></ul><span class=\"parameter-rank\">S</span></li>\n",
+        "</ul>\r\n",
+        "<ul id=\"skills-value\">",
+        "<li data-skill-id=\"\" data-skill-name=\"Null技\" data-skill-type=\"\" data-skill-description=\"説明0\">Null技</li>",
+        "<li data-skill-id=\"dup-sk\" data-skill-name=\"重複技1\" data-skill-type=\"\" data-skill-description=\"説明1\">重複技1</li>",
+        "<li data-keep=\"dup2\" data-skill-id=\"dup-sk\" data-skill-name=\"重複技2\" data-skill-type=\"\" data-skill-description=\"説明2\">重複技2</li>",
+        "<li data-keep=\"ai\" data-skill-id=\"ai-keep\" data-skill-name=\"固有技\" data-skill-type=\"\" data-skill-description=\"説明3\">固有技</li>",
+        "<li>&nbsp;</li><li>&nbsp;</li>",
+        "</ul>\n",
+        "<ul id=\"personality-value\"><li>慎重</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li></ul>\r\n",
+        "<ul id=\"memories-value\"><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li></ul>\n",
+        "<script id=\"character-sheet-data\" type=\"application/json\">\r\n",
+        "{\"formatVersion\":\"1.0.0\",\"exportedAt\":\"2026-12-26T00:00:00Z\",\"data\":{",
+        "\"name\":\"重複検証\",",
+        "\"profile\":{\"basicSettings\":\"基本A\",\"appearance\":\"黒髪\",\"personality\":\"冷静\",\"speechStyle\":\"丁寧\",\"background\":\"旅人\",\"talentsAndRole\":\"探索\",\"otherFeatures\":\"\"},",
+        "\"status\":{\"strength\":\"D\",\"endurance\":\"E\",\"intelligence\":\"C\",\"mentalStrength\":\"B\",\"agility\":\"A\",\"luck\":\"S\",\"charm\":\"E\"},",
+        "\"icon\":{\"mime\":\"image/webp\",\"dataUri\":\"data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=\"},",
+        "\"skills\":[",
+        "{\"id\":null,\"name\":\"Null技\",\"type\":\"\",\"key\":\"\",\"description\":\"説明0\"},",
+        "{\"id\":\"dup-sk\",\"name\":\"重複技1\",\"type\":\"\",\"key\":\"\",\"description\":\"説明1\"},",
+        "{\"id\":\"dup-sk\",\"name\":\"重複技2\",\"type\":\"\",\"key\":\"\",\"description\":\"説明2\",\"dup2Extra\":7},",
+        "{\"id\":\"ai-keep\",\"name\":\"固有技\",\"type\":\"\",\"description\":\"説明3\",\"aiExtra\":9}",
+        "],",
+        "\"personalities\":[{\"id\":1,\"name\":\"慎重\",\"type\":\"長所\",\"karma\":\"+1\"}],",
+        "\"memories\":[]",
+        "}}\r\n</script>\r\n</body>\n</html>\r\n"
+    )
+    .as_bytes()
+    .to_vec();
+    let sha_a = Sha256Digest::of(&raw_a);
+    fs::write(&path_a, &raw_a).expect("write orig");
+
+    let mut session = Session::open_file(&path_a, ProcessSaveGate::new(), &ops).unwrap();
+    assert_eq!(session.skills()[0].id, None);
+    assert_eq!(
+        session.skills()[0].kind,
+        sheet_core::SkillKind::OriginalNeedsIdRepair
+    );
+    assert_eq!(
+        session.skills()[1].kind,
+        sheet_core::SkillKind::OriginalNeedsIdRepair
+    );
+    assert_eq!(
+        session.skills()[2].kind,
+        sheet_core::SkillKind::OriginalNeedsIdRepair
+    );
+    assert_eq!(session.skills()[3].kind, sheet_core::SkillKind::Original);
+
+    // 1. Repair ONLY slot 1 (one of the two duplicate IDs) and Save As B.
+    session
+        .edit_original_skill(1, "重複技1修復", "説明1修復", true)
+        .unwrap();
+    assert_eq!(session.skills()[1].id.as_deref(), Some("sk1"));
+    assert_eq!(session.skills()[1].kind, sheet_core::SkillKind::Original);
+    session
+        .save_as(&path_b, &SaveDestination::New, &ops)
+        .unwrap();
+
+    // Reload B: slot 2 (`dup-sk`) is NO LONGER duplicated -> reclassified as Original,
+    // while its JSON object and HTML <li> remain byte-for-byte unchanged!
+    let bytes_b = fs::read(&path_b).unwrap();
+    let text_b = String::from_utf8(bytes_b.clone()).unwrap();
+    let reloaded_b = load_character_sheet(bytes_b).unwrap();
+    assert_eq!(reloaded_b.skills()[1].id.as_deref(), Some("sk1"));
+    assert_eq!(
+        reloaded_b.skills()[1].classification.kind,
+        sheet_core::SkillKind::Original
+    );
+    assert_eq!(reloaded_b.skills()[2].id.as_deref(), Some("dup-sk"));
+    assert_eq!(
+        reloaded_b.skills()[2].classification.kind,
+        sheet_core::SkillKind::Original
+    );
+    assert_eq!(session.skills()[2].kind, sheet_core::SkillKind::Original);
+    assert!(text_b.contains(
+        r#"{"id":"dup-sk","name":"重複技2","type":"","key":"","description":"説明2","dup2Extra":7}"#
+    ));
+    assert!(text_b.contains(r#"data-keep="dup2""#));
+    assert!(
+        text_b.contains(r#"{"id":null,"name":"Null技","type":"","key":"","description":"説明0"}"#)
+    );
+    assert!(text_b.contains(r#""aiExtra":9"#));
+
+    // 2. Repeated rejected post-save Undo: calling undo() TWICE must NOT consume history
+    //    and must leave generation, skills, dirty, and recovery_retained unchanged!
+    let gen_snap = session.generation();
+    let skills_snap = session.skills().to_vec();
+    let dirty_snap = session.dirty();
+    let rec_snap = session.recovery_retained();
+    for attempt in 0..2 {
+        assert!(
+            matches!(
+                session.undo(),
+                Err(sheet_app::AppError::Core(
+                    sheet_core::CoreError::InvalidEdit(_)
+                ))
+            ),
+            "AUD-73: post-save Undo attempt {attempt} must be rejected"
+        );
+        assert_eq!(session.generation(), gen_snap);
+        assert_eq!(session.skills(), skills_snap.as_slice());
+        assert_eq!(session.dirty(), dirty_snap);
+        assert_eq!(session.recovery_retained(), rec_snap);
+    }
+
+    // 3. Repair slot 0 (`id: null`) -> Save As C -> reloaded C has `sk2`, unedited bytes preserved.
+    session
+        .edit_original_skill(0, "Null技修復", "説明0修復", true)
+        .unwrap();
+    assert_eq!(session.skills()[0].id.as_deref(), Some("sk2"));
+    assert_eq!(session.skills()[0].kind, sheet_core::SkillKind::Original);
+    session
+        .save_as(&path_c, &SaveDestination::New, &ops)
+        .unwrap();
+    let reloaded_c = load_character_sheet(fs::read(&path_c).unwrap()).unwrap();
+    assert_eq!(reloaded_c.skills()[0].id.as_deref(), Some("sk2"));
+    assert_eq!(reloaded_c.skills()[0].name.as_deref(), Some("Null技修復"));
+    assert_eq!(reloaded_c.skills()[2].id.as_deref(), Some("dup-sk"));
+    assert_eq!(
+        reloaded_c.skills()[2].classification.kind,
+        sheet_core::SkillKind::Original
+    );
+    assert_eq!(Sha256Digest::of(&fs::read(&path_a).unwrap()), sha_a);
+}

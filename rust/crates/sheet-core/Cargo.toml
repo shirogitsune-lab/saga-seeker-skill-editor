@@ -8,3 +8,5 @@ publish.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+image.workspace = true
+webp.workspace = true

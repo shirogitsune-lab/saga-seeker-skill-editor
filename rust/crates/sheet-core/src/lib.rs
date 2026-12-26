@@ -11,6 +11,7 @@ mod catalog;
 mod escape;
 mod html;
 mod image_check;
+mod image_pipeline;
 mod json;
 mod models;
 mod patch;
@@ -34,6 +35,10 @@ pub use crate::image_check::{
     WEBP_OUTPUT_RESERVE_BYTES, center_square_crop, check_image_bounds, reject_external_url_or_svg,
     validate_additional_icon_label, validate_image_before_decode, validate_square_crop,
     validate_webp_data_uri,
+};
+pub use crate::image_pipeline::{
+    ConvertedWebpIcon, ICON_WEBP_QUALITY, LibwebpEncoder, WebpEncoder, convert_image_to_512_webp,
+    convert_image_to_512_webp_with_encoder,
 };
 pub use crate::json::MAX_JSON_DEPTH;
 pub use crate::models::{

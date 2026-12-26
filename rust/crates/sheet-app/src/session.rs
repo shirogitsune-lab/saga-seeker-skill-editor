@@ -217,6 +217,11 @@ pub struct Session {
     generation: SessionGeneration,
     saving_in_flight: bool,
     recovery_retained: bool,
+    /// Profile values of the most recent published save whose generation mismatched the live
+    /// session (AUD-63). Keeps `dirty()` true whenever the live editor differs from what was
+    /// published to disk, even if Undo returned the draft to the old `VerifiedBaseline`.
+    /// Cleared on the next generation-matched verified save.
+    stale_published_profile: Option<BTreeMap<ProfileField, String>>,
 }
 
 impl Session {
@@ -270,6 +275,7 @@ impl Session {
             generation: SessionGeneration::new(1),
             saving_in_flight: false,
             recovery_retained: false,
+            stale_published_profile: None,
         })
     }
 
@@ -302,9 +308,14 @@ impl Session {
         self.recovery_retained
     }
 
-    /// Returns `true` if current profile values differ from `VerifiedBaseline` (AUD-35).
+    /// Returns `true` if current profile values differ from `VerifiedBaseline` OR from the
+    /// last generation-mismatched published save (AUD-35 / AUD-63).
     pub fn dirty(&self) -> bool {
         self.draft.has_changes()
+            || self
+                .stale_published_profile
+                .as_ref()
+                .is_some_and(|published| published != &self.current_profile)
     }
 
     pub fn profile_value(&self, field: ProfileField) -> Option<&str> {
@@ -424,7 +435,8 @@ impl Session {
         // keep old VerifiedBaseline, dirty=true, recovery_retained=true, and last_saved_dir unchanged.
         let post_publish_edit_pending = self.generation != exec.saved_generation;
         if post_publish_edit_pending {
-            self.recovery_retained = true;
+            self.stale_published_profile = Some(snapshot_profile(&exec.reloaded_sheet));
+            self.recovery_retained = self.dirty() || !self.gate.is_available();
         } else {
             self.verified_baseline = VerifiedBaseline {
                 sheet: exec.reloaded_sheet,
@@ -432,6 +444,7 @@ impl Session {
                 path: exec.dest.clone(),
             };
             self.last_saved_dir = Some(exec.dest_dir);
+            self.stale_published_profile = None;
             self.draft = rebuild_draft(self.verified_baseline.sheet(), &self.current_profile)
                 .unwrap_or_default();
             self.recovery_retained = self.dirty() || !self.gate.is_available();

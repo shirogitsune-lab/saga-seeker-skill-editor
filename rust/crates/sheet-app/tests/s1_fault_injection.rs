@@ -1241,3 +1241,297 @@ fn aud_59_cancel_save_request_preserves_all_state() {
         "can_start_save restored after cancel"
     );
 }
+
+#[test]
+fn aud_63_stale_save_undo_redo_dirty_and_recovery_transitions() {
+    // AUD63-01: B保存完了後、結果反映前にUndoでAへ戻す
+    {
+        let dir = TempDir::new("aud63-01");
+        let path_a = dir.path().join("a.html");
+        let path_b = dir.path().join("b.html");
+        fs::write(&path_a, minimal_valid_html("初期A")).unwrap();
+
+        let mut session =
+            Session::open_file(&path_a, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        let base_sha = session.verified_baseline().sha256();
+        session
+            .edit_profile_field(ProfileField::BasicSettings, "編集B")
+            .unwrap();
+        let req = session.begin_save(&path_b, SaveDestination::New).unwrap();
+        let saved_gen = req.saved_generation();
+        let exec = execute_save(&req, |_| saved_gen, &WindowsSaveOps).unwrap();
+
+        assert!(session.undo().unwrap());
+        let gen_after_undo = session.generation();
+        assert_ne!(gen_after_undo, saved_gen);
+
+        let outcome = session.apply_save_result(Ok(exec)).unwrap();
+        assert_eq!(
+            outcome,
+            SaveOutcome::Saved {
+                dest: path_b.clone(),
+                post_publish_edit_pending: true,
+            }
+        );
+        assert_eq!(
+            load_character_sheet(fs::read(&path_b).unwrap())
+                .unwrap()
+                .profile_value(ProfileField::BasicSettings),
+            Some("編集B")
+        );
+        assert_eq!(
+            session.profile_value(ProfileField::BasicSettings),
+            Some("初期A")
+        );
+        assert_eq!(session.verified_baseline().sha256(), base_sha);
+        assert!(session.dirty(), "AUD63-01: disk=B, live=A -> dirty=true");
+        assert!(session.recovery_retained());
+        assert_eq!(session.generation(), gen_after_undo);
+        assert_eq!(session.last_saved_dir(), None);
+        assert_eq!(session.save_capability(), SaveCapability::Available);
+        // Undo/Redo history preserved
+        assert!(session.redo().unwrap());
+        assert_eq!(
+            session.profile_value(ProfileField::BasicSettings),
+            Some("編集B")
+        );
+        assert!(session.dirty());
+    }
+
+    // AUD63-02: B保存完了後、結果反映前にUndo→RedoでBへ戻る
+    // (Generation advanced, so VerifiedBaseline remains A per R2 contract; live=B != baseline=A -> dirty=true)
+    {
+        let dir = TempDir::new("aud63-02");
+        let path_a = dir.path().join("a.html");
+        let path_b = dir.path().join("b.html");
+        fs::write(&path_a, minimal_valid_html("初期A")).unwrap();
+
+        let mut session =
+            Session::open_file(&path_a, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        let base_sha = session.verified_baseline().sha256();
+        session
+            .edit_profile_field(ProfileField::BasicSettings, "編集B")
+            .unwrap();
+        let req = session.begin_save(&path_b, SaveDestination::New).unwrap();
+        let saved_gen = req.saved_generation();
+        let exec = execute_save(&req, |_| saved_gen, &WindowsSaveOps).unwrap();
+
+        assert!(session.undo().unwrap());
+        assert!(session.redo().unwrap());
+        let gen_after_redo = session.generation();
+        assert_ne!(gen_after_redo, saved_gen);
+
+        let outcome = session.apply_save_result(Ok(exec)).unwrap();
+        assert_eq!(
+            outcome,
+            SaveOutcome::Saved {
+                dest: path_b.clone(),
+                post_publish_edit_pending: true,
+            }
+        );
+        assert_eq!(
+            load_character_sheet(fs::read(&path_b).unwrap())
+                .unwrap()
+                .profile_value(ProfileField::BasicSettings),
+            Some("編集B")
+        );
+        assert_eq!(
+            session.profile_value(ProfileField::BasicSettings),
+            Some("編集B")
+        );
+        assert_eq!(session.verified_baseline().sha256(), base_sha);
+        assert!(session.dirty());
+        assert!(session.recovery_retained());
+        assert_eq!(session.generation(), gen_after_redo);
+        assert_eq!(session.last_saved_dir(), None);
+        assert_eq!(session.save_capability(), SaveCapability::Available);
+    }
+
+    // AUD63-03: B保存完了後、結果反映前にCへ再編集する
+    {
+        let dir = TempDir::new("aud63-03");
+        let path_a = dir.path().join("a.html");
+        let path_b = dir.path().join("b.html");
+        fs::write(&path_a, minimal_valid_html("初期A")).unwrap();
+
+        let mut session =
+            Session::open_file(&path_a, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        let base_sha = session.verified_baseline().sha256();
+        session
+            .edit_profile_field(ProfileField::BasicSettings, "編集B")
+            .unwrap();
+        let req = session.begin_save(&path_b, SaveDestination::New).unwrap();
+        let saved_gen = req.saved_generation();
+        let exec = execute_save(&req, |_| saved_gen, &WindowsSaveOps).unwrap();
+
+        session
+            .edit_profile_field(ProfileField::BasicSettings, "編集C")
+            .unwrap();
+        let gen_c = session.generation();
+        let outcome = session.apply_save_result(Ok(exec)).unwrap();
+        assert!(matches!(
+            outcome,
+            SaveOutcome::Saved {
+                post_publish_edit_pending: true,
+                ..
+            }
+        ));
+        assert_eq!(
+            load_character_sheet(fs::read(&path_b).unwrap())
+                .unwrap()
+                .profile_value(ProfileField::BasicSettings),
+            Some("編集B")
+        );
+        assert_eq!(
+            session.profile_value(ProfileField::BasicSettings),
+            Some("編集C")
+        );
+        assert_eq!(session.verified_baseline().sha256(), base_sha);
+        assert!(session.dirty());
+        assert!(session.recovery_retained());
+        assert_eq!(session.generation(), gen_c);
+        assert_eq!(session.last_saved_dir(), None);
+        assert_eq!(session.save_capability(), SaveCapability::Available);
+    }
+
+    // AUD63-04, AUD63-05, AUD63-06: 複数回Undoで旧保存基準へ戻す → 繰り返しUndo/Redo → 再度の正常保存で解除
+    {
+        let dir = TempDir::new("aud63-04-05-06");
+        let path_a = dir.path().join("a.html");
+        let path_b = dir.path().join("b.html");
+        let path_d = dir.path().join("d.html");
+        fs::write(&path_a, minimal_valid_html("初期A")).unwrap();
+
+        let mut session =
+            Session::open_file(&path_a, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        let base_sha = session.verified_baseline().sha256();
+        session
+            .edit_profile_field(ProfileField::BasicSettings, "中間X")
+            .unwrap();
+        session
+            .edit_profile_field(ProfileField::BasicSettings, "編集B")
+            .unwrap();
+        let req = session.begin_save(&path_b, SaveDestination::New).unwrap();
+        let saved_gen = req.saved_generation();
+        let exec = execute_save(&req, |_| saved_gen, &WindowsSaveOps).unwrap();
+
+        // Multiple Undos back to old baseline A
+        assert!(session.undo().unwrap());
+        assert!(session.undo().unwrap());
+        assert_eq!(
+            session.profile_value(ProfileField::BasicSettings),
+            Some("初期A")
+        );
+        let outcome = session.apply_save_result(Ok(exec)).unwrap();
+        assert!(matches!(
+            outcome,
+            SaveOutcome::Saved {
+                post_publish_edit_pending: true,
+                ..
+            }
+        ));
+        assert_eq!(session.verified_baseline().sha256(), base_sha);
+        assert!(session.dirty(), "AUD63-04: multi-undo to A must stay dirty");
+        assert!(session.recovery_retained());
+        assert_eq!(session.last_saved_dir(), None);
+
+        // AUD63-06: Repeated Undo/Redo after generation mismatch keeps dirty/recovery consistent
+        assert!(session.redo().unwrap());
+        assert_eq!(
+            session.profile_value(ProfileField::BasicSettings),
+            Some("中間X")
+        );
+        assert!(session.dirty());
+        assert!(session.recovery_retained());
+        assert!(session.redo().unwrap());
+        assert_eq!(
+            session.profile_value(ProfileField::BasicSettings),
+            Some("編集B")
+        );
+        assert!(session.dirty());
+        assert!(session.recovery_retained());
+        assert!(session.undo().unwrap());
+        assert!(session.undo().unwrap());
+        assert_eq!(
+            session.profile_value(ProfileField::BasicSettings),
+            Some("初期A")
+        );
+        assert!(session.dirty());
+        assert!(session.recovery_retained());
+
+        // AUD63-05: Subsequent normal save clears dirty and recovery_retained and updates baseline
+        let gen_before_d = session.generation();
+        let outcome_d = session
+            .save_as(&path_d, &SaveDestination::New, &WindowsSaveOps)
+            .unwrap();
+        assert_eq!(
+            outcome_d,
+            SaveOutcome::Saved {
+                dest: path_d.clone(),
+                post_publish_edit_pending: false,
+            }
+        );
+        assert_eq!(
+            load_character_sheet(fs::read(&path_d).unwrap())
+                .unwrap()
+                .profile_value(ProfileField::BasicSettings),
+            Some("初期A")
+        );
+        assert_ne!(session.generation(), gen_before_d);
+        assert!(!session.dirty(), "AUD63-05: clean save clears dirty");
+        assert!(!session.recovery_retained());
+        assert_eq!(session.last_saved_dir(), Some(dir.path()));
+        assert_eq!(session.save_capability(), SaveCapability::Available);
+        // Undo/Redo history still intact after clean save
+        assert!(session.redo().unwrap());
+        assert_eq!(
+            session.profile_value(ProfileField::BasicSettings),
+            Some("中間X")
+        );
+        assert!(session.dirty());
+        assert!(session.undo().unwrap());
+        assert!(!session.dirty());
+    }
+
+    // AUD63-07: 世代不一致と保存失敗 / SaveUncertain の併発
+    {
+        let dir = TempDir::new("aud63-07");
+        let path_a = dir.path().join("a.html");
+        let path_b = dir.path().join("b.html");
+        fs::write(&path_a, minimal_valid_html("初期A")).unwrap();
+        fs::write(&path_b, minimal_valid_html("初期A")).unwrap();
+
+        let gate = ProcessSaveGate::new();
+        let mut session = Session::open_file(&path_a, gate, &WindowsSaveOps).unwrap();
+        let base_sha = session.verified_baseline().sha256();
+        session
+            .edit_profile_field(ProfileField::BasicSettings, "編集B")
+            .unwrap();
+        let req = session
+            .begin_save(&path_b, confirm_existing(&path_b))
+            .unwrap();
+        let saved_gen = req.saved_generation();
+        let fault_ops = FaultOps {
+            corrupt_dest_after_publish: true,
+            ..Default::default()
+        };
+        let exec_err = execute_save(&req, |_| saved_gen, &fault_ops);
+        // User undoes to A before applying the Uncertain failure
+        assert!(session.undo().unwrap());
+        let err = session.apply_save_result(exec_err).unwrap_err();
+        assert!(matches!(err, SaveFailure::Uncertain { .. }));
+        assert!(matches!(
+            session.save_capability(),
+            SaveCapability::SaveUncertain { .. }
+        ));
+        assert!(!session.can_start_save());
+        assert!(session.recovery_retained());
+        assert_eq!(session.verified_baseline().sha256(), base_sha);
+        assert_eq!(session.last_saved_dir(), None);
+        // Even Undo/Redo cannot clear SaveUncertain or recovery_retained
+        assert!(session.redo().unwrap());
+        assert!(session.undo().unwrap());
+        assert!(!session.can_start_save());
+        assert!(session.recovery_retained());
+    }
+}

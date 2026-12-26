@@ -30,9 +30,13 @@ import tempfile
 from decimal import Decimal
 from pathlib import Path
 
-# General S1 and S2 acceptance test ID patterns (supports future additions).
+# General S1, S2, and S3 acceptance test ID patterns (supports future additions).
 S1_ID_RE = re.compile(r"\bS1-\d{2}[a-z]?\b")
 S2_ID_RE = re.compile(r"\bS2-\d{2}[a-z]?\b")
+S3_ID_RE = re.compile(r"\bS3-\d{2}[a-z]?\b")
+RUST_TEST_FN_RE = re.compile(r"`([a-z][a-z0-9_]+)`")
+RUST_DEF_TEST_RE = re.compile(r"#\[test\]\s*(?:#\[[^\]]+\]\s*)*(?:pub\s+)?(?:async\s+)?fn\s+([a-zA-Z0-9_]+)\s*\(")
+PAREN_NOTE_RE = re.compile(r"（[^）]*）")
 
 # Per-ID semantic concept buckets for R3-S2 (AUD-71).
 S2_CONCEPT_PATTERNS: dict[str, tuple[str, ...]] = {
@@ -250,12 +254,129 @@ def extract_vault_estimates(roadmap_text: str) -> dict[str, tuple[Decimal, Decim
     return estimates
 
 
+def extract_rust_test_fns(col_text: str) -> list[str]:
+    """Extract backticked Rust test function names from a table cell, ignoring parenthetical cross-notes."""
+    main_text = PAREN_NOTE_RE.sub("", col_text)
+    fns: list[str] = []
+    for m in RUST_TEST_FN_RE.finditer(main_text):
+        tok = m.group(1)
+        if "/" in tok or tok.startswith("--") or tok.endswith(".py") or tok.endswith(".rs"):
+            continue
+        fns.append(tok)
+    return fns
+
+
+def collect_defined_rust_tests(repo_root: Path) -> set[str]:
+    """Scan rust/crates for all `#[test] fn <name>` definitions."""
+    rust_crates = repo_root / "rust" / "crates"
+    defined: set[str] = set()
+    if not rust_crates.exists():
+        return defined
+    for rs in rust_crates.rglob("*.rs"):
+        text = rs.read_text(encoding="utf-8", errors="replace")
+        for m in RUST_DEF_TEST_RE.finditer(text):
+            defined.add(m.group(1))
+    return defined
+
+
+def load_required_tests_map(repo_root: Path) -> dict[str, tuple[str, ...]]:
+    """Import REQUIRED_TESTS from scripts/verify_rust_test_results.py without subprocess overhead."""
+    import importlib.util
+
+    mod_path = repo_root / "scripts" / "verify_rust_test_results.py"
+    spec = importlib.util.spec_from_file_location("_verify_rust_test_results", mod_path)
+    if spec is None or spec.loader is None:
+        return {}
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return dict(getattr(mod, "REQUIRED_TESTS", {}))
+
+
+def check_stage_function_mapping(
+    *,
+    stage_label: str,
+    id_re: re.Pattern[str],
+    primary_text: str,
+    vault_text: str,
+    required_tests: dict[str, tuple[str, ...]],
+    defined_rust_tests: set[str],
+    special_non_rust_ids: dict[str, str],
+) -> list[str]:
+    """Cross-check test ID <-> Rust function names across primary, vault, REQUIRED_TESTS, and Rust source (AUD-76)."""
+    errs: list[str] = []
+    p_fn_rows, p_dups, p_grouped = parse_id_table(primary_text, id_re, purpose_col_indices=(2,))
+    v_fn_rows, v_dups, v_grouped = parse_id_table(vault_text, id_re, purpose_col_indices=(2,))
+
+    for d in p_dups:
+        errs.append(f"[{stage_label}-fn-dup] primary duplicates row {d}")
+    for d in v_dups:
+        errs.append(f"[{stage_label}-fn-dup] vault duplicates row {d}")
+    for g in p_grouped:
+        errs.append(f"[{stage_label}-fn-grouped] primary groups IDs ({g})")
+    for g in v_grouped:
+        errs.append(f"[{stage_label}-fn-grouped] vault groups IDs ({g})")
+
+    p_ids = set(p_fn_rows.keys())
+    v_ids = set(v_fn_rows.keys())
+    for missing in sorted(p_ids - v_ids):
+        errs.append(f"[{stage_label}-fn-missing] vault missing {missing}")
+    for extra in sorted(v_ids - p_ids):
+        errs.append(f"[{stage_label}-fn-extra] vault has extra {extra} not in primary")
+
+    seen_rust_fn_owner: dict[str, str] = {}
+    for tid in sorted(p_ids & v_ids):
+        p_col = p_fn_rows[tid]
+        v_col = v_fn_rows[tid]
+
+        if tid in special_non_rust_ids:
+            marker = special_non_rust_ids[tid]
+            if marker not in p_col or marker not in v_col:
+                errs.append(
+                    f"[{stage_label}-fn-special] {tid} must reference `{marker}` in both primary and vault"
+                )
+            continue
+
+        p_fns = extract_rust_test_fns(p_col)
+        v_fns = extract_rust_test_fns(v_col)
+        if len(p_fns) != len(set(p_fns)):
+            errs.append(f"[{stage_label}-fn-dup] {tid} duplicates function name in primary: {p_fns}")
+        if len(v_fns) != len(set(v_fns)):
+            errs.append(f"[{stage_label}-fn-dup] {tid} duplicates function name in vault: {v_fns}")
+        p_set = set(p_fns)
+        v_set = set(v_fns)
+        if not p_set or not v_set or p_set != v_set:
+            errs.append(
+                f"[{stage_label}-fn-mismatch] {tid} function mismatch between primary={sorted(p_set)} and vault={sorted(v_set)}"
+            )
+
+        req_set = set(required_tests.get(tid, ()))
+        if p_set != req_set:
+            errs.append(
+                f"[{stage_label}-fn-required-mismatch] {tid} primary={sorted(p_set)} != REQUIRED_TESTS={sorted(req_set)}"
+            )
+
+        for fn_name in sorted(p_set | v_set):
+            if fn_name in seen_rust_fn_owner:
+                errs.append(
+                    f"[{stage_label}-fn-dup] function `{fn_name}` assigned to both {seen_rust_fn_owner[fn_name]} and {tid}"
+                )
+            else:
+                seen_rust_fn_owner[fn_name] = tid
+            if defined_rust_tests and fn_name not in defined_rust_tests:
+                errs.append(
+                    f"[{stage_label}-fn-undefined] {tid} references undefined Rust test `{fn_name}`"
+                )
+    return errs
+
+
 def check_vault(
     repo_root: Path,
     vault_dir: Path,
     *,
     primary_plan_path: Path | None = None,
     primary_s2_path: Path | None = None,
+    primary_s3_path: Path | None = None,
+    required_tests_override: dict[str, tuple[str, ...]] | None = None,
     commit_checks_override: dict[str, list[str]] | None = None,
 ) -> list[str]:
     errors: list[str] = []
@@ -416,6 +537,44 @@ def check_vault(
                     errors.append(
                         f"[s2-purpose] {tid} has no overlapping purpose tokens between primary and vault"
                     )
+
+    # 2c. AUD-76: Machine verification of S2 and S3 test ID <-> Rust function names across
+    #     primary docs, vault, REQUIRED_TESTS, and actual Rust #[test] definitions.
+    primary_s3 = primary_s3_path or (
+        repo_root / "docs/rust-migration/r3-s3-plan-and-matrix.md"
+    )
+    required_tests = (
+        required_tests_override
+        if required_tests_override is not None
+        else load_required_tests_map(repo_root)
+    )
+    defined_rust_tests = collect_defined_rust_tests(repo_root) if rust_dir_exists else set()
+    if primary_s2.exists() and vault_matrix.exists():
+        errors.extend(
+            check_stage_function_mapping(
+                stage_label="s2",
+                id_re=S2_ID_RE,
+                primary_text=primary_s2.read_text(encoding="utf-8"),
+                vault_text=vault_matrix.read_text(encoding="utf-8"),
+                required_tests=required_tests,
+                defined_rust_tests=defined_rust_tests,
+                special_non_rust_ids={"S2-15": "R3-S1"},
+            )
+        )
+    if not primary_s3.exists():
+        errors.append("[s3] primary docs/rust-migration/r3-s3-plan-and-matrix.md missing")
+    elif vault_matrix.exists():
+        errors.extend(
+            check_stage_function_mapping(
+                stage_label="s3",
+                id_re=S3_ID_RE,
+                primary_text=primary_s3.read_text(encoding="utf-8"),
+                vault_text=vault_matrix.read_text(encoding="utf-8"),
+                required_tests=required_tests,
+                defined_rust_tests=defined_rust_tests,
+                special_non_rust_ids={"S3-02": "check_vault_consistency.py"},
+            )
+        )
 
     # 3. Audit commit-to-file verification (distinguish unavailable history vs mismatch)
     commit_checks = (
@@ -773,6 +932,100 @@ def run_self_test(repo_root: Path, vault_dir: Path) -> int:
         e_11f = check_vault(repo_root, v_11f)
         if e_11f:
             print(f"SELF_TEST_FAILED(11f benign S2 phrasing should pass): {e_11f}", file=sys.stderr)
+            return 1
+
+        # 12a. AUD-76: Swap ONLY function names between S2-06 and S2-07 in primary (purpose untouched)
+        p_12a = tmp_root / "primary_s2_fn_swap.md"
+        p_12a.write_text(
+            s2_primary_text.replace(
+                "`s2_06_skills_classification_id_repair_and_reorder`", "__TMP_FN__"
+            )
+            .replace(
+                "`s2_07_personalities_independent_of_skills_and_patching`",
+                "`s2_06_skills_classification_id_repair_and_reorder`",
+            )
+            .replace(
+                "__TMP_FN__", "`s2_07_personalities_independent_of_skills_and_patching`"
+            ),
+            encoding="utf-8",
+        )
+        e_12a = check_vault(repo_root, vault_dir, primary_s2_path=p_12a)
+        if not any("[s2-fn-mismatch]" in e and "S2-06" in e for e in e_12a):
+            print(f"SELF_TEST_FAILED(12a S2 fn-only swap): {e_12a}", file=sys.stderr)
+            return 1
+
+        # 12b. AUD-76: Swap ONLY function names between S3-04 and S3-06 in primary (purpose untouched)
+        s3_primary_text = (
+            repo_root / "docs/rust-migration/r3-s3-plan-and-matrix.md"
+        ).read_text(encoding="utf-8")
+        p_12b = tmp_root / "primary_s3_fn_swap.md"
+        p_12b.write_text(
+            s3_primary_text.replace(
+                "`s3_04_default_skills_and_personality_catalogs`", "__TMP_S3__"
+            )
+            .replace(
+                "`s3_06_image_pre_decode_bounds_exif_and_crop_validation`",
+                "`s3_04_default_skills_and_personality_catalogs`",
+            )
+            .replace(
+                "__TMP_S3__", "`s3_06_image_pre_decode_bounds_exif_and_crop_validation`"
+            ),
+            encoding="utf-8",
+        )
+        e_12b = check_vault(repo_root, vault_dir, primary_s3_path=p_12b)
+        if not any("[s3-fn-mismatch]" in e and "S3-04" in e for e in e_12b):
+            print(f"SELF_TEST_FAILED(12b S3 fn-only swap): {e_12b}", file=sys.stderr)
+            return 1
+
+        # 12c. AUD-76: Missing one function in multi-function S2-13 (vault only)
+        v_12c = tmp_root / "vault_s2_13_missing_fn"
+        shutil.copytree(vault_dir, v_12c)
+        m_12c = v_12c / "wiki/testing/test-and-ci-matrix.md"
+        m_12c.write_text(
+            m_12c.read_text(encoding="utf-8").replace(
+                ", `aud_72_skill_id_repair_history_and_post_save_undo`", ""
+            ),
+            encoding="utf-8",
+        )
+        e_12c = check_vault(repo_root, v_12c)
+        if not any("[s2-fn-mismatch]" in e and "S2-13" in e for e in e_12c):
+            print(f"SELF_TEST_FAILED(12c missing fn in S2-13): {e_12c}", file=sys.stderr)
+            return 1
+
+        # 12d. AUD-76: Duplicate function assigned across two S3 rows
+        p_12d = tmp_root / "primary_s3_dup_fn.md"
+        p_12d.write_text(
+            s3_primary_text.replace(
+                "`s3_06_image_pre_decode_bounds_exif_and_crop_validation`",
+                "`s3_04_default_skills_and_personality_catalogs`",
+            ),
+            encoding="utf-8",
+        )
+        e_12d = check_vault(repo_root, vault_dir, primary_s3_path=p_12d)
+        if not any("[s3-fn-dup]" in e for e in e_12d):
+            print(f"SELF_TEST_FAILED(12d duplicate S3 fn): {e_12d}", file=sys.stderr)
+            return 1
+
+        # 12e. AUD-76: Undefined Rust test function name
+        p_12e = tmp_root / "primary_s3_undef_fn.md"
+        p_12e.write_text(
+            s3_primary_text.replace(
+                "`s3_04_default_skills_and_personality_catalogs`",
+                "`s3_04_nonexistent_test_fn`",
+            ),
+            encoding="utf-8",
+        )
+        e_12e = check_vault(repo_root, vault_dir, primary_s3_path=p_12e)
+        if not any("[s3-fn-undefined]" in e and "s3_04_nonexistent_test_fn" in e for e in e_12e):
+            print(f"SELF_TEST_FAILED(12e undefined Rust test fn): {e_12e}", file=sys.stderr)
+            return 1
+
+        # 12f. AUD-76: Wrong REQUIRED_TESTS assignment detected
+        req_bad = load_required_tests_map(repo_root)
+        req_bad["S3-04"], req_bad["S3-06"] = req_bad["S3-06"], req_bad["S3-04"]
+        e_12f = check_vault(repo_root, vault_dir, required_tests_override=req_bad)
+        if not any("[s3-fn-required-mismatch]" in e and "S3-04" in e for e in e_12f):
+            print(f"SELF_TEST_FAILED(12f wrong REQUIRED_TESTS assignment): {e_12f}", file=sys.stderr)
             return 1
     finally:
         shutil.rmtree(tmp_root, ignore_errors=True)

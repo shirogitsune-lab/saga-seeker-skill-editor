@@ -73,6 +73,22 @@ sources:
 | `S2-14` | 不正入力・上限値・パッチ競合 | `s2_14_invalid_inputs_bounds_and_patch_conflicts` | ローカル合格（GPT 独立監査待ち） |
 | `S2-15` | R3-S1 保存基盤の回帰検証 | R3-S1 全 31 試験（結合/単体 28＋doctest 3） | ローカル合格（GPT 独立監査待ち） |
 
+## 2.6. R3-S3 受け入れ試験 ID（正式合格済み `cfd9de3`）
+
+正本は `docs/rust-migration/r3-s3-plan-and-matrix.md`。基点 `cfd9de3` の 58 試験は Rust Product CI #21・#22 および GPT 独立監査に合格し、2026-12-26 に R3-S3 正式合格が確定した。
+
+| 試験 ID | 正本の試験目的 | 対応する試験関数 / スクリプト | 状態 |
+|---|---|---|---|
+| `S3-01` | AUD-70 固定版 Python v2.3.0 比較の拡張 | `s3_01_aud70_v230_diff_skills_personalities_and_memory_boundary` | 正式合格済み（`cfd9de3`） |
+| `S3-02` | AUD-71 Vault 双方向整合性検査の S2 拡張 | `scripts/check_vault_consistency.py` (`--self-test`) | 正式合格済み（`cfd9de3`） |
+| `S3-03` | AUD-73 `null`・重複スキル ID と保存後 Undo 連続拒否 | `aud_73_null_and_duplicate_skill_id_repair_and_repeated_undo` | 正式合格済み（`cfd9de3`） |
+| `S3-04` | デフォルトスキル 96 件・性格キーワード 150 件カタログ | `s3_04_default_skills_and_personality_catalogs` | 正式合格済み（`cfd9de3`） |
+| `S3-05` | ボイス CSV カタログ（1 MiB 上限・8 列厳格） | `s3_05_voice_catalog_csv_bounds_and_validation`（`voiceId` パッチは `S3-08` で検証） | 正式合格済み（`cfd9de3`） |
+| `S3-06` | 画像展開前セキュリティ検査（PNG/JPEG/WebP・EXIF・正方形切抜計算） | `s3_06_image_pre_decode_bounds_exif_and_crop_validation` | 正式合格済み（`cfd9de3`） |
+| `S3-07` | 追加アイコン（`subIcons` 最大 8 件・読込時検証・未知キー保持・`voiceId` 同時削除） | `s3_07_sub_icons_validation_and_local_patch`, `aud_74_simultaneous_voice_and_sub_icons_removal`, `aud_75_sub_icons_load_validation_and_unknown_key_preservation` | 正式合格済み（`cfd9de3`） |
+| `S3-08` | メイン画像（`icon`）の非展開保持・既成 1×1 WebP 差替・`voiceId` 局所パッチ（`T-SURVEY-08`） | `s3_08_main_icon_png_preservation_and_webp_replacement_and_voice_patch` | 正式合格済み（`cfd9de3`） |
+| `S3-09` | PNG/JPEG/WebP 実画素デコード・EXIF 回転 1..8・切抜・512×512 WebP 品質 90 変換・段階別 256 MiB 上限整合（AUD-77） | `s3_09_real_image_decode_exif_crop_and_512_webp_q90`, `aud_77_stage_peak_memory_and_16bit_pre_decode_rejection` | 正式合格済み（`cfd9de3`） |
+
 ## 3. 直近の GitHub Actions 実行マトリクス
 
 | ワークフロー / 実行 | 対象 SHA | イベント | 結果 | 補足 |

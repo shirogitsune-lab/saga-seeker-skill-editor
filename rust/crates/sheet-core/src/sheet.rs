@@ -9,14 +9,19 @@ use std::sync::Arc;
 
 use crate::CoreError;
 use crate::escape::{
-    decode_plain_html_text, decode_profile_html, encode_profile_html,
-    encode_script_safe_json_string, normalize_newlines,
+    decode_plain_html_text, decode_profile_html, encode_compact_json_string_array_for_attr,
+    encode_profile_html, encode_script_safe_json_string, normalize_newlines,
 };
 use crate::html::{
     ElementSpan, find_direct_lis, find_unique_descendant_by_attrs, find_unique_element_by_id,
     find_unique_script_json, find_unique_start_tag_by_id,
 };
-use crate::json::{JsonNode, JsonObject, parse_json};
+use crate::json::{JsonKind, JsonNode, JsonObject, parse_json};
+use crate::models::{
+    IconInfo, MemoryEntry, MemoryRecord, MemoryTagEncoding, PersonalityEntry,
+    PersonalityKeywordRecord, SkillEntry, StatusField, StatusRank, SubIconInfo, VoiceState,
+    classify_skill, duplicate_skill_ids,
+};
 use crate::span::{ByteSpan, PatchPlan};
 
 /// Maximum accepted HTML input size (64 MiB).
@@ -140,27 +145,6 @@ impl ProfileField {
     }
 }
 
-const STATUS_FIELDS: [(&str, &str); 6] = [
-    ("strength", "Strength"),
-    ("endurance", "Endurance"),
-    ("intelligence", "Intelligence"),
-    ("mentalStrength", "Willpower"),
-    ("agility", "Agility"),
-    ("luck", "Luck"),
-];
-
-fn status_rank_level(rank: &str) -> Option<usize> {
-    match rank {
-        "E" => Some(1),
-        "D" => Some(2),
-        "C" => Some(3),
-        "B" => Some(4),
-        "A" => Some(5),
-        "S" => Some(6),
-        _ => None,
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
     None,
@@ -236,20 +220,51 @@ impl DiagnosticBaseline {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+struct NameSlot {
+    json_value_span: ByteSpan,
+    html_content_span: ByteSpan,
+    value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct ProfileFieldSlot {
     json_value_span: ByteSpan,
     html_content_span: ByteSpan,
     value: String,
 }
 
-/// Loaded, verified character sheet retaining immutable original bytes and byte spans.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StatusFieldSlot {
+    json_value_span: ByteSpan,
+    rank_content_span: ByteSpan,
+    gauge_li_spans: [ByteSpan; 6],
+    rank: StatusRank,
+}
+
+/// Loaded, verified character sheet retaining immutable original bytes and byte spans across all 9 sections.
 #[derive(Debug, Clone)]
 pub struct CharacterSheet {
     raw: OriginalBytes,
     format_version: Option<String>,
     whole_sheet_read_only: bool,
     diagnostic_baseline: DiagnosticBaseline,
+    name_slot: Option<NameSlot>,
     profile_slots: BTreeMap<ProfileField, ProfileFieldSlot>,
+    status_slots: BTreeMap<StatusField, StatusFieldSlot>,
+    status_charm: Option<String>,
+    icon_info: Option<IconInfo>,
+    skills: Vec<SkillEntry>,
+    skills_array_span: Option<ByteSpan>,
+    vacant_skill_li_spans: Vec<ByteSpan>,
+    personalities: Vec<PersonalityEntry>,
+    personalities_array_span: Option<ByteSpan>,
+    personality_li_content_spans: Vec<ByteSpan>,
+    memories: Vec<MemoryEntry>,
+    memories_array_span: Option<ByteSpan>,
+    memory_li_spans: Vec<ByteSpan>,
+    voice_state: VoiceState,
+    sub_icons: Vec<SubIconInfo>,
+    has_sub_icons_key: bool,
 }
 
 impl CharacterSheet {
@@ -277,8 +292,52 @@ impl CharacterSheet {
         !self.whole_sheet_read_only && self.diagnostic_baseline.section(section).editable
     }
 
+    pub fn name_value(&self) -> Option<&str> {
+        self.name_slot.as_ref().map(|s| s.value.as_str())
+    }
+
     pub fn profile_value(&self, field: ProfileField) -> Option<&str> {
         self.profile_slots.get(&field).map(|s| s.value.as_str())
+    }
+
+    pub fn status_rank(&self, field: StatusField) -> Option<StatusRank> {
+        self.status_slots.get(&field).map(|s| s.rank)
+    }
+
+    pub fn status_charm(&self) -> Option<&str> {
+        self.status_charm.as_deref()
+    }
+
+    pub fn icon_info(&self) -> Option<&IconInfo> {
+        self.icon_info.as_ref()
+    }
+
+    pub fn skills(&self) -> &[SkillEntry] {
+        &self.skills
+    }
+
+    pub fn vacant_skill_slot_count(&self) -> usize {
+        self.vacant_skill_li_spans.len()
+    }
+
+    pub fn personalities(&self) -> &[PersonalityEntry] {
+        &self.personalities
+    }
+
+    pub fn memories(&self) -> &[MemoryEntry] {
+        &self.memories
+    }
+
+    pub fn voice_state(&self) -> &VoiceState {
+        &self.voice_state
+    }
+
+    pub fn sub_icons(&self) -> &[SubIconInfo] {
+        &self.sub_icons
+    }
+
+    pub fn has_sub_icons_key(&self) -> bool {
+        self.has_sub_icons_key
     }
 }
 
@@ -449,20 +508,24 @@ pub fn load_character_sheet(raw_vec: Vec<u8>) -> Result<CharacterSheet, CoreErro
 
     let mut sections = Vec::with_capacity(9);
 
+    let script_offset = script_span.content.start();
+
     // 1. name
-    sections.push(diagnose_name(
+    let (name_diag, name_slot) = diagnose_name(
         raw_bytes,
         json_bytes,
+        script_offset,
         data_obj,
         whole_code,
         whole_reason,
-    ));
+    )?;
+    sections.push(name_diag);
 
     // 2. profile
     let (profile_diag, profile_slots) = diagnose_profile(
         raw_bytes,
         json_bytes,
-        script_span.content.start(),
+        script_offset,
         data_obj,
         whole_code,
         whole_reason,
@@ -470,74 +533,89 @@ pub fn load_character_sheet(raw_vec: Vec<u8>) -> Result<CharacterSheet, CoreErro
     sections.push(profile_diag);
 
     // 3. status
-    sections.push(diagnose_status(
+    let (status_diag, status_slots, status_charm) = diagnose_status(
         raw_bytes,
         json_bytes,
+        script_offset,
         data_obj,
         whole_code,
         whole_reason,
-    ));
+    )?;
+    sections.push(status_diag);
 
     // 4. icon
-    sections.push(diagnose_icon(
-        raw_bytes,
-        json_bytes,
-        data_obj,
-        whole_code,
-        whole_reason,
-    ));
+    let (icon_diag, icon_info) =
+        diagnose_icon(raw_bytes, json_bytes, data_obj, whole_code, whole_reason);
+    sections.push(icon_diag);
 
     // 5. skills
-    sections.push(diagnose_skills(
+    let (skills_diag, skills, skills_array_span, vacant_skill_li_spans) = diagnose_skills(
         raw_bytes,
         json_bytes,
+        script_offset,
         data_obj,
         skills_arr,
         &skills_ul_span,
         whole_code,
         whole_reason,
-    ));
+    )?;
+    sections.push(skills_diag);
 
     // 6. personalities (independent of skills read-only per ADR 0016!)
-    sections.push(diagnose_personalities(
-        raw_bytes,
-        json_bytes,
-        data_obj,
-        whole_code,
-        whole_reason,
-    ));
+    let (personalities_diag, personalities, personalities_array_span, personality_li_content_spans) =
+        diagnose_personalities(
+            raw_bytes,
+            json_bytes,
+            script_offset,
+            data_obj,
+            whole_code,
+            whole_reason,
+        )?;
+    sections.push(personalities_diag);
 
     // 7. memories
-    sections.push(diagnose_memories(
+    let (memories_diag, memories, memories_array_span, memory_li_spans) = diagnose_memories(
         raw_bytes,
         json_bytes,
+        script_offset,
         data_obj,
         whole_code,
         whole_reason,
-    ));
+    )?;
+    sections.push(memories_diag);
 
     // 8. voiceId
-    sections.push(diagnose_voice_id(
-        json_bytes,
-        data_obj,
-        whole_code,
-        whole_reason,
-    ));
+    let (voice_diag, voice_state) =
+        diagnose_voice_id(json_bytes, data_obj, whole_code, whole_reason);
+    sections.push(voice_diag);
 
     // 9. subIcons
-    sections.push(diagnose_sub_icons(
-        json_bytes,
-        data_obj,
-        whole_code,
-        whole_reason,
-    ));
+    let (sub_icons_diag, sub_icons, has_sub_icons_key) =
+        diagnose_sub_icons(json_bytes, data_obj, whole_code, whole_reason);
+    sections.push(sub_icons_diag);
 
     Ok(CharacterSheet {
         raw,
         format_version,
         whole_sheet_read_only,
         diagnostic_baseline: DiagnosticBaseline { sections },
+        name_slot,
         profile_slots,
+        status_slots,
+        status_charm,
+        icon_info,
+        skills,
+        skills_array_span,
+        vacant_skill_li_spans,
+        personalities,
+        personalities_array_span,
+        personality_li_content_spans,
+        memories,
+        memories_array_span,
+        memory_li_spans,
+        voice_state,
+        sub_icons,
+        has_sub_icons_key,
     })
 }
 
@@ -710,10 +788,11 @@ fn make_whole_ro_section(
 fn diagnose_name(
     raw_html: &[u8],
     json_bytes: &[u8],
+    script_content_offset: usize,
     data_obj: &JsonObject,
     whole_code: Option<&str>,
     whole_reason: &str,
-) -> SectionDiagnostic {
+) -> Result<(SectionDiagnostic, Option<NameSlot>), CoreError> {
     let field_json = data_field_bytes(json_bytes, data_obj, "name");
     let name_elem = find_unique_element_by_id(raw_html, "name-value", None).ok();
     let html_bytes = name_elem
@@ -722,7 +801,8 @@ fn diagnose_name(
         .map(ToOwned::to_owned)
         .unwrap_or_default();
 
-    let json_val = data_obj.get("name").and_then(|m| m.value.as_str());
+    let name_member = data_obj.get("name");
+    let json_val = name_member.and_then(|m| m.value.as_str());
     let dup = section_has_dup_key(data_obj, "name");
     let displayed = name_elem
         .as_ref()
@@ -735,76 +815,102 @@ fn diagnose_name(
     };
 
     if let Some(code) = whole_code {
-        return make_whole_ro_section(
-            SectionName::Name,
-            WholeRoContext {
-                code,
-                reason: whole_reason,
-            },
-            field_json,
-            html_bytes,
-            (None, None),
-            Some(pos_ok),
-        );
+        return Ok((
+            make_whole_ro_section(
+                SectionName::Name,
+                WholeRoContext {
+                    code,
+                    reason: whole_reason,
+                },
+                field_json,
+                html_bytes,
+                (None, None),
+                Some(pos_ok),
+            ),
+            None,
+        ));
     }
 
     if dup {
-        return SectionDiagnostic {
-            section: SectionName::Name,
-            editable: false,
-            diagnostic_codes: vec!["duplicate-key".to_owned()],
-            severity: Severity::Error,
-            json_count: None,
-            html_count: None,
-            position_consistent: Some(pos_ok),
-            json_bytes: field_json,
-            html_bytes,
-            read_only_reason: "duplicate-key".to_owned(),
-        };
+        return Ok((
+            SectionDiagnostic {
+                section: SectionName::Name,
+                editable: false,
+                diagnostic_codes: vec!["duplicate-key".to_owned()],
+                severity: Severity::Error,
+                json_count: None,
+                html_count: None,
+                position_consistent: Some(pos_ok),
+                json_bytes: field_json,
+                html_bytes,
+                read_only_reason: "duplicate-key".to_owned(),
+            },
+            None,
+        ));
     }
 
-    if json_val.is_none() {
-        return SectionDiagnostic {
-            section: SectionName::Name,
-            editable: false,
-            diagnostic_codes: vec!["invalid-json-section".to_owned()],
-            severity: Severity::Error,
-            json_count: None,
-            html_count: None,
-            position_consistent: Some(false),
-            json_bytes: field_json,
-            html_bytes,
-            read_only_reason: "data.name has an unsupported type".to_owned(),
-        };
-    }
+    let Some(val) = json_val else {
+        return Ok((
+            SectionDiagnostic {
+                section: SectionName::Name,
+                editable: false,
+                diagnostic_codes: vec!["invalid-json-section".to_owned()],
+                severity: Severity::Error,
+                json_count: None,
+                html_count: None,
+                position_consistent: Some(false),
+                json_bytes: field_json,
+                html_bytes,
+                read_only_reason: "data.name has an unsupported type".to_owned(),
+            },
+            None,
+        ));
+    };
 
     if !pos_ok {
-        return SectionDiagnostic {
-            section: SectionName::Name,
-            editable: false,
-            diagnostic_codes: vec!["json-html-mismatch".to_owned()],
-            severity: Severity::Error,
-            json_count: None,
-            html_count: None,
-            position_consistent: Some(false),
-            json_bytes: field_json,
-            html_bytes,
-            read_only_reason: "JSON and HTML name values do not match".to_owned(),
-        };
+        return Ok((
+            SectionDiagnostic {
+                section: SectionName::Name,
+                editable: false,
+                diagnostic_codes: vec!["json-html-mismatch".to_owned()],
+                severity: Severity::Error,
+                json_count: None,
+                html_count: None,
+                position_consistent: Some(false),
+                json_bytes: field_json,
+                html_bytes,
+                read_only_reason: "JSON and HTML name values do not match".to_owned(),
+            },
+            None,
+        ));
     }
 
-    SectionDiagnostic {
-        section: SectionName::Name,
-        editable: true,
-        diagnostic_codes: Vec::new(),
-        severity: Severity::None,
-        json_count: None,
-        html_count: None,
-        position_consistent: Some(true),
-        json_bytes: field_json,
-        html_bytes,
-        read_only_reason: String::new(),
-    }
+    let abs_json_span = name_member
+        .expect("name_member present when json_val is Some")
+        .value
+        .span
+        .offset_by(script_content_offset, raw_html.len())?;
+    let slot = name_elem.map(|e| NameSlot {
+        json_value_span: abs_json_span,
+        html_content_span: e.content,
+        value: val.to_owned(),
+    });
+
+    Ok((
+        SectionDiagnostic {
+            section: SectionName::Name,
+            editable: true,
+            diagnostic_codes: Vec::new(),
+            severity: Severity::None,
+            json_count: None,
+            html_count: None,
+            position_consistent: Some(true),
+            json_bytes: field_json,
+            html_bytes,
+            read_only_reason: String::new(),
+        },
+        slot,
+    ))
 }
 
 fn diagnose_profile(
@@ -1001,10 +1107,18 @@ fn diagnose_profile(
 fn diagnose_status(
     raw_html: &[u8],
     json_bytes: &[u8],
+    script_content_offset: usize,
     data_obj: &JsonObject,
     whole_code: Option<&str>,
     whole_reason: &str,
-) -> SectionDiagnostic {
+) -> Result<
+    (
+        SectionDiagnostic,
+        BTreeMap<StatusField, StatusFieldSlot>,
+        Option<String>,
+    ),
+    CoreError,
+> {
     let field_json = data_field_bytes(json_bytes, data_obj, "status");
     let abilities_ul = find_unique_element_by_id(raw_html, "abilities-value", Some("ul")).ok();
     let html_bytes = abilities_ul
@@ -1015,59 +1129,71 @@ fn diagnose_status(
 
     let dup = section_has_dup_key(data_obj, "status");
     let status_obj = data_obj.get("status").and_then(|m| m.value.as_object());
+    let charm = status_obj
+        .and_then(|sobj| sobj.get("charm"))
+        .and_then(|m| m.value.as_str())
+        .map(str::to_owned);
     let json_valid = status_obj.is_some_and(|sobj| {
-        sobj.get("charm").and_then(|m| m.value.as_str()).is_some()
-            && STATUS_FIELDS.iter().all(|&(k, _)| {
-                sobj.get(k)
+        charm.is_some()
+            && StatusField::ALL.iter().all(|&f| {
+                sobj.get(f.json_key())
                     .and_then(|m| m.value.as_str())
-                    .and_then(status_rank_level)
+                    .and_then(StatusRank::parse)
                     .is_some()
             })
     });
 
+    let mut slots = BTreeMap::new();
     let mut pos_ok = false;
     let mut reason = String::new();
     if json_valid && let (Some(sobj), Some(ul)) = (status_obj, abilities_ul.as_ref()) {
         match find_direct_lis(raw_html, ul) {
-            Ok(rows) if rows.len() == STATUS_FIELDS.len() => {
+            Ok(rows) if rows.len() == StatusField::ALL.len() => {
                 pos_ok = true;
-                for (idx, &(key, label)) in STATUS_FIELDS.iter().enumerate() {
-                    let rank = sobj
-                        .get(key)
-                        .and_then(|m| m.value.as_str())
-                        .unwrap_or_default();
-                    let expected_active = status_rank_level(rank).unwrap_or(0);
+                for (idx, &field) in StatusField::ALL.iter().enumerate() {
+                    let member = sobj.get(field.json_key()).expect("validated above");
+                    let rank = member
+                        .value
+                        .as_str()
+                        .and_then(StatusRank::parse)
+                        .expect("validated above");
+                    let expected_active = rank.active_count();
                     let row = &rows[idx];
                     let label_ok = find_unique_descendant_by_attrs(
                         raw_html,
                         row,
                         "span",
-                        &[("class", "ability-label"), ("data-i18n-key", label)],
+                        &[
+                            ("class", "ability-label"),
+                            ("data-i18n-key", field.i18n_key()),
+                        ],
                     )
                     .ok()
                     .and_then(|s| s.content.slice(raw_html).ok())
                     .and_then(decode_plain_html_text)
                     .is_some();
-                    let rank_ok = find_unique_descendant_by_attrs(
+                    let rank_span = find_unique_descendant_by_attrs(
                         raw_html,
                         row,
                         "span",
                         &[("class", "parameter-rank")],
                     )
-                    .ok()
-                    .and_then(|s| s.content.slice(raw_html).ok())
-                    .and_then(decode_plain_html_text)
-                    .as_deref()
-                        == Some(rank);
-                    let gauge_ok = find_unique_descendant_by_attrs(
+                    .ok();
+                    let rank_ok = rank_span
+                        .as_ref()
+                        .and_then(|s| s.content.slice(raw_html).ok())
+                        .and_then(decode_plain_html_text)
+                        .as_deref()
+                        == Some(rank.as_str());
+                    let gauge_lis = find_unique_descendant_by_attrs(
                         raw_html,
                         row,
                         "ul",
                         &[("class", "parameter-block")],
                     )
                     .ok()
-                    .and_then(|g| find_direct_lis(raw_html, &g).ok())
-                    .is_some_and(|glis| {
+                    .and_then(|g| find_direct_lis(raw_html, &g).ok());
+                    let gauge_ok = gauge_lis.as_ref().is_some_and(|glis| {
                         glis.len() == 6
                             && glis.iter().enumerate().all(|(i, li)| {
                                 let is_active = li
@@ -1079,15 +1205,37 @@ fn diagnose_status(
                     });
                     if !(label_ok && rank_ok && gauge_ok) {
                         pos_ok = false;
-                        reason = format!("status mismatch for {key}");
+                        reason = format!("status mismatch for {}", field.json_key());
                         break;
                     }
+                    let abs_json_span = member
+                        .value
+                        .span
+                        .offset_by(script_content_offset, raw_html.len())?;
+                    let glis = gauge_lis.expect("validated");
+                    let gauge_li_spans = [
+                        glis[0].full,
+                        glis[1].full,
+                        glis[2].full,
+                        glis[3].full,
+                        glis[4].full,
+                        glis[5].full,
+                    ];
+                    slots.insert(
+                        field,
+                        StatusFieldSlot {
+                            json_value_span: abs_json_span,
+                            rank_content_span: rank_span.expect("validated").content,
+                            gauge_li_spans,
+                            rank,
+                        },
+                    );
                 }
             }
             Ok(rows) => {
                 reason = format!(
                     "status count mismatch: expected {}, found {}",
-                    STATUS_FIELDS.len(),
+                    StatusField::ALL.len(),
                     rows.len()
                 );
             }
@@ -1099,73 +1247,97 @@ fn diagnose_status(
         reason = "could not locate ul#abilities-value".to_owned();
     }
 
+    if !pos_ok {
+        slots.clear();
+    }
+
     if let Some(code) = whole_code {
-        return make_whole_ro_section(
-            SectionName::Status,
-            WholeRoContext {
-                code,
-                reason: whole_reason,
-            },
-            field_json,
-            html_bytes,
-            (None, None),
-            Some(pos_ok),
-        );
+        return Ok((
+            make_whole_ro_section(
+                SectionName::Status,
+                WholeRoContext {
+                    code,
+                    reason: whole_reason,
+                },
+                field_json,
+                html_bytes,
+                (None, None),
+                Some(pos_ok),
+            ),
+            BTreeMap::new(),
+            charm,
+        ));
     }
     if dup {
-        return SectionDiagnostic {
-            section: SectionName::Status,
-            editable: false,
-            diagnostic_codes: vec!["duplicate-key".to_owned()],
-            severity: Severity::Error,
-            json_count: None,
-            html_count: None,
-            position_consistent: Some(pos_ok),
-            json_bytes: field_json,
-            html_bytes,
-            read_only_reason: "duplicate-key".to_owned(),
-        };
+        return Ok((
+            SectionDiagnostic {
+                section: SectionName::Status,
+                editable: false,
+                diagnostic_codes: vec!["duplicate-key".to_owned()],
+                severity: Severity::Error,
+                json_count: None,
+                html_count: None,
+                position_consistent: Some(pos_ok),
+                json_bytes: field_json,
+                html_bytes,
+                read_only_reason: "duplicate-key".to_owned(),
+            },
+            BTreeMap::new(),
+            charm,
+        ));
     }
     if !json_valid {
-        return SectionDiagnostic {
-            section: SectionName::Status,
-            editable: false,
-            diagnostic_codes: vec!["invalid-json-section".to_owned()],
-            severity: Severity::Error,
-            json_count: None,
-            html_count: None,
-            position_consistent: Some(false),
-            json_bytes: field_json,
-            html_bytes,
-            read_only_reason: "data.status has an unsupported type".to_owned(),
-        };
+        return Ok((
+            SectionDiagnostic {
+                section: SectionName::Status,
+                editable: false,
+                diagnostic_codes: vec!["invalid-json-section".to_owned()],
+                severity: Severity::Error,
+                json_count: None,
+                html_count: None,
+                position_consistent: Some(false),
+                json_bytes: field_json,
+                html_bytes,
+                read_only_reason: "data.status has an unsupported type".to_owned(),
+            },
+            BTreeMap::new(),
+            charm,
+        ));
     }
     if !pos_ok {
-        return SectionDiagnostic {
+        return Ok((
+            SectionDiagnostic {
+                section: SectionName::Status,
+                editable: false,
+                diagnostic_codes: vec!["json-html-mismatch".to_owned()],
+                severity: Severity::Error,
+                json_count: None,
+                html_count: None,
+                position_consistent: Some(false),
+                json_bytes: field_json,
+                html_bytes,
+                read_only_reason: reason,
+            },
+            BTreeMap::new(),
+            charm,
+        ));
+    }
+    Ok((
+        SectionDiagnostic {
             section: SectionName::Status,
-            editable: false,
-            diagnostic_codes: vec!["json-html-mismatch".to_owned()],
-            severity: Severity::Error,
+            editable: true,
+            diagnostic_codes: Vec::new(),
+            severity: Severity::None,
             json_count: None,
             html_count: None,
-            position_consistent: Some(false),
+            position_consistent: Some(true),
             json_bytes: field_json,
             html_bytes,
-            read_only_reason: reason,
-        };
-    }
-    SectionDiagnostic {
-        section: SectionName::Status,
-        editable: true,
-        diagnostic_codes: Vec::new(),
-        severity: Severity::None,
-        json_count: None,
-        html_count: None,
-        position_consistent: Some(true),
-        json_bytes: field_json,
-        html_bytes,
-        read_only_reason: String::new(),
-    }
+            read_only_reason: String::new(),
+        },
+        slots,
+        charm,
+    ))
 }
 
 fn diagnose_icon(
@@ -1174,7 +1346,7 @@ fn diagnose_icon(
     data_obj: &JsonObject,
     whole_code: Option<&str>,
     whole_reason: &str,
-) -> SectionDiagnostic {
+) -> (SectionDiagnostic, Option<IconInfo>) {
     let field_json = data_field_bytes(json_bytes, data_obj, "icon");
     let img = find_unique_start_tag_by_id(raw_html, "icon-value", "img").ok();
     let html_bytes = img
@@ -1192,6 +1364,13 @@ fn diagnose_icon(
         .and_then(|o| o.get("dataUri"))
         .and_then(|m| m.value.as_str());
     let json_valid = mime.is_some() && data_uri.is_some();
+    let info = match (mime, data_uri) {
+        (Some(m), Some(u)) => Some(IconInfo {
+            mime: m.to_owned(),
+            data_uri: u.to_owned(),
+        }),
+        _ => None,
+    };
 
     let pos_ok = match (data_uri, img.as_ref()) {
         (Some(uri), Some(tag)) => tag.attrs.get("src").map(String::as_str) == Some(uri),
@@ -1199,72 +1378,87 @@ fn diagnose_icon(
     };
 
     if let Some(code) = whole_code {
-        return make_whole_ro_section(
-            SectionName::Icon,
-            WholeRoContext {
-                code,
-                reason: whole_reason,
-            },
-            field_json,
-            html_bytes,
-            (None, None),
-            Some(pos_ok),
+        return (
+            make_whole_ro_section(
+                SectionName::Icon,
+                WholeRoContext {
+                    code,
+                    reason: whole_reason,
+                },
+                field_json,
+                html_bytes,
+                (None, None),
+                Some(pos_ok),
+            ),
+            info,
         );
     }
     if dup {
-        return SectionDiagnostic {
-            section: SectionName::Icon,
-            editable: false,
-            diagnostic_codes: vec!["duplicate-key".to_owned()],
-            severity: Severity::Error,
-            json_count: None,
-            html_count: None,
-            position_consistent: Some(pos_ok),
-            json_bytes: field_json,
-            html_bytes,
-            read_only_reason: "duplicate-key".to_owned(),
-        };
+        return (
+            SectionDiagnostic {
+                section: SectionName::Icon,
+                editable: false,
+                diagnostic_codes: vec!["duplicate-key".to_owned()],
+                severity: Severity::Error,
+                json_count: None,
+                html_count: None,
+                position_consistent: Some(pos_ok),
+                json_bytes: field_json,
+                html_bytes,
+                read_only_reason: "duplicate-key".to_owned(),
+            },
+            info,
+        );
     }
     if !json_valid {
-        return SectionDiagnostic {
-            section: SectionName::Icon,
-            editable: false,
-            diagnostic_codes: vec!["invalid-json-section".to_owned()],
-            severity: Severity::Error,
-            json_count: None,
-            html_count: None,
-            position_consistent: Some(false),
-            json_bytes: field_json,
-            html_bytes,
-            read_only_reason: "data.icon has an unsupported type".to_owned(),
-        };
+        return (
+            SectionDiagnostic {
+                section: SectionName::Icon,
+                editable: false,
+                diagnostic_codes: vec!["invalid-json-section".to_owned()],
+                severity: Severity::Error,
+                json_count: None,
+                html_count: None,
+                position_consistent: Some(false),
+                json_bytes: field_json,
+                html_bytes,
+                read_only_reason: "data.icon has an unsupported type".to_owned(),
+            },
+            info,
+        );
     }
     if !pos_ok {
-        return SectionDiagnostic {
+        return (
+            SectionDiagnostic {
+                section: SectionName::Icon,
+                editable: false,
+                diagnostic_codes: vec!["json-html-mismatch".to_owned()],
+                severity: Severity::Error,
+                json_count: None,
+                html_count: None,
+                position_consistent: Some(false),
+                json_bytes: field_json,
+                html_bytes,
+                read_only_reason: "JSON and HTML icon src do not match".to_owned(),
+            },
+            info,
+        );
+    }
+    (
+        SectionDiagnostic {
             section: SectionName::Icon,
-            editable: false,
-            diagnostic_codes: vec!["json-html-mismatch".to_owned()],
-            severity: Severity::Error,
+            editable: true,
+            diagnostic_codes: Vec::new(),
+            severity: Severity::None,
             json_count: None,
             html_count: None,
-            position_consistent: Some(false),
+            position_consistent: Some(true),
             json_bytes: field_json,
             html_bytes,
-            read_only_reason: "JSON and HTML icon src do not match".to_owned(),
-        };
-    }
-    SectionDiagnostic {
-        section: SectionName::Icon,
-        editable: true,
-        diagnostic_codes: Vec::new(),
-        severity: Severity::None,
-        json_count: None,
-        html_count: None,
-        position_consistent: Some(true),
-        json_bytes: field_json,
-        html_bytes,
-        read_only_reason: String::new(),
-    }
+            read_only_reason: String::new(),
+        },
+        info,
+    )
 }
 
 fn is_vacant_li(raw_html: &[u8], li: &ElementSpan) -> bool {
@@ -1284,15 +1478,25 @@ fn is_vacant_li(raw_html: &[u8], li: &ElementSpan) -> bool {
     trimmed.is_empty() || trimmed == "&nbsp;" || trimmed == "\u{00A0}"
 }
 
+#[allow(clippy::too_many_arguments)]
 fn diagnose_skills(
     raw_html: &[u8],
     json_bytes: &[u8],
+    script_content_offset: usize,
     data_obj: &JsonObject,
     skills_arr: &[JsonNode],
     skills_ul: &ElementSpan,
     whole_code: Option<&str>,
     whole_reason: &str,
-) -> SectionDiagnostic {
+) -> Result<
+    (
+        SectionDiagnostic,
+        Vec<SkillEntry>,
+        Option<ByteSpan>,
+        Vec<ByteSpan>,
+    ),
+    CoreError,
+> {
     let field_json = data_field_bytes(json_bytes, data_obj, "skills");
     let html_bytes = skills_ul
         .full
@@ -1300,6 +1504,15 @@ fn diagnose_skills(
         .map(ToOwned::to_owned)
         .unwrap_or_default();
     let dup = section_has_dup_key(data_obj, "skills");
+
+    let skills_array_span = data_obj
+        .get("skills")
+        .map(|m| {
+            m.value
+                .span
+                .offset_by(script_content_offset, raw_html.len())
+        })
+        .transpose()?;
 
     let (lis, lis_ok) = match find_direct_lis(raw_html, skills_ul) {
         Ok(v) => (v, true),
@@ -1314,7 +1527,8 @@ fn diagnose_skills(
             .iter()
             .all(|li| is_vacant_li(raw_html, li));
 
-    let mut pos_ok = lis_ok && html_count >= json_count && trailing_vacant;
+    let counts_ok = lis_ok && html_count >= json_count && trailing_vacant;
+    let mut pos_ok = counts_ok;
     let mut reason = if !pos_ok {
         format!(
             "skill count mismatch: JSON has {json_count}, HTML has {html_count} direct li elements"
@@ -1323,22 +1537,39 @@ fn diagnose_skills(
         String::new()
     };
 
-    if pos_ok {
-        for (idx, skill_node) in skills_arr.iter().enumerate() {
-            let Some(sobj) = skill_node.as_object() else {
-                pos_ok = false;
-                reason = "skill entry is not an object".to_owned();
-                break;
-            };
+    let dup_ids = duplicate_skill_ids(skills_arr.iter().map(|n| {
+        n.as_object()
+            .and_then(|o| o.get("id"))
+            .and_then(|m| m.value.as_str())
+    }));
+
+    let mut entries = Vec::with_capacity(skills_arr.len());
+    for (idx, skill_node) in skills_arr.iter().enumerate() {
+        let Some(sobj) = skill_node.as_object() else {
+            pos_ok = false;
+            reason = "skill entry is not an object".to_owned();
+            continue;
+        };
+        let id_node = sobj.get("id").map(|m| &m.value);
+        let name_node = sobj.get("name").map(|m| &m.value);
+        let desc_node = sobj.get("description").map(|m| &m.value);
+        let type_node = sobj.get("type").map(|m| &m.value);
+        let key_node = sobj.get("key").map(|m| &m.value);
+
+        let id_str = id_node.and_then(|n| n.as_str());
+        let name_str = name_node.and_then(|n| n.as_str());
+        let desc_str = desc_node.and_then(|n| n.as_str());
+        let type_str = type_node.and_then(|n| n.as_str());
+        let key_str = key_node.and_then(|n| n.as_str());
+
+        let is_null_or_str = |n: Option<&JsonNode>| {
+            n.is_none_or(|v| matches!(v.kind, JsonKind::Null | JsonKind::String { .. }))
+        };
+
+        let (entry_pos_ok, html_li_span) = if counts_ok && idx < lis.len() {
             let li = &lis[idx];
-            let json_name = sobj
-                .get("name")
-                .and_then(|m| m.value.as_str())
-                .unwrap_or("");
-            let json_desc = sobj
-                .get("description")
-                .and_then(|m| m.value.as_str())
-                .unwrap_or("");
+            let json_name = name_str.unwrap_or("");
+            let json_desc = desc_str.unwrap_or("");
             let html_text = li
                 .content
                 .slice(raw_html)
@@ -1346,8 +1577,6 @@ fn diagnose_skills(
                 .and_then(decode_plain_html_text);
             let html_title = li.attrs.get("data-skill-name").map(String::as_str);
             let html_desc = li.attrs.get("data-skill-description").map(String::as_str);
-
-            // Empty slot or matching skill attributes/text
             let empty_json = json_name.is_empty() && json_desc.is_empty();
             let empty_li = is_vacant_li(raw_html, li);
             let matched = if empty_json && empty_li {
@@ -1359,76 +1588,148 @@ fn diagnose_skills(
             } else {
                 false
             };
-            if !matched {
-                pos_ok = false;
+            (matched, Some(li.full))
+        } else {
+            (false, None)
+        };
+
+        if !entry_pos_ok {
+            pos_ok = false;
+            if reason.is_empty() {
                 reason = "JSON and HTML skill entries do not safely match by position".to_owned();
-                break;
             }
         }
+
+        let id_is_dup = id_str.is_some_and(|s| dup_ids.contains_key(s));
+        let classification = classify_skill(
+            id_str,
+            id_str.is_some(),
+            name_str,
+            is_null_or_str(name_node),
+            desc_str,
+            is_null_or_str(desc_node),
+            type_str,
+            is_null_or_str(type_node),
+            key_str,
+            is_null_or_str(key_node),
+            entry_pos_ok,
+            id_is_dup,
+        );
+
+        let abs_obj_span = skill_node
+            .span
+            .offset_by(script_content_offset, raw_html.len())?;
+        entries.push(SkillEntry {
+            index: idx,
+            id: id_str.map(str::to_owned),
+            name: name_str.map(str::to_owned),
+            description: desc_str.map(str::to_owned),
+            skill_type: type_str.map(str::to_owned),
+            key: key_str.map(str::to_owned),
+            has_key_field: key_node.is_some(),
+            classification,
+            json_object_span: abs_obj_span,
+            html_li_span,
+        });
     }
 
+    let vacant_li_spans = if counts_ok {
+        lis[json_count..].iter().map(|li| li.full).collect()
+    } else {
+        Vec::new()
+    };
+
     if let Some(code) = whole_code {
-        return make_whole_ro_section(
-            SectionName::Skills,
-            WholeRoContext {
-                code,
-                reason: whole_reason,
-            },
-            field_json,
-            html_bytes,
-            (Some(json_count), Some(html_count)),
-            Some(pos_ok),
-        );
+        return Ok((
+            make_whole_ro_section(
+                SectionName::Skills,
+                WholeRoContext {
+                    code,
+                    reason: whole_reason,
+                },
+                field_json,
+                html_bytes,
+                (Some(json_count), Some(html_count)),
+                Some(pos_ok),
+            ),
+            entries,
+            skills_array_span,
+            vacant_li_spans,
+        ));
     }
     if dup {
-        return SectionDiagnostic {
-            section: SectionName::Skills,
-            editable: false,
-            diagnostic_codes: vec!["duplicate-key".to_owned()],
-            severity: Severity::Error,
-            json_count: Some(json_count),
-            html_count: Some(html_count),
-            position_consistent: Some(pos_ok),
-            json_bytes: field_json,
-            html_bytes,
-            read_only_reason: "duplicate-key".to_owned(),
-        };
+        return Ok((
+            SectionDiagnostic {
+                section: SectionName::Skills,
+                editable: false,
+                diagnostic_codes: vec!["duplicate-key".to_owned()],
+                severity: Severity::Error,
+                json_count: Some(json_count),
+                html_count: Some(html_count),
+                position_consistent: Some(pos_ok),
+                json_bytes: field_json,
+                html_bytes,
+                read_only_reason: "duplicate-key".to_owned(),
+            },
+            entries,
+            skills_array_span,
+            vacant_li_spans,
+        ));
     }
     if !pos_ok {
-        return SectionDiagnostic {
+        return Ok((
+            SectionDiagnostic {
+                section: SectionName::Skills,
+                editable: false,
+                diagnostic_codes: vec!["json-html-mismatch".to_owned()],
+                severity: Severity::Error,
+                json_count: Some(json_count),
+                html_count: Some(html_count),
+                position_consistent: Some(false),
+                json_bytes: field_json,
+                html_bytes,
+                read_only_reason: reason,
+            },
+            entries,
+            skills_array_span,
+            vacant_li_spans,
+        ));
+    }
+    Ok((
+        SectionDiagnostic {
             section: SectionName::Skills,
-            editable: false,
-            diagnostic_codes: vec!["json-html-mismatch".to_owned()],
-            severity: Severity::Error,
+            editable: true,
+            diagnostic_codes: Vec::new(),
+            severity: Severity::None,
             json_count: Some(json_count),
             html_count: Some(html_count),
-            position_consistent: Some(false),
+            position_consistent: Some(true),
             json_bytes: field_json,
             html_bytes,
-            read_only_reason: reason,
-        };
-    }
-    SectionDiagnostic {
-        section: SectionName::Skills,
-        editable: true,
-        diagnostic_codes: Vec::new(),
-        severity: Severity::None,
-        json_count: Some(json_count),
-        html_count: Some(html_count),
-        position_consistent: Some(true),
-        json_bytes: field_json,
-        html_bytes,
-        read_only_reason: String::new(),
-    }
+            read_only_reason: String::new(),
+        },
+        entries,
+        skills_array_span,
+        vacant_li_spans,
+    ))
 }
 
 fn diagnose_personalities(
     raw_html: &[u8],
     json_bytes: &[u8],
+    script_content_offset: usize,
     data_obj: &JsonObject,
     whole_code: Option<&str>,
     whole_reason: &str,
-) -> SectionDiagnostic {
+) -> Result<
+    (
+        SectionDiagnostic,
+        Vec<PersonalityEntry>,
+        Option<ByteSpan>,
+        Vec<ByteSpan>,
+    ),
+    CoreError,
+> {
     let field_json = data_field_bytes(json_bytes, data_obj, "personalities");
     let ul = find_unique_element_by_id(raw_html, "personality-value", Some("ul")).ok();
     let html_bytes = ul
@@ -1437,6 +1738,15 @@ fn diagnose_personalities(
         .map(ToOwned::to_owned)
         .unwrap_or_default();
     let dup = section_has_dup_key(data_obj, "personalities");
+
+    let array_span = data_obj
+        .get("personalities")
+        .map(|m| {
+            m.value
+                .span
+                .offset_by(script_content_offset, raw_html.len())
+        })
+        .transpose()?;
 
     let arr = data_obj
         .get("personalities")
@@ -1448,23 +1758,55 @@ fn diagnose_personalities(
         .and_then(|u| find_direct_lis(raw_html, u).ok())
         .unwrap_or_default();
     let html_count = lis.len();
+    let li_content_spans: Vec<ByteSpan> = lis.iter().map(|li| li.content).collect();
 
+    let mut entries = Vec::new();
+    let mut seen_ids = HashSet::new();
     let mut pos_ok = arr.is_some() && html_count == 6 && json_count <= 6;
     if pos_ok && let Some(items) = arr {
         for (idx, li) in lis.iter().enumerate() {
             if idx < items.len() {
-                let name = items[idx]
-                    .as_object()
-                    .and_then(|o| o.get("name"))
-                    .and_then(|m| m.value.as_str());
+                let Some(obj) = items[idx].as_object() else {
+                    pos_ok = false;
+                    break;
+                };
+                let id_val = obj
+                    .get("id")
+                    .filter(|m| matches!(m.value.kind, JsonKind::Number))
+                    .and_then(|m| m.value.span.slice(json_bytes).ok())
+                    .and_then(|s| std::str::from_utf8(s).ok())
+                    .and_then(|s| s.parse::<i64>().ok());
+                let name = obj.get("name").and_then(|m| m.value.as_str());
+                let kw_type = obj.get("type").and_then(|m| m.value.as_str());
+                let karma = obj.get("karma").and_then(|m| m.value.as_str());
                 let displayed = li
                     .content
                     .slice(raw_html)
                     .ok()
                     .and_then(decode_plain_html_text);
-                if name.is_none() || displayed.as_deref() != name {
-                    pos_ok = false;
-                    break;
+                match (id_val, name, kw_type, karma) {
+                    (Some(id), Some(n), Some(t), Some(k))
+                        if displayed.as_deref() == Some(n) && seen_ids.insert(id) =>
+                    {
+                        let abs_obj = items[idx]
+                            .span
+                            .offset_by(script_content_offset, raw_html.len())?;
+                        entries.push(PersonalityEntry {
+                            index: idx,
+                            keyword: PersonalityKeywordRecord {
+                                id,
+                                name: n.to_owned(),
+                                keyword_type: t.to_owned(),
+                                karma: k.to_owned(),
+                            },
+                            json_object_span: abs_obj,
+                            html_li_content_span: li.content,
+                        });
+                    }
+                    _ => {
+                        pos_ok = false;
+                        break;
+                    }
                 }
             } else if !is_vacant_li(raw_html, li) {
                 pos_ok = false;
@@ -1473,68 +1815,156 @@ fn diagnose_personalities(
         }
     }
 
+    if !pos_ok {
+        entries.clear();
+    }
+
     if let Some(code) = whole_code {
-        return make_whole_ro_section(
-            SectionName::Personalities,
-            WholeRoContext {
-                code,
-                reason: whole_reason,
-            },
-            field_json,
-            html_bytes,
-            (Some(json_count), Some(html_count)),
-            Some(pos_ok),
-        );
+        return Ok((
+            make_whole_ro_section(
+                SectionName::Personalities,
+                WholeRoContext {
+                    code,
+                    reason: whole_reason,
+                },
+                field_json,
+                html_bytes,
+                (Some(json_count), Some(html_count)),
+                Some(pos_ok),
+            ),
+            entries,
+            array_span,
+            li_content_spans,
+        ));
     }
     if dup {
-        return SectionDiagnostic {
-            section: SectionName::Personalities,
-            editable: false,
-            diagnostic_codes: vec!["duplicate-key".to_owned()],
-            severity: Severity::Error,
-            json_count: Some(json_count),
-            html_count: Some(html_count),
-            position_consistent: Some(pos_ok),
-            json_bytes: field_json,
-            html_bytes,
-            read_only_reason: "duplicate-key".to_owned(),
-        };
+        return Ok((
+            SectionDiagnostic {
+                section: SectionName::Personalities,
+                editable: false,
+                diagnostic_codes: vec!["duplicate-key".to_owned()],
+                severity: Severity::Error,
+                json_count: Some(json_count),
+                html_count: Some(html_count),
+                position_consistent: Some(pos_ok),
+                json_bytes: field_json,
+                html_bytes,
+                read_only_reason: "duplicate-key".to_owned(),
+            },
+            entries,
+            array_span,
+            li_content_spans,
+        ));
     }
     if !pos_ok {
-        return SectionDiagnostic {
+        return Ok((
+            SectionDiagnostic {
+                section: SectionName::Personalities,
+                editable: false,
+                diagnostic_codes: vec!["json-html-mismatch".to_owned()],
+                severity: Severity::Error,
+                json_count: Some(json_count),
+                html_count: Some(html_count),
+                position_consistent: Some(false),
+                json_bytes: field_json,
+                html_bytes,
+                read_only_reason: "性格キーワード欄を確認できません".to_owned(),
+            },
+            entries,
+            array_span,
+            li_content_spans,
+        ));
+    }
+    Ok((
+        SectionDiagnostic {
             section: SectionName::Personalities,
-            editable: false,
-            diagnostic_codes: vec!["json-html-mismatch".to_owned()],
-            severity: Severity::Error,
+            editable: true,
+            diagnostic_codes: Vec::new(),
+            severity: Severity::None,
             json_count: Some(json_count),
             html_count: Some(html_count),
-            position_consistent: Some(false),
+            position_consistent: Some(true),
             json_bytes: field_json,
             html_bytes,
-            read_only_reason: "性格キーワード欄を確認できません".to_owned(),
-        };
+            read_only_reason: String::new(),
+        },
+        entries,
+        array_span,
+        li_content_spans,
+    ))
+}
+
+fn parse_memory_record(obj: &JsonObject) -> Option<MemoryRecord> {
+    let is_placeholder = match obj.get("isPlaceholder").map(|m| &m.value.kind) {
+        Some(JsonKind::Bool(b)) => *b,
+        _ => return None,
+    };
+    let id = obj.get("id").and_then(|m| m.value.as_str())?;
+    let title = obj.get("title").and_then(|m| m.value.as_str())?;
+    let summary = obj.get("summary").and_then(|m| m.value.as_str())?;
+    let location = obj.get("location").and_then(|m| m.value.as_str())?;
+    let intent = obj.get("intent").and_then(|m| m.value.as_str())?;
+    let outcome = obj.get("outcome").and_then(|m| m.value.as_str())?;
+    let tags_arr = obj.get("tags").and_then(|m| m.value.as_array())?;
+    let mut tags = Vec::with_capacity(tags_arr.len());
+    for t in tags_arr {
+        tags.push(t.as_str()?.to_owned());
     }
-    SectionDiagnostic {
-        section: SectionName::Personalities,
-        editable: true,
-        diagnostic_codes: Vec::new(),
-        severity: Severity::None,
-        json_count: Some(json_count),
-        html_count: Some(html_count),
-        position_consistent: Some(true),
-        json_bytes: field_json,
-        html_bytes,
-        read_only_reason: String::new(),
+    if is_placeholder {
+        // Placeholder must have empty fields and empty tags
+        if !id.is_empty()
+            || !title.is_empty()
+            || !summary.is_empty()
+            || !location.is_empty()
+            || !intent.is_empty()
+            || !outcome.is_empty()
+            || !tags.is_empty()
+        {
+            return None;
+        }
+    } else if id.is_empty() {
+        return None;
     }
+    Some(MemoryRecord {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        summary: summary.to_owned(),
+        location: location.to_owned(),
+        intent: intent.to_owned(),
+        outcome: outcome.to_owned(),
+        tags,
+        is_placeholder,
+    })
+}
+
+fn match_memory_tags_attr(attr_val: &str, tags: &[String]) -> Option<MemoryTagEncoding> {
+    let json_encoded = encode_compact_json_string_array_for_attr(tags);
+    if attr_val == json_encoded {
+        return Some(MemoryTagEncoding::Json);
+    }
+    // Pipe-encoded form (ADR 0012): `"|".join(tags)` exact match
+    if attr_val == tags.join("|") {
+        return Some(MemoryTagEncoding::Pipe);
+    }
+    None
 }
 
 fn diagnose_memories(
     raw_html: &[u8],
     json_bytes: &[u8],
+    script_content_offset: usize,
     data_obj: &JsonObject,
     whole_code: Option<&str>,
     whole_reason: &str,
-) -> SectionDiagnostic {
+) -> Result<
+    (
+        SectionDiagnostic,
+        Vec<MemoryEntry>,
+        Option<ByteSpan>,
+        Vec<ByteSpan>,
+    ),
+    CoreError,
+> {
     let field_json = data_field_bytes(json_bytes, data_obj, "memories");
     let ul = find_unique_element_by_id(raw_html, "memories-value", Some("ul")).ok();
     let html_bytes = ul
@@ -1544,6 +1974,15 @@ fn diagnose_memories(
         .unwrap_or_default();
     let dup = section_has_dup_key(data_obj, "memories");
 
+    let array_span = data_obj
+        .get("memories")
+        .map(|m| {
+            m.value
+                .span
+                .offset_by(script_content_offset, raw_html.len())
+        })
+        .transpose()?;
+
     let arr = data_obj.get("memories").and_then(|m| m.value.as_array());
     let json_valid = arr.is_some_and(|a| a.iter().all(|item| item.as_object().is_some()));
     let json_count = arr.map(|a| a.len());
@@ -1552,106 +1991,184 @@ fn diagnose_memories(
         .and_then(|u| find_direct_lis(raw_html, u).ok())
         .unwrap_or_default();
     let html_count = lis.len();
+    let li_spans: Vec<ByteSpan> = lis.iter().map(|li| li.full).collect();
 
+    let mut entries = Vec::new();
+    let mut seen_normal_ids = HashSet::new();
     let mut pos_ok = json_valid && html_count == 6;
+
     if pos_ok && let Some(items) = arr {
-        for (idx, li) in lis.iter().enumerate() {
-            if idx >= items.len() {
-                if !is_vacant_li(raw_html, li) {
-                    pos_ok = false;
-                    break;
-                }
-            } else {
-                let obj = items[idx].as_object();
-                let is_placeholder = obj
-                    .and_then(|o| o.get("isPlaceholder"))
-                    .is_some_and(|m| matches!(m.value.kind, crate::json::JsonKind::Bool(true)));
-                if is_placeholder {
+        for (idx, item) in items.iter().enumerate() {
+            let Some(obj) = item.as_object() else {
+                pos_ok = false;
+                break;
+            };
+            let Some(record) = parse_memory_record(obj) else {
+                pos_ok = false;
+                break;
+            };
+            if !record.is_placeholder && !seen_normal_ids.insert(record.id.clone()) {
+                pos_ok = false;
+                break;
+            }
+            let (tag_encoding, html_li_span) = if idx < 6 {
+                let li = &lis[idx];
+                if record.is_placeholder {
                     if !is_vacant_li(raw_html, li) {
                         pos_ok = false;
                         break;
                     }
+                    (None, Some(li.full))
                 } else {
-                    let title = obj
-                        .and_then(|o| o.get("title"))
-                        .and_then(|m| m.value.as_str());
-                    let html_title = li.attrs.get("data-memory-title").map(String::as_str);
-                    if title.is_none() || html_title != title {
+                    let displayed = li
+                        .content
+                        .slice(raw_html)
+                        .ok()
+                        .and_then(decode_plain_html_text);
+                    let id_ok = li.attrs.get("data-memory-id").map(String::as_str)
+                        == Some(record.id.as_str());
+                    let title_ok = li.attrs.get("data-memory-title").map(String::as_str)
+                        == Some(record.title.as_str())
+                        && displayed.as_deref() == Some(record.title.as_str());
+                    let summary_ok = li.attrs.get("data-memory-summary").map(String::as_str)
+                        == Some(record.summary.as_str());
+                    let loc_ok = li.attrs.get("data-memory-location").map(String::as_str)
+                        == Some(record.location.as_str());
+                    let intent_ok = li.attrs.get("data-memory-intent").map(String::as_str)
+                        == Some(record.intent.as_str());
+                    let outcome_ok = li.attrs.get("data-memory-outcome").map(String::as_str)
+                        == Some(record.outcome.as_str());
+                    let tag_enc = li
+                        .attrs
+                        .get("data-memory-tags")
+                        .and_then(|v| match_memory_tags_attr(v, &record.tags));
+                    if !(id_ok && title_ok && summary_ok && loc_ok && intent_ok && outcome_ok)
+                        || tag_enc.is_none()
+                    {
                         pos_ok = false;
                         break;
                     }
+                    (tag_enc, Some(li.full))
+                }
+            } else {
+                (None, None)
+            };
+            let abs_obj = item.span.offset_by(script_content_offset, raw_html.len())?;
+            entries.push(MemoryEntry {
+                index: idx,
+                record,
+                tag_encoding,
+                json_object_span: abs_obj,
+                html_li_span,
+            });
+        }
+        // Remaining HTML slots beyond items.len() must be vacant
+        if pos_ok && items.len() < 6 {
+            for li in &lis[items.len()..] {
+                if !is_vacant_li(raw_html, li) {
+                    pos_ok = false;
+                    break;
                 }
             }
         }
     }
 
+    if !pos_ok {
+        entries.clear();
+    }
+
     if let Some(code) = whole_code {
-        return make_whole_ro_section(
-            SectionName::Memories,
-            WholeRoContext {
-                code,
-                reason: whole_reason,
-            },
-            field_json,
-            html_bytes,
-            (json_count, Some(html_count)),
-            Some(pos_ok),
-        );
+        return Ok((
+            make_whole_ro_section(
+                SectionName::Memories,
+                WholeRoContext {
+                    code,
+                    reason: whole_reason,
+                },
+                field_json,
+                html_bytes,
+                (json_count, Some(html_count)),
+                Some(pos_ok),
+            ),
+            entries,
+            array_span,
+            li_spans,
+        ));
     }
     if dup {
-        return SectionDiagnostic {
-            section: SectionName::Memories,
-            editable: false,
-            diagnostic_codes: vec!["duplicate-key".to_owned()],
-            severity: Severity::Error,
-            json_count,
-            html_count: Some(html_count),
-            position_consistent: Some(pos_ok),
-            json_bytes: field_json,
-            html_bytes,
-            read_only_reason: "duplicate-key".to_owned(),
-        };
+        return Ok((
+            SectionDiagnostic {
+                section: SectionName::Memories,
+                editable: false,
+                diagnostic_codes: vec!["duplicate-key".to_owned()],
+                severity: Severity::Error,
+                json_count,
+                html_count: Some(html_count),
+                position_consistent: Some(pos_ok),
+                json_bytes: field_json,
+                html_bytes,
+                read_only_reason: "duplicate-key".to_owned(),
+            },
+            entries,
+            array_span,
+            li_spans,
+        ));
     }
     if !json_valid {
-        return SectionDiagnostic {
-            section: SectionName::Memories,
-            editable: false,
-            diagnostic_codes: vec!["invalid-json-section".to_owned()],
-            severity: Severity::Error,
-            json_count,
-            html_count: Some(html_count),
-            position_consistent: Some(false),
-            json_bytes: field_json,
-            html_bytes,
-            read_only_reason: "data.memories has an unsupported type".to_owned(),
-        };
+        return Ok((
+            SectionDiagnostic {
+                section: SectionName::Memories,
+                editable: false,
+                diagnostic_codes: vec!["invalid-json-section".to_owned()],
+                severity: Severity::Error,
+                json_count,
+                html_count: Some(html_count),
+                position_consistent: Some(false),
+                json_bytes: field_json,
+                html_bytes,
+                read_only_reason: "data.memories has an unsupported type".to_owned(),
+            },
+            entries,
+            array_span,
+            li_spans,
+        ));
     }
     if !pos_ok {
-        return SectionDiagnostic {
+        return Ok((
+            SectionDiagnostic {
+                section: SectionName::Memories,
+                editable: false,
+                diagnostic_codes: vec!["json-html-mismatch".to_owned()],
+                severity: Severity::Error,
+                json_count,
+                html_count: Some(html_count),
+                position_consistent: Some(false),
+                json_bytes: field_json,
+                html_bytes,
+                read_only_reason: "memory HTML does not match JSON".to_owned(),
+            },
+            entries,
+            array_span,
+            li_spans,
+        ));
+    }
+    Ok((
+        SectionDiagnostic {
             section: SectionName::Memories,
-            editable: false,
-            diagnostic_codes: vec!["json-html-mismatch".to_owned()],
-            severity: Severity::Error,
+            editable: true,
+            diagnostic_codes: Vec::new(),
+            severity: Severity::None,
             json_count,
             html_count: Some(html_count),
-            position_consistent: Some(false),
+            position_consistent: Some(true),
             json_bytes: field_json,
             html_bytes,
-            read_only_reason: "memory HTML does not match JSON".to_owned(),
-        };
-    }
-    SectionDiagnostic {
-        section: SectionName::Memories,
-        editable: true,
-        diagnostic_codes: Vec::new(),
-        severity: Severity::None,
-        json_count,
-        html_count: Some(html_count),
-        position_consistent: Some(true),
-        json_bytes: field_json,
-        html_bytes,
-        read_only_reason: String::new(),
-    }
+            read_only_reason: String::new(),
+        },
+        entries,
+        array_span,
+        li_spans,
+    ))
 }
 
 fn diagnose_voice_id(
@@ -1659,21 +2176,42 @@ fn diagnose_voice_id(
     data_obj: &JsonObject,
     whole_code: Option<&str>,
     whole_reason: &str,
-) -> SectionDiagnostic {
+) -> (SectionDiagnostic, VoiceState) {
     let members = data_obj.all_members("voiceId");
     let member_bytes = join_member_bytes(json_bytes, &members);
 
+    let state = match members.first() {
+        None => VoiceState::Absent,
+        Some(m) => match &m.value.kind {
+            JsonKind::Null => VoiceState::Empty,
+            JsonKind::String {
+                value,
+                has_lone_surrogate: false,
+            } => {
+                if value.is_empty() {
+                    VoiceState::Empty
+                } else {
+                    VoiceState::Set(value.clone())
+                }
+            }
+            _ => VoiceState::Absent,
+        },
+    };
+
     if let Some(code) = whole_code {
-        return make_whole_ro_section(
-            SectionName::VoiceId,
-            WholeRoContext {
-                code,
-                reason: whole_reason,
-            },
-            member_bytes,
-            Vec::new(),
-            (None, None),
-            None,
+        return (
+            make_whole_ro_section(
+                SectionName::VoiceId,
+                WholeRoContext {
+                    code,
+                    reason: whole_reason,
+                },
+                member_bytes,
+                Vec::new(),
+                (None, None),
+                None,
+            ),
+            state,
         );
     }
 
@@ -1681,8 +2219,8 @@ fn diagnose_voice_id(
         Some("duplicate-key")
     } else if let Some(m) = members.first() {
         match &m.value.kind {
-            crate::json::JsonKind::Null => None,
-            crate::json::JsonKind::String {
+            JsonKind::Null => None,
+            JsonKind::String {
                 has_lone_surrogate: false,
                 ..
             } => None,
@@ -1692,22 +2230,29 @@ fn diagnose_voice_id(
         None
     };
 
-    SectionDiagnostic {
-        section: SectionName::VoiceId,
-        editable: err_code.is_none(),
-        diagnostic_codes: err_code.into_iter().map(str::to_owned).collect(),
-        severity: if err_code.is_some() {
-            Severity::Error
-        } else {
-            Severity::None
+    (
+        SectionDiagnostic {
+            section: SectionName::VoiceId,
+            editable: err_code.is_none(),
+            diagnostic_codes: err_code.into_iter().map(str::to_owned).collect(),
+            severity: if err_code.is_some() {
+                Severity::Error
+            } else {
+                Severity::None
+            },
+            json_count: None,
+            html_count: None,
+            position_consistent: None,
+            json_bytes: member_bytes,
+            html_bytes: Vec::new(),
+            read_only_reason: err_code.unwrap_or("").to_owned(),
         },
-        json_count: None,
-        html_count: None,
-        position_consistent: None,
-        json_bytes: member_bytes,
-        html_bytes: Vec::new(),
-        read_only_reason: err_code.unwrap_or("").to_owned(),
-    }
+        if err_code.is_none() {
+            state
+        } else {
+            VoiceState::Absent
+        },
+    )
 }
 
 fn diagnose_sub_icons(
@@ -1715,8 +2260,9 @@ fn diagnose_sub_icons(
     data_obj: &JsonObject,
     whole_code: Option<&str>,
     whole_reason: &str,
-) -> SectionDiagnostic {
+) -> (SectionDiagnostic, Vec<SubIconInfo>, bool) {
     let members = data_obj.all_members("subIcons");
+    let has_key = !members.is_empty();
     let member_bytes = join_member_bytes(json_bytes, &members);
     let arr = data_obj.get("subIcons").and_then(|m| m.value.as_array());
     let count = match data_obj.get("subIcons") {
@@ -1725,19 +2271,24 @@ fn diagnose_sub_icons(
     };
 
     if let Some(code) = whole_code {
-        return make_whole_ro_section(
-            SectionName::SubIcons,
-            WholeRoContext {
-                code,
-                reason: whole_reason,
-            },
-            member_bytes,
+        return (
+            make_whole_ro_section(
+                SectionName::SubIcons,
+                WholeRoContext {
+                    code,
+                    reason: whole_reason,
+                },
+                member_bytes,
+                Vec::new(),
+                (count, None),
+                None,
+            ),
             Vec::new(),
-            (count, None),
-            None,
+            has_key,
         );
     }
 
+    let mut parsed_icons = Vec::new();
     let err_code = if members.len() > 1
         || data_obj
             .get("subIcons")
@@ -1747,28 +2298,41 @@ fn diagnose_sub_icons(
     } else if let Some(m) = data_obj.get("subIcons") {
         match m.value.as_array() {
             Some(items) if items.len() <= 8 => {
-                let valid_items = items.iter().all(|item| {
-                    item.as_object().is_some_and(|obj| {
-                        let label_ok = obj.get("label").is_some_and(|lm| {
-                            !lm.value.has_lone_surrogate()
-                                && lm.value.as_str().is_some_and(|s| s.chars().count() <= 20)
-                        });
-                        let icon_ok = obj
-                            .get("icon")
-                            .and_then(|im| im.value.as_object())
-                            .is_some_and(|io| {
-                                io.get("mime").and_then(|m| m.value.as_str()) == Some("image/webp")
-                                    && io
-                                        .get("dataUri")
-                                        .and_then(|m| m.value.as_str())
-                                        .is_some_and(|u| u.starts_with("data:image/webp;base64,"))
+                let mut ok = true;
+                for item in items {
+                    if let Some(obj) = item.as_object() {
+                        let label = obj
+                            .get("label")
+                            .filter(|lm| !lm.value.has_lone_surrogate())
+                            .and_then(|lm| lm.value.as_str())
+                            .filter(|s| s.chars().count() <= 20);
+                        let icon_obj = obj.get("icon").and_then(|im| im.value.as_object());
+                        let mime_ok = icon_obj
+                            .and_then(|io| io.get("mime"))
+                            .and_then(|m| m.value.as_str())
+                            == Some("image/webp");
+                        let uri = icon_obj
+                            .and_then(|io| io.get("dataUri"))
+                            .and_then(|m| m.value.as_str())
+                            .filter(|u| u.starts_with("data:image/webp;base64,"));
+                        if let (Some(lbl), true, Some(u)) = (label, mime_ok, uri) {
+                            parsed_icons.push(SubIconInfo {
+                                label: lbl.to_owned(),
+                                data_uri: u.to_owned(),
                             });
-                        label_ok && icon_ok
-                    })
-                });
-                if valid_items {
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
                     None
                 } else {
+                    parsed_icons.clear();
                     Some("invalid-additional-icons")
                 }
             }
@@ -1778,22 +2342,26 @@ fn diagnose_sub_icons(
         None
     };
 
-    SectionDiagnostic {
-        section: SectionName::SubIcons,
-        editable: err_code.is_none(),
-        diagnostic_codes: err_code.into_iter().map(str::to_owned).collect(),
-        severity: if err_code.is_some() {
-            Severity::Error
-        } else {
-            Severity::None
+    (
+        SectionDiagnostic {
+            section: SectionName::SubIcons,
+            editable: err_code.is_none(),
+            diagnostic_codes: err_code.into_iter().map(str::to_owned).collect(),
+            severity: if err_code.is_some() {
+                Severity::Error
+            } else {
+                Severity::None
+            },
+            json_count: count,
+            html_count: None,
+            position_consistent: None,
+            json_bytes: member_bytes,
+            html_bytes: Vec::new(),
+            read_only_reason: err_code.unwrap_or("").to_owned(),
         },
-        json_count: count,
-        html_count: None,
-        position_consistent: None,
-        json_bytes: member_bytes,
-        html_bytes: Vec::new(),
-        read_only_reason: err_code.unwrap_or("").to_owned(),
-    }
+        parsed_icons,
+        has_key,
+    )
 }
 
 fn join_member_bytes(json_bytes: &[u8], members: &[&crate::json::JsonMember]) -> Vec<u8> {

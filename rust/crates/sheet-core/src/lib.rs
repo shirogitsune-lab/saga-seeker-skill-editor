@@ -10,13 +10,21 @@
 mod escape;
 mod html;
 mod json;
+mod models;
 mod sheet;
 mod span;
 
 use thiserror::Error;
 
-pub use crate::escape::{encode_profile_html, encode_script_safe_json_string};
+pub use crate::escape::{
+    encode_html_attr, encode_html_text, encode_profile_html, encode_script_safe_json_string,
+};
 pub use crate::json::MAX_JSON_DEPTH;
+pub use crate::models::{
+    IconInfo, MemoryEntry, MemoryField, MemoryRecord, MemoryTagEncoding, PersonalityEntry,
+    PersonalityKeywordRecord, SkillClassification, SkillEntry, SkillKind, StatusField, StatusRank,
+    SubIconInfo, VoiceState, classify_skill, next_unused_sk_id,
+};
 pub use crate::sheet::{
     CharacterSheet, CharacterSheetDraft, DiagnosticBaseline, MAX_HTML_BYTES, OriginalBytes,
     ProfileField, RenderedSheet, SectionDiagnostic, SectionName, Severity, VerificationReport,
@@ -67,6 +75,12 @@ pub enum CoreError {
 
     #[error("section '{}' is read-only", .0.as_str())]
     SectionReadOnly(SectionName),
+
+    #[error("invalid edit operation: {0}")]
+    InvalidEdit(String),
+
+    #[error("explicit user consent required: {0}")]
+    ConsentRequired(String),
 
     #[error("post-render validation failed: {0}")]
     PostRenderValidation(String),

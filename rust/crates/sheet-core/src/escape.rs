@@ -53,6 +53,191 @@ pub fn normalize_newlines(value: &str) -> String {
     out
 }
 
+/// Encodes plain HTML element text (`&`, `<`, `>` escaped; matches Python `html.escape(..., quote=False)`).
+pub fn encode_html_text(value: &str) -> Vec<u8> {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            c => out.push(c),
+        }
+    }
+    out.into_bytes()
+}
+
+/// Encodes an HTML attribute value (`&`, `<`, `>`, `"`, `'` escaped; matches Python `escape_attr_value`).
+pub fn encode_html_attr(value: &str) -> Vec<u8> {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#x27;"),
+            c => out.push(c),
+        }
+    }
+    out.into_bytes()
+}
+
+/// Encodes a JSON array of strings safe inside `<script>` (`compact = false` uses `", "` matching
+/// Python `json.dumps`; `compact = true` uses `","` matching HTML `data-memory-tags`).
+pub fn encode_script_safe_json_string_array(values: &[String], compact: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.push(b'[');
+    for (i, val) in values.iter().enumerate() {
+        if i > 0 {
+            if compact {
+                out.push(b',');
+            } else {
+                out.extend_from_slice(b", ");
+            }
+        }
+        out.extend_from_slice(&encode_script_safe_json_string(val));
+    }
+    out.push(b']');
+    out
+}
+
+/// Encodes a plain JSON string array (without `<`/`>`/`&` unicode escapes) for HTML `data-memory-tags`.
+pub fn encode_compact_json_string_array_for_attr(values: &[String]) -> String {
+    let mut out = String::from("[");
+    for (i, val) in values.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('"');
+        for ch in val.chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\u{0008}' => out.push_str("\\b"),
+                '\u{000C}' => out.push_str("\\f"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if (c as u32) < 0x20 => {
+                    let _ = write!(out, "\\u{:04x}", c as u32);
+                }
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+    }
+    out.push(']');
+    out
+}
+
+/// Replaces one double-quoted attribute value inside an HTML start tag while preserving
+/// unknown attributes, attribute order, and surrounding whitespace.
+pub fn replace_double_quoted_attr(
+    start_tag: &[u8],
+    attr_name: &str,
+    escaped_value: &[u8],
+) -> Result<Vec<u8>, crate::CoreError> {
+    let target = attr_name.as_bytes();
+    let mut matches: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0usize;
+    // Skip `<tagname`
+    while i < start_tag.len() && !start_tag[i].is_ascii_whitespace() && start_tag[i] != b'>' {
+        i += 1;
+    }
+    while i < start_tag.len() {
+        while i < start_tag.len() && start_tag[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= start_tag.len() || start_tag[i] == b'>' || start_tag[i] == b'/' {
+            break;
+        }
+        let name_start = i;
+        while i < start_tag.len()
+            && !start_tag[i].is_ascii_whitespace()
+            && start_tag[i] != b'='
+            && start_tag[i] != b'>'
+            && start_tag[i] != b'/'
+        {
+            i += 1;
+        }
+        let name_slice = &start_tag[name_start..i];
+        while i < start_tag.len() && start_tag[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < start_tag.len() && start_tag[i] == b'=' {
+            i += 1;
+            while i < start_tag.len() && start_tag[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < start_tag.len() && (start_tag[i] == b'"' || start_tag[i] == b'\'') {
+                let quote = start_tag[i];
+                let val_start = i + 1;
+                i = val_start;
+                while i < start_tag.len() && start_tag[i] != quote {
+                    i += 1;
+                }
+                let val_end = i;
+                if i < start_tag.len() {
+                    i += 1;
+                }
+                if name_slice.eq_ignore_ascii_case(target) {
+                    if quote != b'"' {
+                        return Err(crate::CoreError::HtmlStructure(format!(
+                            "{attr_name} must use double quotes for safe patching"
+                        )));
+                    }
+                    matches.push((val_start, val_end));
+                }
+            } else {
+                while i < start_tag.len()
+                    && !start_tag[i].is_ascii_whitespace()
+                    && start_tag[i] != b'>'
+                {
+                    i += 1;
+                }
+            }
+        }
+    }
+    if matches.len() != 1 {
+        return Err(crate::CoreError::HtmlStructure(format!(
+            "expected exactly one {attr_name} attribute, found {}",
+            matches.len()
+        )));
+    }
+    let (vstart, vend) = matches[0];
+    let mut out = Vec::with_capacity(start_tag.len() + escaped_value.len());
+    out.extend_from_slice(&start_tag[..vstart]);
+    out.extend_from_slice(escaped_value);
+    out.extend_from_slice(&start_tag[vend..]);
+    Ok(out)
+}
+
+/// Patches selected direct member values inside a single JSON object byte slice while
+/// preserving unknown keys, key order, indentation, and whitespace.
+pub fn patch_json_object_fields(
+    object_bytes: &[u8],
+    replacements: &[(&str, Vec<u8>)],
+) -> Result<Vec<u8>, crate::CoreError> {
+    let parsed = crate::json::parse_json(object_bytes)?;
+    let obj = parsed
+        .as_object()
+        .ok_or_else(|| crate::CoreError::InvalidJson("expected JSON object".to_owned()))?;
+    let mut plan = crate::span::PatchPlan::new();
+    for (key, new_value_bytes) in replacements {
+        let members = obj.all_members(key);
+        if members.len() != 1 {
+            return Err(crate::CoreError::InvalidJson(format!(
+                "expected unique JSON field '{key}', found {}",
+                members.len()
+            )));
+        }
+        plan.push(members[0].value.span, new_value_bytes.clone());
+    }
+    let res = plan.apply_and_verify(object_bytes)?;
+    Ok(res.bytes)
+}
+
 /// Encodes profile text into HTML content (`&`, `<`, `>` escaped; `\n` rendered as `<br>`).
 ///
 /// Matches Python v2.3.0 `_profile_text_to_html` (`html.escape(..., quote=False)` + `<br>`).

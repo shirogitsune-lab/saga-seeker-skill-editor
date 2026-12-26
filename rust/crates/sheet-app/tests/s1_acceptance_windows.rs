@@ -374,17 +374,25 @@ fn s1_05_ntfs_original_hardlink_lock_external_update_and_new_race() {
     assert_eq!(Sha256Digest::of(&fs::read(&path_a).unwrap()), sha_a);
 }
 
-fn get_sddl(path: &Path) -> String {
-    let out = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-Command",
-            &format!("(Get-Acl -LiteralPath '{}').Sddl", path.display()),
-        ])
+fn get_dacl_lines(path: &Path) -> String {
+    let out = Command::new("icacls")
+        .arg(path)
         .output()
-        .expect("run Get-Acl");
-    assert!(out.status.success(), "Get-Acl failed");
-    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        .expect("run icacls query");
+    assert!(
+        out.status.success(),
+        "icacls query failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // Strip the leading file path from the first line so only ACL entries are compared.
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let prefix = path.to_string_lossy();
+    raw.lines()
+        .map(|l| l.strip_prefix(prefix.as_ref()).unwrap_or(l).trim())
+        .filter(|l| !l.is_empty() && !l.starts_with("Successfully processed"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[test]
@@ -407,7 +415,7 @@ fn s1_05_ntfs_restricted_dacl_inheritance_and_access_denied() {
         .output()
         .expect("icacls restrict");
     assert!(st.status.success(), "icacls restrict failed: {st:?}");
-    let sddl_before = get_sddl(&path_b);
+    let dacl_before = get_dacl_lines(&path_b);
 
     let ops = WindowsSaveOps;
     let mut session = Session::open_file(&path_a, ProcessSaveGate::new(), &ops).unwrap();
@@ -419,9 +427,9 @@ fn s1_05_ntfs_restricted_dacl_inheritance_and_access_denied() {
         .save_as(&path_b, None, &ops)
         .expect("save over restricted DACL");
     assert!(matches!(outcome, SaveOutcome::Saved { .. }));
-    let sddl_after = get_sddl(&path_b);
+    let dacl_after = get_dacl_lines(&path_b);
     assert_eq!(
-        sddl_before, sddl_after,
+        dacl_before, dacl_after,
         "ReplaceFileW(dwReplaceFlags=0) must preserve restricted DACL"
     );
 

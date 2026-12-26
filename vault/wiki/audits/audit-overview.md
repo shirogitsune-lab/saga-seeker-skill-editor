@@ -1,0 +1,56 @@
+---
+title: "AUD-01〜46 全体台帳"
+type: concept
+status: active
+generated: 2026-12-26
+tags:
+  - audits/overview
+  - aud/01-46
+sources:
+  - id: trial-md
+    resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/blob/18c410a276e1819d6c4476f374b084ab9fec6c32/docs/rust-migration/trial.md"
+  - id: r2-design
+    resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/blob/18c410a276e1819d6c4476f374b084ab9fec6c32/docs/rust-migration/r2-design.md"
+  - id: commit-135d070
+    resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/135d070"
+---
+
+# AUD-01〜46 全体台帳
+
+確認日: 2026-12-26（基点 SHA `18c410a276e1819d6c4476f374b084ab9fec6c32`）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
+
+## 監査フェーズ別サマリー
+
+| 範囲 | 対象工程 | 主な公開根拠（コミット / 文書） | 現在の状態 | 詳細ノート |
+|---|---|---|---|---|
+| `AUD-01`〜`09` | R1-B 段階5 | `trial.md`、`reproduce.md`、段階5修正コミット群 | R1-B 段階5 正式合格済み（2026-12-26）。`AUD-04`・`06` は公開文書上に番号単体の個別記録なし | 本ノート下表 |
+| `AUD-10`〜`17` | R1-B 段階6〜8 | `trial.md`、`8095e2b`（段階6〜8合格記録） | 段階6〜8 正式合格済み。`AUD-10`・`12`・`15`・`16`・`17` は公開文書上に番号単体の個別記録なし | 本ノート下表 |
+| `AUD-18`〜`25` | R1-B 性能・代表画面 | `1c87fd2`・`bf5edcd`・`644179c`、`trial.md` | 版C正式合格・版D参照版として R1-B 完了。`AUD-19` はコミット題名のみ公開根拠あり | 本ノート下表 |
+| `AUD-26`〜`33` | R1-B 完了・R2 開始 | `d04bc38`・`16b7851`・`135d070`、`trial.md` | R1-B 試作範囲で正式合格済み（後続の CI 自己試験は AUD-41 参照） | 本ノート下表 |
+| `AUD-34`〜`40` | R1-B 自己試験・R2 設計 | `49ab59a`・`09d1a7d`・`1736852` | 修正済み・独立再監査で AUD-41〜46 が追加指摘 | [AUD-34〜40 記録](AUD-34-40.md) |
+| `AUD-41`〜`46` | R1-B CI・R2 補完 | `fc59dc3`・`2753433`・`18c410a` | **AUD-41 未解決**（Rust CI #27 失敗）。AUD-42〜46 は文書反映済み・製品未検証・再監査待ち | [AUD-41〜46 記録](AUD-41-46.md) |
+
+## 公開根拠が残る初期監査（AUD-01〜33）の要点
+
+| 番号群 | 公開文書・コミットで確認できる要点 | 独立再監査・状態 |
+|---|---|---|
+| `AUD-01`〜`03`・`05`・`07`〜`09` | CI への R1-B 通常試験追加、`SaveUncertain` UI 制御、終了時保存回帰試験、固定待機改善、再現手順と終了確認文言の整備（`trial.md` / `reproduce.md`） | R1-B 段階5 正式合格済み（`AUD-07` Draft PR 本文更新は保留） |
+| `AUD-11`・`13`・`14` | 段階6〜8 の計測・依存・配布検証に関する記録（`trial.md` / `8095e2b`） | 段階6〜8 正式合格済み（環境制約の未確認項目は後続工程へ移管） |
+| `AUD-18`・`20`〜`25` | 逐次 CSV 追記・EXE ハッシュ照合（`1c87fd2`）、既存 CSV 保護・詳細時刻記録・引数分離（`bf5edcd`）、版C画像と A/B・B/C 交互比較（`644179c`） | R1-B 試作範囲で完了（`AUD-20` 拡張計測は `16b7851` で補完） |
+| `AUD-26`〜`29` | EXE 照合起動・復旧控え全文検証・採取時刻統一・CI 自己試験追加（`d04bc38`） | 実装・記録済み（CI 自己試験の異常系は後続で `AUD-41` へ継続） |
+| `AUD-30`〜`33` | 厳格世代・UTF-8 バイト検証（`16b7851`）、R1-B 正式合格・6工程移管台帳・R2 開始記録（`135d070`） | R1-B 正式合格済み・残件を 6 工程へ移管 |
+
+## 公開根拠が不足している監査番号（推測なし）
+
+以下の番号は、基点 SHA `18c410a276e1819d6c4476f374b084ab9fec6c32` の追跡済み Markdown 文書に番号単体の個別記録が存在しない（またはコミット題名のみ）。内容・合否の推測は行わない。
+
+- **`AUD-04`・`AUD-06`**: 追跡済み Markdown 文書に個別 ID 記載なし（段階5の二窓試験・運用文書分離に対応するとみられる履歴はあるが、番号対応の公開ログが不足）。
+- **`AUD-10`・`AUD-12`・`AUD-15`・`AUD-16`・`AUD-17`**: 追跡済み Markdown 文書およびコミット題名に番号単体の公開根拠なし。
+- **`AUD-19`**: コミット [`1c87fd2`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/1c87fd2) の題名（`AUD-18・19・20対応の逐次CSV追記とEXEハッシュ検証を追加`）に番号記載のみ。個別項目の詳細ログは追跡済み文書に未掲載。
+
+## 関連ノート
+
+- [AUD-34〜40 監査記録](AUD-34-40.md)
+- [AUD-41〜46 監査記録](AUD-41-46.md)
+- [試験ID・再現手順・CIマトリクス](../testing/test-and-ci-matrix.md)
+- [移行状況と R3-S1 計画](../roadmap/migration-status-and-r3-s1.md)

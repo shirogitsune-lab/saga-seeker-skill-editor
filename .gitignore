@@ -45,3 +45,16 @@ target/
 /experiments/**/*.dmp
 /experiments/**/*.log
 /experiments/**/.cargo/
+
+# Knowledge Compiler shared vault: exclude local-only caches, private raw/entities, and exports
+/vault/raw/
+/vault/wiki/entities/
+/vault/.obsidian/
+/vault/.knowledge-compiler/
+/vault/.trash/
+/vault/bases/
+/vault/exports/
+/vault/GEMINI.md
+/vault/**/*.graph.html
+/vault/**/*.tmp
+/vault/**/*.cache

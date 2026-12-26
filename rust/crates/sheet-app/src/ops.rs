@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::identity::TargetProbe;
+use crate::identity::{TargetProbe, TargetSnapshot};
 use crate::{AppError, Win32Error};
 
 /// Execution checkpoints exposed to `SaveOps` hooks for deterministic fault/race injection.
@@ -32,6 +32,13 @@ pub trait SaveOps {
         backup: Option<&Path>,
     ) -> Result<(), Win32Error>;
     fn remove_file(&self, path: &Path) -> Result<(), AppError>;
+    /// Deletes a verified backup file ONLY if its live physical identity, size, timestamp, and
+    /// SHA-256 still match `expected` (AUD-59 TOCTOU-safe deletion).
+    fn remove_verified_backup(
+        &self,
+        path: &Path,
+        expected: &TargetSnapshot,
+    ) -> Result<(), AppError>;
     fn path_exists(&self, path: &Path) -> bool;
 
     /// Optional stage hook (no-op in production; used by fault-injection tests for S1-05/06/07).
@@ -76,6 +83,14 @@ impl SaveOps for WindowsSaveOps {
 
     fn remove_file(&self, path: &Path) -> Result<(), AppError> {
         std::fs::remove_file(path).map_err(|e| AppError::Io(e.to_string()))
+    }
+
+    fn remove_verified_backup(
+        &self,
+        path: &Path,
+        expected: &TargetSnapshot,
+    ) -> Result<(), AppError> {
+        crate::platform::windows::remove_file_if_snapshot_matches(path, expected)
     }
 
     fn path_exists(&self, path: &Path) -> bool {

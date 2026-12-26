@@ -22,14 +22,14 @@ use windows_sys::Win32::Foundation::{
     ERROR_SHARING_VIOLATION, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CreateFileW, DELETE, FILE_ATTRIBUTE_NORMAL,
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, DELETE, FILE_ATTRIBUTE_NORMAL, FILE_DISPOSITION_INFO,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_READ, FILE_NAME_NORMALIZED, FILE_RENAME_INFO,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileRenameInfo,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileDispositionInfo, FileRenameInfo,
     GetFileInformationByHandle, GetFinalPathNameByHandleW, OPEN_EXISTING, ReadFile, ReplaceFileW,
     SYNCHRONIZE, SetFileInformationByHandle,
 };
 
-use crate::identity::{FileIdentity, Sha256Digest, TargetProbe};
+use crate::identity::{FileIdentity, Sha256Digest, TargetProbe, TargetSnapshot};
 use crate::{AppError, Win32Error};
 
 const MAX_TEMP_ATTEMPTS: u32 = 64;
@@ -343,6 +343,95 @@ pub fn replace_existing_file(
         // SAFETY: Captured immediately after ReplaceFileW returned FALSE (AUD-42).
         let code = unsafe { GetLastError() };
         return Err(Win32Error::new(code, "ReplaceFileW(dwReplaceFlags=0)"));
+    }
+    Ok(())
+}
+
+/// Deletes `path` ONLY if it still refers to the exact physical file, size, last-write time,
+/// and SHA-256 captured in `expected` (AUD-59 TOCTOU-safe backup deletion).
+///
+/// Opens the file with exclusive share mode (`0`), verifies `BY_HANDLE_FILE_INFORMATION` and
+/// streaming SHA-256 on that exact handle, and deletes via `FileDispositionInfo` on the same
+/// handle. If an unrelated file was swapped into `path` or state is indeterminate, it is
+/// preserved untouched and an error is returned.
+pub fn remove_file_if_snapshot_matches(
+    path: &Path,
+    expected: &TargetSnapshot,
+) -> Result<(), AppError> {
+    let wide = to_wide_null(path);
+    // SAFETY: `wide` is NUL-terminated UTF-16. Opening with `dwShareMode = 0` prevents any
+    // concurrent modification or replacement while we verify identity/content and mark deletion.
+    let raw = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            FILE_GENERIC_READ | DELETE | SYNCHRONIZE,
+            0,
+            ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            ptr::null_mut(),
+        )
+    };
+    let Some(handle) = OwnedHandle::from_raw(raw) else {
+        // SAFETY: Captured immediately after CreateFileW failure.
+        let code = unsafe { GetLastError() };
+        return Err(AppError::Io(format!(
+            "verified backup delete open failed (Win32 error {code}): {}",
+            format_win32_reason(code)
+        )));
+    };
+
+    // SAFETY: `BY_HANDLE_FILE_INFORMATION` is a plain Win32 POD struct.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `handle.raw()` is a valid open handle.
+    if unsafe { GetFileInformationByHandle(handle.raw(), &mut info) } == 0 {
+        // SAFETY: Captured immediately after failure.
+        let code = unsafe { GetLastError() };
+        return Err(AppError::Io(format!(
+            "verified backup delete identity check failed (Win32 error {code})"
+        )));
+    }
+
+    let identity = FileIdentity {
+        volume_serial: info.dwVolumeSerialNumber,
+        file_index_high: info.nFileIndexHigh,
+        file_index_low: info.nFileIndexLow,
+        final_path: get_final_path(&handle).unwrap_or_else(|| path.to_path_buf()),
+    };
+    let file_size = (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow);
+    let last_write_time = (u64::from(info.ftLastWriteTime.dwHighDateTime) << 32)
+        | u64::from(info.ftLastWriteTime.dwLowDateTime);
+
+    let sha256 = hash_from_handle(&handle).map_err(|code| {
+        AppError::Io(format!(
+            "verified backup delete hash read failed (Win32 error {code})"
+        ))
+    })?;
+
+    if !expected.matches(&identity, file_size, last_write_time, sha256) {
+        return Err(AppError::Io(
+            "backup file identity or content changed before deletion; file preserved".to_owned(),
+        ));
+    }
+
+    let disp = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+    let disp_size = u32::try_from(std::mem::size_of::<FILE_DISPOSITION_INFO>())
+        .expect("FILE_DISPOSITION_INFO fits in u32");
+    // SAFETY: `handle.raw()` has `DELETE` access and `disp` is a valid `FILE_DISPOSITION_INFO`.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            handle.raw(),
+            FileDispositionInfo,
+            (&raw const disp).cast(),
+            disp_size,
+        )
+    };
+    if ok == 0 {
+        // SAFETY: Captured immediately after SetFileInformationByHandle failure.
+        let code = unsafe { GetLastError() };
+        return Err(AppError::Io(format!(
+            "SetFileInformationByHandle(FileDispositionInfo) failed (Win32 error {code})"
+        )));
     }
     Ok(())
 }

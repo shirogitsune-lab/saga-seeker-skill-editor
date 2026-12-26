@@ -374,6 +374,13 @@ fn s1_05_ntfs_original_hardlink_lock_external_update_and_new_race() {
         fn remove_file(&self, p: &Path) -> Result<(), sheet_app::AppError> {
             WindowsSaveOps.remove_file(p)
         }
+        fn remove_verified_backup(
+            &self,
+            p: &Path,
+            expected: &TargetSnapshot,
+        ) -> Result<(), sheet_app::AppError> {
+            WindowsSaveOps.remove_verified_backup(p, expected)
+        }
         fn path_exists(&self, p: &Path) -> bool {
             WindowsSaveOps.path_exists(p)
         }
@@ -670,6 +677,13 @@ fn aud_57_overwrite_confirmation_and_destination_protection() {
         }
         fn remove_file(&self, p: &Path) -> Result<(), sheet_app::AppError> {
             WindowsSaveOps.remove_file(p)
+        }
+        fn remove_verified_backup(
+            &self,
+            p: &Path,
+            expected: &TargetSnapshot,
+        ) -> Result<(), sheet_app::AppError> {
+            WindowsSaveOps.remove_verified_backup(p, expected)
         }
         fn path_exists(&self, p: &Path) -> bool {
             WindowsSaveOps.path_exists(p)

@@ -641,7 +641,7 @@ where
                     win32,
                     dest,
                     &temp_path,
-                    &bak,
+                    Some(&bak),
                     h_pre,
                     ops,
                 ));
@@ -723,13 +723,16 @@ where
     }
 
     // Stage 8-2: Backup verification (existing-target replacement only):
-    // verify existence, distinct FileIdentity, and content hash vs H_pre (AUD-52).
-    let backup_external_update: Option<bool> = match (&backup_path, existing_h_pre) {
+    // verify existence, distinct FileIdentity, metadata, and content hash vs H_pre (AUD-52 / AUD-59).
+    let backup_verified: Option<(bool, TargetSnapshot)> = match (&backup_path, existing_h_pre) {
         (Some(bak), Some(h_pre)) => {
             ops.on_stage(SaveStage::BeforeBackupVerify);
             match ops.probe_file(bak) {
                 TargetProbe::Existing {
-                    identity, sha256, ..
+                    identity,
+                    file_size,
+                    last_write_time,
+                    sha256,
                 } => {
                     if identity.same_physical_file(request.initial_original.identity())
                         || identity.same_physical_file(&published_identity)
@@ -759,7 +762,13 @@ where
                             collect_surviving_paths(ops, &[Some(dest), Some(bak.as_path())]),
                         ));
                     }
-                    Some(actual_bak_sha != h_pre)
+                    let snap = TargetSnapshot {
+                        identity,
+                        file_size,
+                        last_write_time,
+                        sha256,
+                    };
+                    Some((actual_bak_sha != h_pre, snap))
                 }
                 TargetProbe::NotFound => {
                     return Err(enter_uncertain(
@@ -780,12 +789,13 @@ where
         _ => None,
     };
 
-    // Stage 8-4: Safe backup disposition (delete only if verified H(backup) == H_pre).
-    let backup_disposition = match (backup_path, backup_external_update) {
-        (Some(bak), Some(true)) => BackupDisposition::ExternalUpdate { backup_path: bak },
-        (Some(bak), Some(false)) => {
+    // Stage 8-4: TOCTOU-safe backup deletion (only if verified H(backup) == H_pre AND live
+    // handle identity/metadata/hash still matches the verified snapshot; AUD-59).
+    let backup_disposition = match (backup_path, backup_verified) {
+        (Some(bak), Some((true, _))) => BackupDisposition::ExternalUpdate { backup_path: bak },
+        (Some(bak), Some((false, snap))) => {
             ops.on_stage(SaveStage::BeforeBackupDelete);
-            match ops.remove_file(&bak) {
+            match ops.remove_verified_backup(&bak, &snap) {
                 Ok(()) => BackupDisposition::Deleted,
                 Err(err) => BackupDisposition::DeleteWarning {
                     backup_path: bak,
@@ -806,12 +816,18 @@ where
     })
 }
 
-fn handle_replace_error(
+/// Classifies a `ReplaceFileW` failure (including 1175/1176/1177 partial failures with or
+/// without an explicit `backup_path`) and probes all surviving files (AUD-42 / AUD-59).
+///
+/// The production `execute_save` path ALWAYS passes `Some(&bak)` for existing-file replacement;
+/// `backup_path: None` is supported here strictly for lower-level fault-classification testing
+/// without weakening the production contract.
+pub fn handle_replace_error(
     gate: &ProcessSaveGate,
     win32: Win32Error,
     dest: &Path,
     temp_path: &Path,
-    backup_path: &Path,
+    backup_path: Option<&Path>,
     h_pre: Sha256Digest,
     ops: &dyn SaveOps,
 ) -> SaveFailure {
@@ -822,10 +838,9 @@ fn handle_replace_error(
             | ERROR_UNABLE_TO_MOVE_REPLACEMENT
             | ERROR_UNABLE_TO_MOVE_REPLACEMENT_2
     ) {
-        let preserved =
-            collect_surviving_paths(ops, &[Some(dest), Some(temp_path), Some(backup_path)]);
+        let preserved = collect_surviving_paths(ops, &[Some(dest), Some(temp_path), backup_path]);
         let alias_note = if win32.code == ERROR_UNABLE_TO_MOVE_REPLACEMENT_2
-            && !preserved.iter().any(|p| p == backup_path)
+            && backup_path.is_none_or(|bp| !preserved.iter().any(|p| p == bp))
         {
             " (別名特定不可)"
         } else {
@@ -853,7 +868,7 @@ fn handle_replace_error(
         }
         _ => {
             let preserved =
-                collect_surviving_paths(ops, &[Some(dest), Some(temp_path), Some(backup_path)]);
+                collect_surviving_paths(ops, &[Some(dest), Some(temp_path), backup_path]);
             enter_uncertain(
                 gate,
                 format!(
@@ -953,4 +968,59 @@ fn rebuild_draft(
         }
     }
     Ok(draft)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::diagnostics_match_expected;
+    use sheet_core::load_character_sheet;
+
+    fn sample_html(name_html: &str) -> Vec<u8> {
+        format!(
+            "<!DOCTYPE html><html lang=\"ja\"><body>\
+             <h1 id=\"name-value\">{name_html}</h1>\
+             <img id=\"icon-value\" src=\"data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=\">\
+             <section id=\"detail\">\
+             <div class=\"tab-content\" data-tab-key=\"Basic Settings\">A</div>\
+             <div class=\"tab-content\" data-tab-key=\"Appearance\">A</div>\
+             <div class=\"tab-content\" data-tab-key=\"Personality\">P</div>\
+             <div class=\"tab-content\" data-tab-key=\"Speaking Style\">S</div>\
+             <div class=\"tab-content\" data-tab-key=\"Background\">B</div>\
+             <div class=\"tab-content\" data-tab-key=\"Special Skills &amp; Role\">T</div>\
+             <div class=\"tab-content\" data-tab-key=\"Other Traits\">O</div>\
+             </section>\
+             <ul id=\"abilities-value\">\
+             <li><span class=\"ability-label\" data-i18n-key=\"Strength\">筋</span><ul class=\"parameter-block\"><li class=\"active\"></li><li></li><li></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">E</span></li>\
+             <li><span class=\"ability-label\" data-i18n-key=\"Endurance\">耐</span><ul class=\"parameter-block\"><li class=\"active\"></li><li></li><li></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">E</span></li>\
+             <li><span class=\"ability-label\" data-i18n-key=\"Intelligence\">知</span><ul class=\"parameter-block\"><li class=\"active\"></li><li></li><li></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">E</span></li>\
+             <li><span class=\"ability-label\" data-i18n-key=\"Willpower\">精</span><ul class=\"parameter-block\"><li class=\"active\"></li><li></li><li></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">E</span></li>\
+             <li><span class=\"ability-label\" data-i18n-key=\"Agility\">素</span><ul class=\"parameter-block\"><li class=\"active\"></li><li></li><li></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">E</span></li>\
+             <li><span class=\"ability-label\" data-i18n-key=\"Luck\">運</span><ul class=\"parameter-block\"><li class=\"active\"></li><li></li><li></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">E</span></li>\
+             </ul>\
+             <ul id=\"skills-value\"><li>&nbsp;</li></ul>\
+             <ul id=\"personality-value\"><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li></ul>\
+             <ul id=\"memories-value\"><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li></ul>\
+             <script id=\"character-sheet-data\" type=\"application/json\">\
+             {{\"formatVersion\":\"1.0.0\",\"exportedAt\":\"2026-12-26T00:00:00Z\",\"data\":{{\
+             \"name\":\"テスト\",\"profile\":{{\"basicSettings\":\"A\",\"appearance\":\"A\",\"personality\":\"P\",\"speechStyle\":\"S\",\"background\":\"B\",\"talentsAndRole\":\"T\",\"otherFeatures\":\"O\"}},\
+             \"status\":{{\"strength\":\"E\",\"endurance\":\"E\",\"intelligence\":\"E\",\"mentalStrength\":\"E\",\"agility\":\"E\",\"luck\":\"E\",\"charm\":\"E\"}},\
+             \"icon\":{{\"mime\":\"image/webp\",\"dataUri\":\"data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=\"}},\
+             \"skills\":[],\"personalities\":[],\"memories\":[]}}}}</script></body></html>"
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn aud_59_diagnostics_match_expected_detects_section_divergence() {
+        let baseline = load_character_sheet(sample_html("テスト")).unwrap();
+        let diverged = load_character_sheet(sample_html("改変された名前")).unwrap();
+        assert!(diagnostics_match_expected(
+            baseline.diagnostic_baseline(),
+            baseline.diagnostic_baseline()
+        ));
+        assert!(!diagnostics_match_expected(
+            baseline.diagnostic_baseline(),
+            diverged.diagnostic_baseline()
+        ));
+    }
 }

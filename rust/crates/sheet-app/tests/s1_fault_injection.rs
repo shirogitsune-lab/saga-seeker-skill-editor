@@ -19,7 +19,7 @@ use sheet_app::{
     AppError, ERROR_UNABLE_TO_MOVE_REPLACEMENT, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2,
     ERROR_UNABLE_TO_REMOVE_REPLACED, ProcessSaveGate, SaveCapability, SaveDestination, SaveFailure,
     SaveOps, SaveOutcome, SaveStage, Session, Sha256Digest, TargetProbe, TargetSnapshot,
-    Win32Error, WindowsSaveOps, execute_save,
+    Win32Error, WindowsSaveOps, execute_save, handle_replace_error,
 };
 use sheet_core::{ProfileField, load_character_sheet};
 
@@ -151,11 +151,19 @@ impl SaveOps for FaultOps {
     }
 
     fn remove_file(&self, path: &Path) -> Result<(), AppError> {
+        WindowsSaveOps.remove_file(path)
+    }
+
+    fn remove_verified_backup(
+        &self,
+        path: &Path,
+        expected: &TargetSnapshot,
+    ) -> Result<(), AppError> {
         if self.fail_backup_delete && self.last_backup_path.lock().unwrap().as_deref() == Some(path)
         {
             return Err(AppError::Io("injected backup delete failure".to_owned()));
         }
-        WindowsSaveOps.remove_file(path)
+        WindowsSaveOps.remove_verified_backup(path, expected)
     }
 
     fn path_exists(&self, path: &Path) -> bool {
@@ -642,6 +650,13 @@ fn s1_05_stage7_acl_merge_failure_aborts_without_ignore_retry() {
         fn remove_file(&self, p: &Path) -> Result<(), AppError> {
             WindowsSaveOps.remove_file(p)
         }
+        fn remove_verified_backup(
+            &self,
+            p: &Path,
+            expected: &TargetSnapshot,
+        ) -> Result<(), AppError> {
+            WindowsSaveOps.remove_verified_backup(p, expected)
+        }
         fn path_exists(&self, p: &Path) -> bool {
             WindowsSaveOps.path_exists(p)
         }
@@ -666,4 +681,563 @@ fn s1_05_stage7_acl_merge_failure_aborts_without_ignore_retry() {
     assert_eq!(session.verified_baseline().sha256(), old_sha);
     assert!(session.dirty());
     assert_eq!(session.save_capability(), SaveCapability::Available);
+}
+
+#[test]
+fn aud_59_replacefilew_partial_failures_without_backup_lower_level() {
+    for code in [
+        ERROR_UNABLE_TO_REMOVE_REPLACED,
+        ERROR_UNABLE_TO_MOVE_REPLACEMENT,
+        ERROR_UNABLE_TO_MOVE_REPLACEMENT_2,
+    ] {
+        let dir = TempDir::new(&format!("aud59-nobak-{code}"));
+        let dest = dir.path().join("dest.html");
+        let temp = dir.path().join("temp.tmp");
+        let raw = minimal_valid_html("初期A");
+        let h_pre = Sha256Digest::of(&raw);
+        fs::write(&dest, &raw).unwrap();
+        fs::write(&temp, b"temp-payload").unwrap();
+
+        if code == ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 {
+            // Simulate 1177 where dest was renamed to an unknown OS alias when backup_path is None
+            fs::remove_file(&dest).unwrap();
+        }
+
+        let gate = ProcessSaveGate::new();
+        let failure = handle_replace_error(
+            &gate,
+            Win32Error::new(code, "ReplaceFileW(backup=None, lower-level)"),
+            &dest,
+            &temp,
+            None,
+            h_pre,
+            &WindowsSaveOps,
+        );
+        let SaveFailure::Uncertain {
+            cause,
+            preserved_paths,
+        } = failure
+        else {
+            panic!("expected Uncertain for {code} without backup, got {failure:?}");
+        };
+        assert!(temp.exists(), "temp must be preserved");
+        assert!(preserved_paths.contains(&temp));
+        if code == ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 {
+            assert!(
+                cause.contains("別名特定不可"),
+                "1177 without backup must note unknown alias; got: {cause}"
+            );
+        } else {
+            assert!(dest.exists(), "dest must be preserved on {code}");
+            assert!(preserved_paths.contains(&dest));
+        }
+        assert!(matches!(
+            gate.capability(),
+            SaveCapability::SaveUncertain { .. }
+        ));
+    }
+}
+
+#[test]
+fn aud_59_stage_8_1_reload_io_diag_mismatch_and_original_pin_failure() {
+    // 1. Stage 8-1 published reload I/O failure (read_bytes error on dest after publish)
+    {
+        let dir = TempDir::new("aud59-8-1-read-err");
+        let path_a = dir.path().join("a.html");
+        let path_b = dir.path().join("b.html");
+        let path_other = dir.path().join("other.html");
+        let raw_a = minimal_valid_html("初期A");
+        let sha_a = Sha256Digest::of(&raw_a);
+        fs::write(&path_a, &raw_a).unwrap();
+        fs::write(&path_b, &raw_a).unwrap();
+        fs::write(&path_other, &raw_a).unwrap();
+
+        struct FailPublishedReadOps {
+            dest: PathBuf,
+            after_publish: AtomicBool,
+        }
+        impl SaveOps for FailPublishedReadOps {
+            fn probe_file(&self, p: &Path) -> TargetProbe {
+                WindowsSaveOps.probe_file(p)
+            }
+            fn read_bytes(&self, p: &Path) -> Result<Vec<u8>, AppError> {
+                if self.after_publish.load(Ordering::SeqCst) && p == self.dest {
+                    return Err(AppError::Io("injected stage 8-1 read error".to_owned()));
+                }
+                WindowsSaveOps.read_bytes(p)
+            }
+            fn write_temp_and_sync(&self, d: &Path, b: &[u8]) -> Result<PathBuf, AppError> {
+                WindowsSaveOps.write_temp_and_sync(d, b)
+            }
+            fn allocate_backup_path(&self, d: &Path) -> Result<PathBuf, AppError> {
+                WindowsSaveOps.allocate_backup_path(d)
+            }
+            fn rename_new_non_overwriting(&self, t: &Path, d: &Path) -> Result<(), Win32Error> {
+                WindowsSaveOps.rename_new_non_overwriting(t, d)
+            }
+            fn replace_existing(
+                &self,
+                d: &Path,
+                t: &Path,
+                b: Option<&Path>,
+            ) -> Result<(), Win32Error> {
+                WindowsSaveOps.replace_existing(d, t, b)
+            }
+            fn remove_file(&self, p: &Path) -> Result<(), AppError> {
+                WindowsSaveOps.remove_file(p)
+            }
+            fn remove_verified_backup(&self, p: &Path, e: &TargetSnapshot) -> Result<(), AppError> {
+                WindowsSaveOps.remove_verified_backup(p, e)
+            }
+            fn path_exists(&self, p: &Path) -> bool {
+                WindowsSaveOps.path_exists(p)
+            }
+            fn on_stage(&self, stage: SaveStage) {
+                if stage == SaveStage::AfterPublishBeforeReload {
+                    self.after_publish.store(true, Ordering::SeqCst);
+                }
+            }
+        }
+
+        let gate = ProcessSaveGate::new();
+        let mut session = Session::open_file(&path_a, gate.clone(), &WindowsSaveOps).unwrap();
+        let old_sha = session.verified_baseline().sha256();
+        session
+            .edit_profile_field(ProfileField::BasicSettings, "8-1読込失敗")
+            .unwrap();
+        let ops = FailPublishedReadOps {
+            dest: path_b.clone(),
+            after_publish: AtomicBool::new(false),
+        };
+        let err = session
+            .save_as(&path_b, &confirm_existing(&path_b), &ops)
+            .unwrap_err();
+        assert!(matches!(err, SaveFailure::Uncertain { .. }));
+        assert_eq!(Sha256Digest::of(&fs::read(&path_a).unwrap()), sha_a);
+        assert_eq!(session.verified_baseline().sha256(), old_sha);
+        assert!(session.dirty());
+        assert!(session.recovery_retained());
+        assert_eq!(session.last_saved_dir(), None);
+        assert_uncertain_persists_across_edit_undo_and_sheet_switch(
+            &mut session,
+            gate,
+            &path_other,
+            &dir.path().join("retry.html"),
+        );
+    }
+
+    // 2. Stage 8-1 published diagnostic mismatch -> SaveUncertain
+    {
+        let dir = TempDir::new("aud59-8-1-diag-mismatch");
+        let path_a = dir.path().join("a.html");
+        let path_b = dir.path().join("b.html");
+        let path_other = dir.path().join("other.html");
+        let raw_a = minimal_valid_html("初期A");
+        fs::write(&path_a, &raw_a).unwrap();
+        fs::write(&path_other, &raw_a).unwrap();
+
+        // Mutate the published file's <h1 id="name-value"> so its name section becomes mismatched,
+        // while spoofing probe_file's sha256 to let Stage 8-1 reach load_character_sheet + diagnostic check.
+        // Note: In production, byte hash check would catch this first; we override read_bytes & probe_file
+        // consistently on the published file to directly exercise the diagnostic-baseline divergence guard.
+        struct DiagDivergeOps {
+            dest: PathBuf,
+            after_publish: AtomicBool,
+            diverged_bytes: Vec<u8>,
+        }
+        impl SaveOps for DiagDivergeOps {
+            fn probe_file(&self, p: &Path) -> TargetProbe {
+                let mut probe = WindowsSaveOps.probe_file(p);
+                if self.after_publish.load(Ordering::SeqCst)
+                    && p == self.dest
+                    && let TargetProbe::Existing {
+                        identity,
+                        file_size,
+                        last_write_time,
+                        ..
+                    } = probe
+                {
+                    probe = TargetProbe::Existing {
+                        identity,
+                        file_size,
+                        last_write_time,
+                        sha256: Sha256Digest::of(&self.diverged_bytes),
+                    };
+                }
+                probe
+            }
+            fn read_bytes(&self, p: &Path) -> Result<Vec<u8>, AppError> {
+                if self.after_publish.load(Ordering::SeqCst) && p == self.dest {
+                    return Ok(self.diverged_bytes.clone());
+                }
+                WindowsSaveOps.read_bytes(p)
+            }
+            fn write_temp_and_sync(&self, d: &Path, b: &[u8]) -> Result<PathBuf, AppError> {
+                WindowsSaveOps.write_temp_and_sync(d, b)
+            }
+            fn allocate_backup_path(&self, d: &Path) -> Result<PathBuf, AppError> {
+                WindowsSaveOps.allocate_backup_path(d)
+            }
+            fn rename_new_non_overwriting(&self, t: &Path, d: &Path) -> Result<(), Win32Error> {
+                WindowsSaveOps.rename_new_non_overwriting(t, d)
+            }
+            fn replace_existing(
+                &self,
+                d: &Path,
+                t: &Path,
+                b: Option<&Path>,
+            ) -> Result<(), Win32Error> {
+                WindowsSaveOps.replace_existing(d, t, b)
+            }
+            fn remove_file(&self, p: &Path) -> Result<(), AppError> {
+                WindowsSaveOps.remove_file(p)
+            }
+            fn remove_verified_backup(&self, p: &Path, e: &TargetSnapshot) -> Result<(), AppError> {
+                WindowsSaveOps.remove_verified_backup(p, e)
+            }
+            fn path_exists(&self, p: &Path) -> bool {
+                WindowsSaveOps.path_exists(p)
+            }
+            fn on_stage(&self, stage: SaveStage) {
+                if stage == SaveStage::AfterPublishBeforeReload {
+                    self.after_publish.store(true, Ordering::SeqCst);
+                }
+            }
+        }
+
+        let gate = ProcessSaveGate::new();
+        let mut session = Session::open_file(&path_a, gate.clone(), &WindowsSaveOps).unwrap();
+        session
+            .edit_profile_field(ProfileField::BasicSettings, "8-1診断不一致")
+            .unwrap();
+        let diverged = String::from_utf8(minimal_valid_html("8-1診断不一致"))
+            .unwrap()
+            .replace(
+                "<h1 id=\"name-value\">テスト</h1>",
+                "<h1 id=\"name-value\">改変された名前</h1>",
+            )
+            .into_bytes();
+        let ops = DiagDivergeOps {
+            dest: path_b.clone(),
+            after_publish: AtomicBool::new(false),
+            diverged_bytes: diverged,
+        };
+        let err = session
+            .save_as(&path_b, &SaveDestination::New, &ops)
+            .unwrap_err();
+        assert!(matches!(err, SaveFailure::Uncertain { .. }));
+        assert_uncertain_persists_across_edit_undo_and_sheet_switch(
+            &mut session,
+            gate,
+            &path_other,
+            &dir.path().join("retry.html"),
+        );
+    }
+
+    // 3. Stage 8-1 post-publish initial original pin failure (original A modified right after publish)
+    {
+        let dir = TempDir::new("aud59-8-1-orig-pin");
+        let path_a = dir.path().join("a.html");
+        let path_b = dir.path().join("b.html");
+        let path_other = dir.path().join("other.html");
+        let raw_a = minimal_valid_html("初期A");
+        fs::write(&path_a, &raw_a).unwrap();
+        fs::write(&path_b, &raw_a).unwrap();
+        fs::write(&path_other, &raw_a).unwrap();
+
+        struct TamperOriginalAfterPublish {
+            orig: PathBuf,
+        }
+        impl SaveOps for TamperOriginalAfterPublish {
+            fn probe_file(&self, p: &Path) -> TargetProbe {
+                WindowsSaveOps.probe_file(p)
+            }
+            fn read_bytes(&self, p: &Path) -> Result<Vec<u8>, AppError> {
+                WindowsSaveOps.read_bytes(p)
+            }
+            fn write_temp_and_sync(&self, d: &Path, b: &[u8]) -> Result<PathBuf, AppError> {
+                WindowsSaveOps.write_temp_and_sync(d, b)
+            }
+            fn allocate_backup_path(&self, d: &Path) -> Result<PathBuf, AppError> {
+                WindowsSaveOps.allocate_backup_path(d)
+            }
+            fn rename_new_non_overwriting(&self, t: &Path, d: &Path) -> Result<(), Win32Error> {
+                WindowsSaveOps.rename_new_non_overwriting(t, d)
+            }
+            fn replace_existing(
+                &self,
+                d: &Path,
+                t: &Path,
+                b: Option<&Path>,
+            ) -> Result<(), Win32Error> {
+                WindowsSaveOps.replace_existing(d, t, b)
+            }
+            fn remove_file(&self, p: &Path) -> Result<(), AppError> {
+                WindowsSaveOps.remove_file(p)
+            }
+            fn remove_verified_backup(&self, p: &Path, e: &TargetSnapshot) -> Result<(), AppError> {
+                WindowsSaveOps.remove_verified_backup(p, e)
+            }
+            fn path_exists(&self, p: &Path) -> bool {
+                WindowsSaveOps.path_exists(p)
+            }
+            fn on_stage(&self, stage: SaveStage) {
+                if stage == SaveStage::AfterPublishBeforeReload {
+                    fs::write(&self.orig, b"externally-modified-original-a").unwrap();
+                }
+            }
+        }
+
+        let gate = ProcessSaveGate::new();
+        let mut session = Session::open_file(&path_a, gate.clone(), &WindowsSaveOps).unwrap();
+        let old_sha = session.verified_baseline().sha256();
+        session
+            .edit_profile_field(ProfileField::BasicSettings, "8-1原本不変性失敗")
+            .unwrap();
+        let ops = TamperOriginalAfterPublish {
+            orig: path_a.clone(),
+        };
+        let err = session
+            .save_as(&path_b, &confirm_existing(&path_b), &ops)
+            .unwrap_err();
+        let SaveFailure::Uncertain {
+            cause,
+            preserved_paths,
+        } = err
+        else {
+            panic!("expected Uncertain on original pin failure, got {err:?}");
+        };
+        assert!(cause.contains("original pin"), "unexpected cause: {cause}");
+        assert!(preserved_paths.contains(&path_a));
+        assert!(preserved_paths.contains(&path_b));
+        assert_eq!(session.verified_baseline().sha256(), old_sha);
+        assert!(session.dirty());
+        assert!(session.recovery_retained());
+        assert_eq!(session.last_saved_dir(), None);
+        assert_uncertain_persists_across_edit_undo_and_sheet_switch(
+            &mut session,
+            gate,
+            &path_other,
+            &dir.path().join("retry.html"),
+        );
+    }
+}
+
+#[test]
+fn aud_59_stage_8_2_backup_verify_interrupted_and_mid_verify_change() {
+    for mode in ["verify_read_error", "mid_verify_content_change"] {
+        let dir = TempDir::new(&format!("aud59-8-2-{mode}"));
+        let path_a = dir.path().join("a.html");
+        let path_b = dir.path().join("b.html");
+        let path_other = dir.path().join("other.html");
+        let raw_a = minimal_valid_html("初期A");
+        fs::write(&path_a, &raw_a).unwrap();
+        fs::write(&path_b, &raw_a).unwrap();
+        fs::write(&path_other, &raw_a).unwrap();
+
+        struct BackupVerifyFaultOps {
+            mode: &'static str,
+            last_bak: std::sync::Mutex<Option<PathBuf>>,
+        }
+        impl SaveOps for BackupVerifyFaultOps {
+            fn probe_file(&self, p: &Path) -> TargetProbe {
+                WindowsSaveOps.probe_file(p)
+            }
+            fn read_bytes(&self, p: &Path) -> Result<Vec<u8>, AppError> {
+                if self.last_bak.lock().unwrap().as_deref() == Some(p) {
+                    if self.mode == "verify_read_error" {
+                        return Err(AppError::Io(
+                            "injected backup verify interruption".to_owned(),
+                        ));
+                    }
+                    if self.mode == "mid_verify_content_change" {
+                        fs::write(p, b"changed-mid-verify").unwrap();
+                    }
+                }
+                WindowsSaveOps.read_bytes(p)
+            }
+            fn write_temp_and_sync(&self, d: &Path, b: &[u8]) -> Result<PathBuf, AppError> {
+                WindowsSaveOps.write_temp_and_sync(d, b)
+            }
+            fn allocate_backup_path(&self, d: &Path) -> Result<PathBuf, AppError> {
+                let p = WindowsSaveOps.allocate_backup_path(d)?;
+                *self.last_bak.lock().unwrap() = Some(p.clone());
+                Ok(p)
+            }
+            fn rename_new_non_overwriting(&self, t: &Path, d: &Path) -> Result<(), Win32Error> {
+                WindowsSaveOps.rename_new_non_overwriting(t, d)
+            }
+            fn replace_existing(
+                &self,
+                d: &Path,
+                t: &Path,
+                b: Option<&Path>,
+            ) -> Result<(), Win32Error> {
+                WindowsSaveOps.replace_existing(d, t, b)
+            }
+            fn remove_file(&self, p: &Path) -> Result<(), AppError> {
+                WindowsSaveOps.remove_file(p)
+            }
+            fn remove_verified_backup(&self, p: &Path, e: &TargetSnapshot) -> Result<(), AppError> {
+                WindowsSaveOps.remove_verified_backup(p, e)
+            }
+            fn path_exists(&self, p: &Path) -> bool {
+                WindowsSaveOps.path_exists(p)
+            }
+        }
+
+        let gate = ProcessSaveGate::new();
+        let mut session = Session::open_file(&path_a, gate.clone(), &WindowsSaveOps).unwrap();
+        let old_sha = session.verified_baseline().sha256();
+        session
+            .edit_profile_field(ProfileField::BasicSettings, "8-2照合障害")
+            .unwrap();
+        let ops = BackupVerifyFaultOps {
+            mode,
+            last_bak: std::sync::Mutex::new(None),
+        };
+        let err = session
+            .save_as(&path_b, &confirm_existing(&path_b), &ops)
+            .unwrap_err();
+        let SaveFailure::Uncertain {
+            preserved_paths, ..
+        } = err
+        else {
+            panic!("expected Uncertain for {mode}, got {err:?}");
+        };
+        let bak_p = ops.last_bak.lock().unwrap().clone().unwrap();
+        assert!(bak_p.exists(), "backup must be preserved on {mode}");
+        assert!(preserved_paths.contains(&bak_p));
+        assert_eq!(session.verified_baseline().sha256(), old_sha);
+        assert!(session.dirty());
+        assert!(session.recovery_retained());
+        assert_eq!(session.last_saved_dir(), None);
+        assert_uncertain_persists_across_edit_undo_and_sheet_switch(
+            &mut session,
+            gate,
+            &path_other,
+            &dir.path().join("retry.html"),
+        );
+    }
+}
+
+#[test]
+fn aud_59_stage_8_4_backup_swapped_before_delete_preserves_unrelated_file() {
+    let dir = TempDir::new("aud59-8-4-bak-swap");
+    let path_a = dir.path().join("a.html");
+    let path_b = dir.path().join("b.html");
+    let raw_a = minimal_valid_html("初期A");
+    let sha_a = Sha256Digest::of(&raw_a);
+    fs::write(&path_a, &raw_a).unwrap();
+    fs::write(&path_b, &raw_a).unwrap();
+
+    struct SwapBackupBeforeDeleteOps {
+        last_bak: std::sync::Mutex<Option<PathBuf>>,
+    }
+    impl SaveOps for SwapBackupBeforeDeleteOps {
+        fn probe_file(&self, p: &Path) -> TargetProbe {
+            WindowsSaveOps.probe_file(p)
+        }
+        fn read_bytes(&self, p: &Path) -> Result<Vec<u8>, AppError> {
+            WindowsSaveOps.read_bytes(p)
+        }
+        fn write_temp_and_sync(&self, d: &Path, b: &[u8]) -> Result<PathBuf, AppError> {
+            WindowsSaveOps.write_temp_and_sync(d, b)
+        }
+        fn allocate_backup_path(&self, d: &Path) -> Result<PathBuf, AppError> {
+            let p = WindowsSaveOps.allocate_backup_path(d)?;
+            *self.last_bak.lock().unwrap() = Some(p.clone());
+            Ok(p)
+        }
+        fn rename_new_non_overwriting(&self, t: &Path, d: &Path) -> Result<(), Win32Error> {
+            WindowsSaveOps.rename_new_non_overwriting(t, d)
+        }
+        fn replace_existing(&self, d: &Path, t: &Path, b: Option<&Path>) -> Result<(), Win32Error> {
+            WindowsSaveOps.replace_existing(d, t, b)
+        }
+        fn remove_file(&self, p: &Path) -> Result<(), AppError> {
+            WindowsSaveOps.remove_file(p)
+        }
+        fn remove_verified_backup(&self, p: &Path, e: &TargetSnapshot) -> Result<(), AppError> {
+            WindowsSaveOps.remove_verified_backup(p, e)
+        }
+        fn path_exists(&self, p: &Path) -> bool {
+            WindowsSaveOps.path_exists(p)
+        }
+        fn on_stage(&self, stage: SaveStage) {
+            if stage == SaveStage::BeforeBackupDelete
+                && let Some(bak) = self.last_bak.lock().unwrap().clone()
+            {
+                // Swap backup_path with an unrelated file right after Stage 8-2 verify!
+                let aside = bak.with_extension("old-aside");
+                fs::rename(&bak, &aside).unwrap();
+                fs::write(&bak, b"unrelated-important-file-must-not-be-deleted").unwrap();
+            }
+        }
+    }
+
+    let mut session = Session::open_file(&path_a, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+    session
+        .edit_profile_field(ProfileField::BasicSettings, "退避差し替え保護")
+        .unwrap();
+    let ops = SwapBackupBeforeDeleteOps {
+        last_bak: std::sync::Mutex::new(None),
+    };
+    let outcome = session
+        .save_as(&path_b, &confirm_existing(&path_b), &ops)
+        .unwrap();
+    let SaveOutcome::SavedWithBackupDeleteWarning {
+        dest, backup_path, ..
+    } = outcome
+    else {
+        panic!("expected SavedWithBackupDeleteWarning when backup swapped, got {outcome:?}");
+    };
+    assert_eq!(dest, path_b);
+    assert!(
+        backup_path.exists(),
+        "swapped unrelated file at backup_path MUST NOT be deleted!"
+    );
+    assert_eq!(
+        fs::read(&backup_path).unwrap(),
+        b"unrelated-important-file-must-not-be-deleted"
+    );
+    assert_eq!(Sha256Digest::of(&fs::read(&path_a).unwrap()), sha_a);
+    assert_eq!(session.save_capability(), SaveCapability::Available);
+    assert!(!session.dirty());
+}
+
+#[test]
+fn aud_59_cancel_save_request_preserves_all_state() {
+    let dir = TempDir::new("aud59-cancel");
+    let path_a = dir.path().join("a.html");
+    let path_b = dir.path().join("b.html");
+    let raw_a = minimal_valid_html("初期A");
+    let sha_a = Sha256Digest::of(&raw_a);
+    fs::write(&path_a, &raw_a).unwrap();
+
+    let mut session = Session::open_file(&path_a, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+    let base_sha = session.verified_baseline().sha256();
+    session
+        .edit_profile_field(ProfileField::BasicSettings, "取消される保存要求")
+        .unwrap();
+
+    let req = session.begin_save(&path_b, SaveDestination::New).unwrap();
+    assert!(!session.can_start_save(), "in-flight save blocks re-entry");
+    session.cancel_save(req);
+
+    assert!(!path_b.exists());
+    assert_eq!(Sha256Digest::of(&fs::read(&path_a).unwrap()), sha_a);
+    assert_eq!(session.verified_baseline().sha256(), base_sha);
+    assert_eq!(
+        session.profile_value(ProfileField::BasicSettings),
+        Some("取消される保存要求")
+    );
+    assert!(session.dirty());
+    assert!(session.recovery_retained());
+    assert_eq!(session.last_saved_dir(), None);
+    assert_eq!(session.save_capability(), SaveCapability::Available);
+    assert!(
+        session.can_start_save(),
+        "can_start_save restored after cancel"
+    );
 }

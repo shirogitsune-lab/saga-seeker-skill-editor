@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Verify `cargo test --workspace --locked` output against required R3-S1 acceptance tests (AUD-61).
+"""Verify `cargo test --workspace --locked` output against required R3-S1 and R3-S2 acceptance tests (AUD-61).
 
 Prevents false-pass CI runs when required tests are deleted, ignored, skipped, or unparseable.
-Outputs a machine-readable JSON summary for dynamic GitHub Actions Job Summary generation.
+Separately tracks R3-S1 (28 tests + 3 compile_fail doctests) and R3-S2 (14 tests + S1 regression)
+and outputs a machine-readable JSON summary for dynamic GitHub Actions Job Summary generation.
 
 Usage:
   python scripts/verify_rust_test_results.py --log work/cargo-test.txt --summary-out work/test-summary.json
@@ -61,7 +62,39 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "aud_63_stale_save_undo_redo_dirty_and_recovery_transitions",
         "aud_64_save_request_identity_correlation_and_gate_checks",
     ),
+    "S2-01": ("s2_01_parse_all_nine_sections_and_accessors",),
+    "S2-02": ("s2_02_per_section_mismatch_and_readonly_isolation",),
+    "S2-03": ("s2_03_duplicate_json_key_detection_all_nine_sections",),
+    "S2-04": ("s2_04_local_patch_preserves_unedited_bytes_and_escapes",),
+    "S2-05": ("s2_05_name_and_profile_multi_edit_and_continuous_save",),
+    "S2-06": ("s2_06_skills_classification_id_repair_and_reorder",),
+    "S2-07": ("s2_07_personalities_independent_of_skills_and_patching",),
+    "S2-08": ("s2_08_memories_display_boundary_limits_and_tags",),
+    "S2-09": ("s2_09_status_structure_and_local_patch",),
+    "S2-10": ("s2_10_icon_subicons_voice_preservation",),
+    "S2-11": ("s2_11_survey_319_synthetic_regression_suite",),
+    "S2-12": ("s2_12_differential_comparison_all_sections_against_v230",),
+    "S2-13": ("s2_13_multi_section_session_undo_redo_dirty_and_stale_save",),
+    "S2-14": ("s2_14_invalid_inputs_bounds_and_patch_conflicts",),
 }
+
+S1_GROUPS = ("S1-01", "S1-02", "S1-03", "S1-04", "S1-05", "S1-06", "S1-07")
+S2_GROUPS = (
+    "S2-01",
+    "S2-02",
+    "S2-03",
+    "S2-04",
+    "S2-05",
+    "S2-06",
+    "S2-07",
+    "S2-08",
+    "S2-09",
+    "S2-10",
+    "S2-11",
+    "S2-12",
+    "S2-13",
+    "S2-14",
+)
 
 REQUIRED_COMPILE_FAIL_DOCTESTS = 3
 DOCTEST_COMPILE_FAIL_RE = re.compile(
@@ -128,6 +161,18 @@ def verify_test_log(text: str) -> tuple[dict, list[str]]:
         else:
             group_status[group] = "成功"
 
+    # S2-15 verifies R3-S1 regression suite (all S1-01..S1-07 + 3 compile_fail doctests).
+    s1_all_ok = (
+        all(group_status.get(g) == "成功" for g in S1_GROUPS)
+        and compile_fail_ok >= REQUIRED_COMPILE_FAIL_DOCTESTS
+    )
+    group_status["S2-15"] = "成功" if s1_all_ok else "失敗"
+
+    s1_req_names = sorted({n for g in S1_GROUPS for n in REQUIRED_TESTS[g]})
+    s2_req_names = sorted({n for g in S2_GROUPS for n in REQUIRED_TESTS[g]})
+    s1_passed = sum(1 for n in s1_req_names if observed.get(n) == "ok")
+    s2_passed = sum(1 for n in s2_req_names if observed.get(n) == "ok")
+
     for req in required_all:
         if req not in observed:
             missing.append(req)
@@ -156,6 +201,10 @@ def verify_test_log(text: str) -> tuple[dict, list[str]]:
         "ignored": ignored,
         "required_total": len(required_all),
         "required_passed": len(required_all) - len(missing) - len(not_ok),
+        "s1_required_total": len(s1_req_names),
+        "s1_required_passed": s1_passed,
+        "s2_required_total": len(s2_req_names),
+        "s2_required_passed": s2_passed,
         "compile_fail_doctests_ok": compile_fail_ok,
         "missing_required": missing,
         "not_ok_required": not_ok,
@@ -214,7 +263,15 @@ def run_self_test() -> int:
         print(f"SELF_TEST_FAILED(unparseable log not detected): {errs_p}", file=sys.stderr)
         return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (5/5 cases passed)")
+    # 5. Missing an S2 required test (e.g. S2-12 v2.3.0 diff deleted)
+    missing_s2 = [f"test {n} ... ok" for n in required_all if "s2_12" not in n] + doctest_lines
+    missing_s2.append(f"test result: ok. {len(missing_s2)} passed; 0 failed; 0 ignored;")
+    s2_sum, errs_s2 = verify_test_log("\n".join(missing_s2))
+    if not any("[test-missing]" in e and "s2_12" in e for e in errs_s2) or s2_sum["groups"]["S2-12"] != "失敗":
+        print(f"SELF_TEST_FAILED(missing S2 required not detected): {errs_s2}", file=sys.stderr)
+        return 1
+
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (6/6 cases passed)")
     return 0
 
 

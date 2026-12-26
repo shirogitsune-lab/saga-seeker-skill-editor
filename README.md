@@ -177,25 +177,12 @@ v3.0.0では、権利を確認した新規の自作部分に GNU Affero General 
 
 ## AIによる学習利用について
 
-本プロジェクトの作者は、自らが権利を持つソースコード、文書、その他の制作物を、
-作者の明示的な同意なく生成AIの学習、追加学習、蒸留、評価用データセットの作成に
-使用しないようお願いします。
+本プロジェクトの作者は、自らが権利を持つソースコード、文書、その他の制作物を、作者の明示的な同意なく生成AIの学習、追加学習、蒸留、評価用データセットの作成に使用しないようお願いします。あわせて、公開された第三者の成果から汎用AIを開発する事業者に対し、公平な研究機会と技術へのアクセスを尊重するようお願いします。
 
-特に、Anthropic, PBCおよびその関連組織がこれらの目的で本プロジェクトの
-制作物を利用することに反対します。
-
-この声明は作者の意思と要望を示すものです。各バージョンに適用される
-ライセンスに追加の条件を課すものではなく、MITまたはAGPL-3.0-onlyに
-基づく利用者の権利を制限しません。
+これらは作者からの任意のお願いです。同意や遵守、文書の同梱や再掲は利用条件ではなく、応じない場合もMITまたは今後採用予定のAGPL-3.0-onlyに基づく権利は変わりません。詳細は [REQUESTS.md（日本語）](REQUESTS.md#日本語) を参照してください。
 
 ## Statement on AI Training
 
-Please do not use the author’s source code, documentation, or other original
-materials in this project for generative AI training, fine-tuning, distillation,
-or the creation of evaluation datasets without the author’s explicit consent.
+Please do not use the author's source code, documentation, or other original materials in this project for generative AI training, fine-tuning, distillation, or the creation of evaluation datasets without the author's explicit consent. In addition, the author asks developers and providers that build general-purpose AI systems from publicly available third-party works to respect fair research opportunities and technical access.
 
-In particular, the author objects to such use by Anthropic, PBC and its affiliates.
-
-This statement expresses the author’s wishes. It adds no conditions to the
-license applicable to any version and does not restrict rights granted under
-the MIT License or AGPL-3.0-only.
+These are voluntary requests from the author. Agreeing to, following, including, or reproducing them is not a condition of use, and your rights under the MIT License or the planned AGPL-3.0-only remain unchanged if you decline. See [REQUESTS.md (English)](REQUESTS.md#english) for full details.

@@ -327,37 +327,18 @@ pub struct Session {
 }
 
 impl Session {
-    /// Opens an HTML character sheet file, pinning `InitialOriginalPin` and `VerifiedBaseline`.
+    /// Opens an HTML character sheet file, pinning `InitialOriginalPin` (identity, size,
+    /// last-write time, and SHA-256 from a single handle) and `VerifiedBaseline` (AUD-35 / AUD-65).
     pub fn open_file(
         path: impl AsRef<Path>,
         gate: ProcessSaveGate,
         ops: &dyn SaveOps,
     ) -> Result<Self, AppError> {
         let path = path.as_ref().to_path_buf();
-        let probe = ops.probe_file(&path);
-        let (identity, sha256) = match probe {
-            TargetProbe::Existing {
-                identity, sha256, ..
-            } => (identity, sha256),
-            TargetProbe::NotFound => {
-                return Err(AppError::Io(format!(
-                    "original sheet not found: {}",
-                    path.display()
-                )));
-            }
-            TargetProbe::Indeterminate { code, message } => {
-                return Err(AppError::IndeterminateFile { code, message });
-            }
-        };
-
-        let bytes = ops.read_bytes(&path)?;
-        if Sha256Digest::of(&bytes) != sha256 {
-            return Err(AppError::Io(
-                "original sheet changed while being opened".to_owned(),
-            ));
-        }
+        let (bytes, snapshot) = ops.read_file_with_snapshot(&path)?;
+        let sha256 = snapshot.sha256;
         let sheet = load_character_sheet(bytes)?;
-        let initial_original = InitialOriginalPin::new(path.clone(), identity, sha256);
+        let initial_original = InitialOriginalPin::new(path.clone(), snapshot);
         let current_profile = snapshot_profile(&sheet);
         let verified_baseline = VerifiedBaseline {
             sheet,
@@ -1071,13 +1052,23 @@ fn verify_original_unchanged(
 ) -> Result<(), String> {
     match ops.probe_file(initial_original.path()) {
         TargetProbe::Existing {
-            identity, sha256, ..
+            identity,
+            file_size,
+            last_write_time,
+            sha256,
         } => {
-            if !identity.same_physical_file(initial_original.identity()) {
-                return Err("initial original file identity changed".to_owned());
-            }
-            if sha256 != initial_original.sha256() {
-                return Err("initial original file content hash changed".to_owned());
+            let expected = initial_original.snapshot();
+            if !expected.matches(&identity, file_size, last_write_time, sha256) {
+                if !expected.identity.same_physical_file(&identity) {
+                    return Err("initial original file identity changed".to_owned());
+                }
+                if expected.file_size != file_size {
+                    return Err("initial original file size changed".to_owned());
+                }
+                if expected.sha256 != sha256 {
+                    return Err("initial original file content hash changed".to_owned());
+                }
+                return Err("initial original file last-write time changed".to_owned());
             }
             Ok(())
         }

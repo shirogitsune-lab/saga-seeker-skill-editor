@@ -80,35 +80,44 @@ pub enum TargetProbe {
     },
 }
 
-/// Immutable protection pin for the initial original sheet (A) opened in a session (AUD-35).
+/// Immutable protection pin for the initial original sheet (A) opened in a session (AUD-35 / AUD-65).
 ///
-/// Remains unchanged across subsequent saves (B, C, ...) so A can never be overwritten.
+/// Captures physical file identity, byte size, last-write timestamp, and SHA-256 via a shared
+/// [`TargetSnapshot`], and remains unchanged across subsequent saves (B, C, ...) so A can never
+/// be overwritten or silently altered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InitialOriginalPin {
     path: PathBuf,
-    identity: FileIdentity,
-    sha256: Sha256Digest,
+    snapshot: TargetSnapshot,
 }
 
 impl InitialOriginalPin {
-    pub fn new(path: PathBuf, identity: FileIdentity, sha256: Sha256Digest) -> Self {
-        Self {
-            path,
-            identity,
-            sha256,
-        }
+    pub fn new(path: PathBuf, snapshot: TargetSnapshot) -> Self {
+        Self { path, snapshot }
     }
 
     pub fn path(&self) -> &PathBuf {
         &self.path
     }
 
+    pub fn snapshot(&self) -> &TargetSnapshot {
+        &self.snapshot
+    }
+
     pub fn identity(&self) -> &FileIdentity {
-        &self.identity
+        &self.snapshot.identity
+    }
+
+    pub fn file_size(&self) -> u64 {
+        self.snapshot.file_size
+    }
+
+    pub fn last_write_time(&self) -> u64 {
+        self.snapshot.last_write_time
     }
 
     pub fn sha256(&self) -> Sha256Digest {
-        self.sha256
+        self.snapshot.sha256
     }
 }
 

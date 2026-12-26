@@ -753,3 +753,296 @@ fn aud_57_overwrite_confirmation_and_destination_protection() {
     );
     assert_eq!(Sha256Digest::of(&fs::read(&path_a).unwrap()), sha_a);
 }
+
+#[test]
+fn aud_65_initial_original_metadata_protection() {
+    use std::time::{Duration, SystemTime};
+
+    let bump_mtime = |path: &Path| {
+        let before = TargetSnapshot::from_probe(WindowsSaveOps.probe_file(path)).unwrap();
+        let f = OpenOptions::new().write(true).open(path).unwrap();
+        f.set_modified(SystemTime::now() + Duration::from_secs(180))
+            .unwrap();
+        drop(f);
+        let after = TargetSnapshot::from_probe(WindowsSaveOps.probe_file(path)).unwrap();
+        assert_ne!(
+            before.last_write_time, after.last_write_time,
+            "last_write_time must actually change"
+        );
+    };
+
+    // AUD65-01: Content unchanged, only last_write_time modified -> PrePublishAborted
+    {
+        let dir = TempDir::new("aud65-01");
+        let path_a = dir.path().join("a.html");
+        let path_b = dir.path().join("b.html");
+        fs::write(&path_a, synthetic_s1_html("テスト冒険者")).unwrap();
+
+        let mut session =
+            Session::open_file(&path_a, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        session
+            .edit_profile_field(ProfileField::BasicSettings, "AUD65-01")
+            .unwrap();
+        bump_mtime(&path_a);
+
+        let err = session
+            .save_as(&path_b, &SaveDestination::New, &WindowsSaveOps)
+            .unwrap_err();
+        assert!(matches!(err, SaveFailure::PrePublishAborted(ref m) if m.contains("last-write")));
+        assert!(!path_b.exists());
+        assert!(session.dirty());
+        assert_eq!(session.save_capability(), SaveCapability::Available);
+    }
+
+    // AUD65-02: Original file size changed -> PrePublishAborted
+    {
+        let dir = TempDir::new("aud65-02");
+        let path_a = dir.path().join("a.html");
+        let path_b = dir.path().join("b.html");
+        let mut raw = synthetic_s1_html("テスト冒険者");
+        fs::write(&path_a, &raw).unwrap();
+
+        let mut session =
+            Session::open_file(&path_a, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        session
+            .edit_profile_field(ProfileField::BasicSettings, "AUD65-02")
+            .unwrap();
+        raw.extend_from_slice(b"<!-- extra -->");
+        fs::write(&path_a, &raw).unwrap();
+
+        let err = session
+            .save_as(&path_b, &SaveDestination::New, &WindowsSaveOps)
+            .unwrap_err();
+        assert!(matches!(err, SaveFailure::PrePublishAborted(ref m) if m.contains("size")));
+        assert!(!path_b.exists());
+        assert!(session.dirty());
+    }
+
+    // AUD65-03: Replaced with a distinct file having identical bytes -> PrePublishAborted
+    {
+        let dir = TempDir::new("aud65-03");
+        let path_a = dir.path().join("a.html");
+        let path_a_old = dir.path().join("a_old.html");
+        let path_b = dir.path().join("b.html");
+        let raw = synthetic_s1_html("テスト冒険者");
+        fs::write(&path_a, &raw).unwrap();
+
+        let mut session =
+            Session::open_file(&path_a, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        session
+            .edit_profile_field(ProfileField::BasicSettings, "AUD65-03")
+            .unwrap();
+        fs::rename(&path_a, &path_a_old).unwrap();
+        fs::write(&path_a, &raw).unwrap();
+
+        let err = session
+            .save_as(&path_b, &SaveDestination::New, &WindowsSaveOps)
+            .unwrap_err();
+        assert!(matches!(err, SaveFailure::PrePublishAborted(ref m) if m.contains("identity")));
+        assert!(!path_b.exists());
+    }
+
+    // AUD65-04: Original content changed with same byte length -> PrePublishAborted
+    {
+        let dir = TempDir::new("aud65-04");
+        let path_a = dir.path().join("a.html");
+        let path_b = dir.path().join("b.html");
+        let raw = synthetic_s1_html("テスト冒険者");
+        fs::write(&path_a, &raw).unwrap();
+
+        let mut session =
+            Session::open_file(&path_a, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        session
+            .edit_profile_field(ProfileField::BasicSettings, "AUD65-04")
+            .unwrap();
+        let mutated = String::from_utf8(raw)
+            .unwrap()
+            .replace("S1 Synthetic", "S1 Mutated!!")
+            .into_bytes();
+        assert_eq!(
+            mutated.len(),
+            session.initial_original().file_size() as usize
+        );
+        fs::write(&path_a, &mutated).unwrap();
+
+        let err = session
+            .save_as(&path_b, &SaveDestination::New, &WindowsSaveOps)
+            .unwrap_err();
+        assert!(matches!(err, SaveFailure::PrePublishAborted(ref m) if m.contains("hash")));
+        assert!(!path_b.exists());
+    }
+
+    // AUD65-05: Original deleted or unreadable (exclusive lock) -> PrePublishAborted
+    {
+        let dir = TempDir::new("aud65-05");
+        let path_a = dir.path().join("a.html");
+        let path_b = dir.path().join("b.html");
+        fs::write(&path_a, synthetic_s1_html("テスト冒険者")).unwrap();
+
+        let mut session =
+            Session::open_file(&path_a, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        session
+            .edit_profile_field(ProfileField::BasicSettings, "AUD65-05")
+            .unwrap();
+
+        // Exclusive lock makes original unreadable
+        {
+            let _lock = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .open(&path_a)
+                .unwrap();
+            let err = session
+                .save_as(&path_b, &SaveDestination::New, &WindowsSaveOps)
+                .unwrap_err();
+            assert!(
+                matches!(err, SaveFailure::PrePublishAborted(ref m) if m.contains("unreadable"))
+            );
+        }
+        // Deletion makes original missing
+        fs::remove_file(&path_a).unwrap();
+        let err = session
+            .save_as(&path_b, &SaveDestination::New, &WindowsSaveOps)
+            .unwrap_err();
+        assert!(
+            matches!(err, SaveFailure::PrePublishAborted(ref m) if m.contains("no longer exists"))
+        );
+        assert!(!path_b.exists());
+    }
+
+    // AUD65-06 & AUD65-07: Original mtime changed right before publish (Stage 7 -> abort)
+    // and right after publish (Stage 8-1 -> SaveUncertain)
+    struct BumpOriginalAtStage {
+        orig: PathBuf,
+        trigger: SaveStage,
+    }
+    impl SaveOps for BumpOriginalAtStage {
+        fn probe_file(&self, p: &Path) -> TargetProbe {
+            WindowsSaveOps.probe_file(p)
+        }
+        fn read_bytes(&self, p: &Path) -> Result<Vec<u8>, sheet_app::AppError> {
+            WindowsSaveOps.read_bytes(p)
+        }
+        fn write_temp_and_sync(&self, d: &Path, b: &[u8]) -> Result<PathBuf, sheet_app::AppError> {
+            WindowsSaveOps.write_temp_and_sync(d, b)
+        }
+        fn allocate_backup_path(&self, d: &Path) -> Result<PathBuf, sheet_app::AppError> {
+            WindowsSaveOps.allocate_backup_path(d)
+        }
+        fn rename_new_non_overwriting(
+            &self,
+            t: &Path,
+            d: &Path,
+        ) -> Result<(), sheet_app::Win32Error> {
+            WindowsSaveOps.rename_new_non_overwriting(t, d)
+        }
+        fn replace_existing(
+            &self,
+            d: &Path,
+            t: &Path,
+            b: Option<&Path>,
+        ) -> Result<(), sheet_app::Win32Error> {
+            WindowsSaveOps.replace_existing(d, t, b)
+        }
+        fn remove_file(&self, p: &Path) -> Result<(), sheet_app::AppError> {
+            WindowsSaveOps.remove_file(p)
+        }
+        fn remove_verified_backup(
+            &self,
+            p: &Path,
+            e: &TargetSnapshot,
+        ) -> Result<(), sheet_app::AppError> {
+            WindowsSaveOps.remove_verified_backup(p, e)
+        }
+        fn path_exists(&self, p: &Path) -> bool {
+            WindowsSaveOps.path_exists(p)
+        }
+        fn on_stage(&self, stage: SaveStage) {
+            if stage == self.trigger {
+                let f = OpenOptions::new().write(true).open(&self.orig).unwrap();
+                f.set_modified(SystemTime::now() + Duration::from_secs(240))
+                    .unwrap();
+            }
+        }
+    }
+
+    // AUD65-06: Stage 7 BeforePublish
+    {
+        let dir = TempDir::new("aud65-06");
+        let path_a = dir.path().join("a.html");
+        let path_b = dir.path().join("b.html");
+        fs::write(&path_a, synthetic_s1_html("テスト冒険者")).unwrap();
+        let mut session =
+            Session::open_file(&path_a, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        session
+            .edit_profile_field(ProfileField::BasicSettings, "AUD65-06")
+            .unwrap();
+        let ops = BumpOriginalAtStage {
+            orig: path_a.clone(),
+            trigger: SaveStage::BeforePublish,
+        };
+        let err = session
+            .save_as(&path_b, &SaveDestination::New, &ops)
+            .unwrap_err();
+        assert!(matches!(err, SaveFailure::PrePublishAborted(ref m) if m.contains("last-write")));
+        assert!(!path_b.exists());
+        assert_eq!(session.save_capability(), SaveCapability::Available);
+    }
+
+    // AUD65-07: Stage 8-1 AfterPublishBeforeReload -> SaveUncertain
+    {
+        let dir = TempDir::new("aud65-07");
+        let path_a = dir.path().join("a.html");
+        let path_b = dir.path().join("b.html");
+        fs::write(&path_a, synthetic_s1_html("テスト冒険者")).unwrap();
+        let mut session =
+            Session::open_file(&path_a, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        session
+            .edit_profile_field(ProfileField::BasicSettings, "AUD65-07")
+            .unwrap();
+        let ops = BumpOriginalAtStage {
+            orig: path_a.clone(),
+            trigger: SaveStage::AfterPublishBeforeReload,
+        };
+        let err = session
+            .save_as(&path_b, &SaveDestination::New, &ops)
+            .unwrap_err();
+        assert!(matches!(err, SaveFailure::Uncertain { .. }));
+        assert!(matches!(
+            session.save_capability(),
+            SaveCapability::SaveUncertain { .. }
+        ));
+        assert!(!session.can_start_save());
+        assert!(session.recovery_retained());
+    }
+
+    // AUD65-08: After continuous save A -> B, InitialOriginalPin still protects A's metadata on C
+    {
+        let dir = TempDir::new("aud65-08");
+        let path_a = dir.path().join("a.html");
+        let path_b = dir.path().join("b.html");
+        let path_c = dir.path().join("c.html");
+        fs::write(&path_a, synthetic_s1_html("テスト冒険者")).unwrap();
+
+        let mut session =
+            Session::open_file(&path_a, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        session
+            .edit_profile_field(ProfileField::BasicSettings, "AUD65-08-B")
+            .unwrap();
+        session
+            .save_as(&path_b, &SaveDestination::New, &WindowsSaveOps)
+            .unwrap();
+
+        // Now modify A's mtime only and attempt to save C -> MUST abort!
+        bump_mtime(&path_a);
+        session
+            .edit_profile_field(ProfileField::BasicSettings, "AUD65-08-C")
+            .unwrap();
+        let err = session
+            .save_as(&path_c, &SaveDestination::New, &WindowsSaveOps)
+            .unwrap_err();
+        assert!(matches!(err, SaveFailure::PrePublishAborted(ref m) if m.contains("last-write")));
+        assert!(!path_c.exists());
+    }
+}

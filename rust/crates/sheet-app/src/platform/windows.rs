@@ -140,6 +140,106 @@ pub fn probe_file(path: &Path) -> TargetProbe {
     }
 }
 
+/// Reads the full bytes of `path` and captures its [`TargetSnapshot`] (physical identity, size,
+/// last-write time, and SHA-256) from a single Win32 file handle without TOCTOU (AUD-65).
+pub fn read_file_with_snapshot(path: &Path) -> Result<(Vec<u8>, TargetSnapshot), AppError> {
+    let wide = to_wide_null(path);
+    // SAFETY: `wide` is NUL-terminated UTF-16; all pointer parameters are valid or null.
+    let raw = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            FILE_GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            ptr::null_mut(),
+        )
+    };
+    let Some(handle) = OwnedHandle::from_raw(raw) else {
+        // SAFETY: Captured immediately after CreateFileW failure.
+        let code = unsafe { GetLastError() };
+        if code == ERROR_FILE_NOT_FOUND {
+            return Err(AppError::Io(format!(
+                "original sheet not found: {}",
+                path.display()
+            )));
+        }
+        return Err(AppError::IndeterminateFile {
+            code,
+            message: format_win32_reason(code),
+        });
+    };
+
+    // SAFETY: `BY_HANDLE_FILE_INFORMATION` is a plain Win32 POD struct.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `handle.raw()` is a valid open handle.
+    if unsafe { GetFileInformationByHandle(handle.raw(), &mut info) } == 0 {
+        // SAFETY: Captured immediately after failure.
+        let code = unsafe { GetLastError() };
+        return Err(AppError::IndeterminateFile {
+            code,
+            message: format!("GetFileInformationByHandle failed ({code})"),
+        });
+    }
+
+    let file_size = (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow);
+    let last_write_time = (u64::from(info.ftLastWriteTime.dwHighDateTime) << 32)
+        | u64::from(info.ftLastWriteTime.dwLowDateTime);
+    let final_path = get_final_path(&handle).unwrap_or_else(|| path.to_path_buf());
+
+    let mut bytes = Vec::with_capacity(usize::try_from(file_size).unwrap_or(0).min(1024 * 1024));
+    let mut chunk = [0u8; READ_CHUNK_SIZE];
+    loop {
+        let mut read_bytes: u32 = 0;
+        // SAFETY: `handle.raw()` is valid for read; `chunk` is writable for `chunk.len()` bytes.
+        let ok = unsafe {
+            ReadFile(
+                handle.raw(),
+                chunk.as_mut_ptr(),
+                chunk.len() as u32,
+                &mut read_bytes,
+                ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            // SAFETY: Captured immediately after ReadFile failure.
+            let code = unsafe { GetLastError() };
+            return Err(AppError::IndeterminateFile {
+                code,
+                message: format!("ReadFile failed ({code})"),
+            });
+        }
+        if read_bytes == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..read_bytes as usize]);
+        if bytes.len() > sheet_core::MAX_HTML_BYTES {
+            return Err(AppError::Io("input HTML exceeds maximum size".to_owned()));
+        }
+    }
+
+    if u64::try_from(bytes.len()).ok() != Some(file_size) {
+        return Err(AppError::Io(
+            "original sheet size changed while being read".to_owned(),
+        ));
+    }
+
+    let sha256 = Sha256Digest::of(&bytes);
+    let snapshot = TargetSnapshot {
+        identity: FileIdentity {
+            volume_serial: info.dwVolumeSerialNumber,
+            file_index_high: info.nFileIndexHigh,
+            file_index_low: info.nFileIndexLow,
+            final_path,
+        },
+        file_size,
+        last_write_time,
+        sha256,
+    };
+    Ok((bytes, snapshot))
+}
+
 fn get_final_path(handle: &OwnedHandle) -> Option<PathBuf> {
     // SAFETY: First call with null buffer queries required length in UTF-16 code units.
     let needed = unsafe {

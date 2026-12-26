@@ -22,6 +22,40 @@ pub enum SaveStage {
 pub trait SaveOps {
     fn probe_file(&self, path: &Path) -> TargetProbe;
     fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, AppError>;
+
+    /// Reads file bytes and full [`TargetSnapshot`] atomically from a single handle where
+    /// supported (AUD-65). Default fallback probes and verifies hash consistency.
+    fn read_file_with_snapshot(&self, path: &Path) -> Result<(Vec<u8>, TargetSnapshot), AppError> {
+        let snap = match self.probe_file(path) {
+            TargetProbe::Existing {
+                identity,
+                file_size,
+                last_write_time,
+                sha256,
+            } => TargetSnapshot {
+                identity,
+                file_size,
+                last_write_time,
+                sha256,
+            },
+            TargetProbe::NotFound => {
+                return Err(AppError::Io(format!(
+                    "original sheet not found: {}",
+                    path.display()
+                )));
+            }
+            TargetProbe::Indeterminate { code, message } => {
+                return Err(AppError::IndeterminateFile { code, message });
+            }
+        };
+        let bytes = self.read_bytes(path)?;
+        if crate::identity::Sha256Digest::of(&bytes) != snap.sha256 {
+            return Err(AppError::Io(
+                "original sheet changed while being opened".to_owned(),
+            ));
+        }
+        Ok((bytes, snap))
+    }
     fn write_temp_and_sync(&self, dir: &Path, bytes: &[u8]) -> Result<PathBuf, AppError>;
     fn allocate_backup_path(&self, dir: &Path) -> Result<PathBuf, AppError>;
     fn rename_new_non_overwriting(&self, temp: &Path, dest: &Path) -> Result<(), Win32Error>;
@@ -58,6 +92,10 @@ impl SaveOps for WindowsSaveOps {
 
     fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, AppError> {
         std::fs::read(path).map_err(|e| AppError::Io(e.to_string()))
+    }
+
+    fn read_file_with_snapshot(&self, path: &Path) -> Result<(Vec<u8>, TargetSnapshot), AppError> {
+        crate::platform::windows::read_file_with_snapshot(path)
     }
 
     fn write_temp_and_sync(&self, dir: &Path, bytes: &[u8]) -> Result<PathBuf, AppError> {

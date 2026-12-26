@@ -311,9 +311,10 @@ pub fn check_image_bounds(
         .and_then(|v| v.checked_add(WEBP_OUTPUT_RESERVE_BYTES))
         .ok_or(CoreError::SpanOverflow)?;
     if peak > MAX_IMAGE_ESTIMATED_PEAK_BYTES {
-        return Err(CoreError::InvalidEdit(format!(
-            "estimated peak memory {peak} exceeds maximum {MAX_IMAGE_ESTIMATED_PEAK_BYTES}"
-        )));
+        return Err(CoreError::MemoryLimitExceeded {
+            estimated: peak,
+            max: MAX_IMAGE_ESTIMATED_PEAK_BYTES,
+        });
     }
     Ok((pixel_count, peak))
 }
@@ -406,10 +407,10 @@ pub fn validate_image_before_decode(
         default_crop,
     )?;
     if mem_est.peak_bytes > MAX_IMAGE_ESTIMATED_PEAK_BYTES {
-        return Err(CoreError::InvalidEdit(format!(
-            "estimated pipeline peak memory {} exceeds maximum {MAX_IMAGE_ESTIMATED_PEAK_BYTES}",
-            mem_est.peak_bytes
-        )));
+        return Err(CoreError::MemoryLimitExceeded {
+            estimated: mem_est.peak_bytes,
+            max: MAX_IMAGE_ESTIMATED_PEAK_BYTES,
+        });
     }
 
     Ok(ImagePreDecodeInfo {

@@ -426,6 +426,27 @@ fn aud_77_stage_peak_memory_and_16bit_pre_decode_rejection() {
     assert_eq!(info_6000.decoded_bytes_per_pixel, 4);
     assert!(info_6000.decoded_is_rgba8);
     assert!(info_6000.estimated_peak_bytes <= MAX_IMAGE_ESTIMATED_PEAK_BYTES);
+    let expected_6000_partial = estimate_pipeline_peak_bytes(
+        6000,
+        6000,
+        4,
+        true,
+        ExifOrientation::Normal,
+        SquareCropRect {
+            x: 0,
+            y: 0,
+            side: 5900,
+        },
+    )
+    .expect("stage-wise estimate for 6000x6000 partial crop 5900x5900");
+    assert_eq!(
+        expected_6000_partial.crop_bytes,
+        (6000u64 * 6000 * 4) + (5900u64 * 5900 * 4)
+    );
+    assert_eq!(
+        expected_6000_partial.peak_bytes,
+        expected_6000_partial.crop_bytes
+    );
     let err_6000_partial = convert_image_to_512_webp(
         &rgba8_6000_hdr,
         Some(ImageFormat::Png),
@@ -435,17 +456,31 @@ fn aud_77_stage_peak_memory_and_16bit_pre_decode_rejection() {
             side: 5900,
         }),
     );
-    assert!(
-        err_6000_partial.is_err(),
-        "6000x6000 partial crop 5900x5900 exceeds 256 MiB and must fail before decode"
+    // AUD-79: Must fail specifically with MemoryLimitExceeded (not downstream decode InvalidEdit).
+    assert_eq!(
+        err_6000_partial,
+        Err(CoreError::MemoryLimitExceeded {
+            estimated: expected_6000_partial.peak_bytes,
+            max: MAX_IMAGE_ESTIMATED_PEAK_BYTES,
+        })
     );
 
     // 2. 16-bit PNG pre-decode color-depth check & conservative fallback.
     //    5120x5120 RGBA16 needs 200 MiB (RGBA16) + 100 MiB (RGBA8) = 300 MiB > 256 MiB -> rejected BEFORE decode.
     let rgba16_5120 = synthetic_png_header(5120, 5120, 16, 6);
-    assert!(
-        validate_image_before_decode(&rgba16_5120, Some(ImageFormat::Png)).is_err(),
-        "5120x5120 16-bit RGBA PNG must be rejected before decode"
+    assert_eq!(
+        validate_image_before_decode(&rgba16_5120, Some(ImageFormat::Png)),
+        Err(CoreError::MemoryLimitExceeded {
+            estimated: (5120u64 * 5120 * 8) + (5120u64 * 5120 * 4),
+            max: MAX_IMAGE_ESTIMATED_PEAK_BYTES,
+        })
+    );
+    assert_eq!(
+        convert_image_to_512_webp(&rgba16_5120, Some(ImageFormat::Png), None),
+        Err(CoreError::MemoryLimitExceeded {
+            estimated: (5120u64 * 5120 * 8) + (5120u64 * 5120 * 4),
+            max: MAX_IMAGE_ESTIMATED_PEAK_BYTES,
+        })
     );
     // 4096x4096 RGBA16 needs 128 MiB + 64 MiB = 192 MiB <= 256 MiB -> accepted pre-decode.
     let rgba16_4096 = synthetic_png_header(4096, 4096, 16, 6);

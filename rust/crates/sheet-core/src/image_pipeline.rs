@@ -122,10 +122,10 @@ pub fn convert_image_to_512_webp_with_encoder(
         rect,
     )?;
     if pre_est.peak_bytes > MAX_IMAGE_ESTIMATED_PEAK_BYTES {
-        return Err(CoreError::InvalidEdit(format!(
-            "estimated pipeline peak memory {} exceeds maximum {MAX_IMAGE_ESTIMATED_PEAK_BYTES}",
-            pre_est.peak_bytes
-        )));
+        return Err(CoreError::MemoryLimitExceeded {
+            estimated: pre_est.peak_bytes,
+            max: MAX_IMAGE_ESTIMATED_PEAK_BYTES,
+        });
     }
 
     // 3. Bounded decode via `image` crate (PNG/JPEG/WebP only, explicit Limits).
@@ -173,10 +173,10 @@ pub fn convert_image_to_512_webp_with_encoder(
     )?;
     if actual_est.peak_bytes > MAX_IMAGE_ESTIMATED_PEAK_BYTES {
         drop(decoded);
-        return Err(CoreError::InvalidEdit(format!(
-            "actual decoded pipeline peak memory {} exceeds maximum {MAX_IMAGE_ESTIMATED_PEAK_BYTES}",
-            actual_est.peak_bytes
-        )));
+        return Err(CoreError::MemoryLimitExceeded {
+            estimated: actual_est.peak_bytes,
+            max: MAX_IMAGE_ESTIMATED_PEAK_BYTES,
+        });
     }
 
     // 5. Normalize EXIF orientation (1..=8): in-place for 1..=4, 1 rotated buffer + in-place flip for 5..=8.

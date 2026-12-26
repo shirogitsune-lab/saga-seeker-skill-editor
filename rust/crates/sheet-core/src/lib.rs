@@ -60,6 +60,9 @@ pub enum CoreError {
     #[error("input HTML size ({actual} bytes) exceeds maximum ({max} bytes)")]
     InputTooLarge { actual: usize, max: usize },
 
+    #[error("estimated peak memory ({estimated} bytes) exceeds maximum ({max} bytes)")]
+    MemoryLimitExceeded { estimated: u64, max: u64 },
+
     #[error("HTML structure error: {0}")]
     HtmlStructure(String),
 

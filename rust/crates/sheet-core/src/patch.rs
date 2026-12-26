@@ -267,6 +267,29 @@ pub fn encode_memory_json(record: &MemoryRecord) -> Vec<u8> {
     out
 }
 
+/// Encodes a single `data.subIcons[*]` entry as script-safe JSON.
+pub fn encode_single_sub_icon_json(icon: &SubIconInfo) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"{\"label\": ");
+    out.extend_from_slice(&encode_script_safe_json_string(&icon.label));
+    out.extend_from_slice(b", \"icon\": {\"mime\": \"image/webp\", \"dataUri\": ");
+    out.extend_from_slice(&encode_script_safe_json_string(&icon.data_uri));
+    out.extend_from_slice(b"}}");
+    out
+}
+
+/// Patches only `label` inside an existing `subIcons[*]` JSON object while preserving
+/// all unknown outer keys and all inner `icon` object keys verbatim (AUD-75).
+pub fn patch_sub_icon_label_in_object(
+    object_bytes: &[u8],
+    new_label: &str,
+) -> Result<Vec<u8>, CoreError> {
+    patch_json_object_fields(
+        object_bytes,
+        &[("label", encode_script_safe_json_string(new_label))],
+    )
+}
+
 /// Encodes `data.subIcons` array as script-safe JSON matching v2.3.0 schema.
 pub fn encode_sub_icons_json(icons: &[SubIconInfo]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -275,11 +298,7 @@ pub fn encode_sub_icons_json(icons: &[SubIconInfo]) -> Vec<u8> {
         if idx > 0 {
             out.extend_from_slice(b", ");
         }
-        out.extend_from_slice(b"{\"label\": ");
-        out.extend_from_slice(&encode_script_safe_json_string(&icon.label));
-        out.extend_from_slice(b", \"icon\": {\"mime\": \"image/webp\", \"dataUri\": ");
-        out.extend_from_slice(&encode_script_safe_json_string(&icon.data_uri));
-        out.extend_from_slice(b"}}");
+        out.extend_from_slice(&encode_single_sub_icon_json(icon));
     }
     out.push(b']');
     out

@@ -330,3 +330,92 @@ fn aud_74_simultaneous_voice_and_sub_icons_removal() {
     );
     assert!(single_rendered.reloaded().has_sub_icons_key());
 }
+
+#[test]
+fn aud_75_sub_icons_load_validation_and_unknown_key_preservation() {
+    // 1. Load-time pre-decode validation: invalid base64, PNG under WebP prefix,
+    //    truncated RIFF, and RIFF length mismatch must make ONLY `SubIcons` read-only!
+    let png_b64 = SAMPLE_PNG_URI
+        .strip_prefix("data:image/png;base64,")
+        .unwrap();
+    let bad_uris = [
+        "data:image/webp;base64,!!!invalid!!!".to_owned(),
+        format!("data:image/webp;base64,{png_b64}"),
+        "data:image/webp;base64,UklGRg==".to_owned(), // truncated "RIFF"
+        // Valid RIFF..WEBP header with wrong RIFF size (0x00001000 != actual)
+        "data:image/webp;base64,UklGRgAQAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=".to_owned(),
+    ];
+    for (idx, bad_uri) in bad_uris.iter().enumerate() {
+        let extra = format!(
+            r#""subIcons": [{{"label": "不正{idx}", "icon": {{"mime": "image/webp", "dataUri": "{bad_uri}"}}}}]"#
+        );
+        let raw = build_synthetic_sheet(&SyntheticSheetOptions {
+            extra_data_members: &extra,
+            ..Default::default()
+        });
+        let sheet = load_character_sheet(raw).unwrap();
+        assert!(
+            !sheet.is_section_editable(SectionName::SubIcons),
+            "AUD-75 case {idx}: invalid subIcons must be read-only on load"
+        );
+        assert!(
+            sheet
+                .diagnostic_baseline()
+                .section(SectionName::SubIcons)
+                .diagnostic_codes
+                .contains(&"invalid-additional-icons".to_owned())
+        );
+        assert!(sheet.is_section_editable(SectionName::Name));
+        let mut d = CharacterSheetDraft::new();
+        d.set_name(&sheet, format!("他区画編集{idx}")).unwrap();
+        let r = render_and_verify(&sheet, &d).unwrap();
+        assert_eq!(
+            r.reloaded()
+                .diagnostic_baseline()
+                .section(SectionName::SubIcons)
+                .json_bytes,
+            sheet
+                .diagnostic_baseline()
+                .section(SectionName::SubIcons)
+                .json_bytes
+        );
+    }
+
+    // 2. Unknown keys on BOTH outer object AND inner `icon` object must be preserved across
+    //    label edit, reorder, and deletion of another entry!
+    let extra_unknown = format!(
+        r#""subIcons": [{{"label": "笑顔", "outerExtra": 1, "icon": {{"mime": "image/webp", "dataUri": "{SAMPLE_WEBP_URI}", "innerExtra": "keep1"}}}}, {{"label": "驚き", "outerExtra": 2, "icon": {{"mime": "image/webp", "dataUri": "{SAMPLE_WEBP_URI}", "innerExtra": "keep2"}}}}]"#
+    );
+    let raw = build_synthetic_sheet(&SyntheticSheetOptions {
+        extra_data_members: &extra_unknown,
+        ..Default::default()
+    });
+    let sheet = load_character_sheet(raw).unwrap();
+    assert!(sheet.is_section_editable(SectionName::SubIcons));
+    assert_eq!(sheet.sub_icons().len(), 2);
+
+    // 2a. Label edit on entry 0 + reorder [1, 0] -> BOTH entries keep outerExtra & innerExtra!
+    let mut d1 = CharacterSheetDraft::new();
+    d1.edit_sub_icon_label(&sheet, 0, "微笑").unwrap();
+    d1.reorder_sub_icons(&sheet, vec![1, 0]).unwrap();
+    let r1 = render_and_verify(&sheet, &d1).expect("render label edit + reorder");
+    let txt1 = String::from_utf8(r1.bytes().to_vec()).unwrap();
+    assert_eq!(r1.reloaded().sub_icons()[0].label, "驚き");
+    assert_eq!(r1.reloaded().sub_icons()[1].label, "微笑");
+    assert!(txt1.contains(r#""outerExtra": 1"#));
+    assert!(txt1.contains(r#""innerExtra": "keep1""#));
+    assert!(txt1.contains(r#""outerExtra": 2"#));
+    assert!(txt1.contains(r#""innerExtra": "keep2""#));
+
+    // 2b. Delete entry 1 ("微笑") -> surviving entry 0 ("驚き") keeps outerExtra: 2 & innerExtra: "keep2"!
+    let sheet2 = r1.reloaded().clone();
+    let mut d2 = CharacterSheetDraft::new();
+    d2.remove_sub_icon(&sheet2, 1).unwrap();
+    let r2 = render_and_verify(&sheet2, &d2).expect("render delete 1 subIcon");
+    let txt2 = String::from_utf8(r2.bytes().to_vec()).unwrap();
+    assert_eq!(r2.reloaded().sub_icons().len(), 1);
+    assert_eq!(r2.reloaded().sub_icons()[0].label, "驚き");
+    assert!(txt2.contains(r#""outerExtra": 2"#));
+    assert!(txt2.contains(r#""innerExtra": "keep2""#));
+    assert!(!txt2.contains(r#""outerExtra": 1"#));
+}

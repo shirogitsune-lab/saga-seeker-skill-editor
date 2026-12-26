@@ -28,9 +28,9 @@ use crate::models::{
 };
 use crate::patch::{
     build_new_memory_li, build_patched_memory_li, build_patched_skill_li, encode_memory_json,
-    encode_original_skill_json, encode_personality_json, encode_sub_icons_json,
-    json_member_insertion_patch, json_member_removal_spans, patch_memory_json_object,
-    rebuild_object_array,
+    encode_original_skill_json, encode_personality_json, encode_single_sub_icon_json,
+    encode_sub_icons_json, json_member_insertion_patch, json_member_removal_spans,
+    patch_memory_json_object, patch_sub_icon_label_in_object, rebuild_object_array,
 };
 use crate::span::{ByteSpan, PatchPlan};
 
@@ -288,6 +288,7 @@ pub struct CharacterSheet {
     has_sub_icons_key: bool,
     sub_icons_member_span: Option<ByteSpan>,
     sub_icons_value_span: Option<ByteSpan>,
+    sub_icon_object_spans: Vec<ByteSpan>,
 }
 
 impl CharacterSheet {
@@ -429,6 +430,15 @@ impl MemoryDraftItem {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SubIconDraftItem {
+    Existing {
+        source_index: usize,
+        label_edit: Option<String>,
+    },
+    New(SubIconInfo),
+}
+
 /// Sparse edit intent relative to a [`CharacterSheet`] baseline across supported sections.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CharacterSheetDraft {
@@ -441,7 +451,7 @@ pub struct CharacterSheetDraft {
     personality_slots: Option<Vec<PersonalityKeywordRecord>>,
     memory_items: Option<Vec<MemoryDraftItem>>,
     voice_edit: Option<Option<String>>,
-    sub_icons_edit: Option<Vec<SubIconInfo>>,
+    sub_icons_items: Option<Vec<SubIconDraftItem>>,
 }
 
 impl CharacterSheetDraft {
@@ -1045,7 +1055,51 @@ impl CharacterSheetDraft {
         Ok(())
     }
 
-    /// Updates `data.subIcons` (0..=8 validated WebP entries; empty removes `subIcons` member) (R3-S3).
+    fn ensure_sub_icon_items(
+        &mut self,
+        baseline: &CharacterSheet,
+    ) -> Result<&mut Vec<SubIconDraftItem>, CoreError> {
+        if baseline.whole_sheet_read_only() {
+            return Err(CoreError::WholeSheetReadOnly);
+        }
+        if !baseline.is_section_editable(SectionName::SubIcons) {
+            return Err(CoreError::SectionReadOnly(SectionName::SubIcons));
+        }
+        Ok(self.sub_icons_items.get_or_insert_with(|| {
+            (0..baseline.sub_icons().len())
+                .map(|i| SubIconDraftItem::Existing {
+                    source_index: i,
+                    label_edit: None,
+                })
+                .collect()
+        }))
+    }
+
+    fn prune_sub_icons_if_unchanged(&mut self, baseline: &CharacterSheet) {
+        let Some(items) = &self.sub_icons_items else {
+            return;
+        };
+        if items.is_empty() && baseline.has_sub_icons_key() {
+            return;
+        }
+        if items.len() != baseline.sub_icons().len() {
+            return;
+        }
+        let unchanged = items.iter().enumerate().all(|(pos, it)| {
+            matches!(
+                it,
+                SubIconDraftItem::Existing {
+                    source_index,
+                    label_edit: None
+                } if *source_index == pos
+            )
+        });
+        if unchanged {
+            self.sub_icons_items = None;
+        }
+    }
+
+    /// Updates `data.subIcons` (0..=8 validated WebP entries; empty removes `subIcons` member) (R3-S3 / AUD-75).
     pub fn set_sub_icons(
         &mut self,
         baseline: &CharacterSheet,
@@ -1062,18 +1116,105 @@ impl CharacterSheetDraft {
                 "at most {MAX_ADDITIONAL_ICONS} additional icons are allowed"
             )));
         }
-        for icon in &icons {
+        let mut used_src = vec![false; baseline.sub_icons().len()];
+        let mut next_items = Vec::with_capacity(icons.len());
+        for icon in icons {
             validate_webp_data_uri(&icon.data_uri)?;
-            let is_existing_unedited = baseline.sub_icons().iter().any(|b| b == icon);
-            if !is_existing_unedited {
+            if let Some(src_idx) = baseline
+                .sub_icons()
+                .iter()
+                .enumerate()
+                .position(|(i, b)| !used_src[i] && *b == icon)
+            {
+                used_src[src_idx] = true;
+                next_items.push(SubIconDraftItem::Existing {
+                    source_index: src_idx,
+                    label_edit: None,
+                });
+            } else {
                 validate_additional_icon_label(&icon.label)?;
+                next_items.push(SubIconDraftItem::New(icon));
             }
         }
-        if icons == baseline.sub_icons() && (!icons.is_empty() || !baseline.has_sub_icons_key()) {
-            self.sub_icons_edit = None;
-        } else {
-            self.sub_icons_edit = Some(icons);
+        self.sub_icons_items = Some(next_items);
+        self.prune_sub_icons_if_unchanged(baseline);
+        Ok(())
+    }
+
+    /// Edits the label of one `subIcons` entry in-place while preserving all unknown keys (AUD-75).
+    pub fn edit_sub_icon_label(
+        &mut self,
+        baseline: &CharacterSheet,
+        pos: usize,
+        new_label: impl Into<String>,
+    ) -> Result<(), CoreError> {
+        let new_label = new_label.into();
+        validate_additional_icon_label(&new_label)?;
+        let items = self.ensure_sub_icon_items(baseline)?;
+        let item = items
+            .get_mut(pos)
+            .ok_or_else(|| CoreError::InvalidEdit(format!("subIcon index {pos} out of range")))?;
+        match item {
+            SubIconDraftItem::Existing {
+                source_index,
+                label_edit,
+            } => {
+                if baseline.sub_icons()[*source_index].label == new_label {
+                    *label_edit = None;
+                } else {
+                    *label_edit = Some(new_label);
+                }
+            }
+            SubIconDraftItem::New(info) => {
+                info.label = new_label;
+            }
         }
+        self.prune_sub_icons_if_unchanged(baseline);
+        Ok(())
+    }
+
+    /// Reorders `subIcons` entries by permutation while preserving unknown keys verbatim (AUD-75).
+    pub fn reorder_sub_icons(
+        &mut self,
+        baseline: &CharacterSheet,
+        new_order: Vec<usize>,
+    ) -> Result<(), CoreError> {
+        let items = self.ensure_sub_icon_items(baseline)?;
+        if new_order.len() != items.len() {
+            return Err(CoreError::InvalidEdit(
+                "subIcons reorder permutation length mismatch".to_owned(),
+            ));
+        }
+        let mut seen = vec![false; items.len()];
+        for &idx in &new_order {
+            if idx >= items.len() || seen[idx] {
+                return Err(CoreError::InvalidEdit(
+                    "subIcons reorder must be a valid permutation".to_owned(),
+                ));
+            }
+            seen[idx] = true;
+        }
+        let reordered: Vec<SubIconDraftItem> =
+            new_order.into_iter().map(|i| items[i].clone()).collect();
+        *items = reordered;
+        self.prune_sub_icons_if_unchanged(baseline);
+        Ok(())
+    }
+
+    /// Removes one `subIcons` entry; removing the last entry removes the `subIcons` member (AUD-75).
+    pub fn remove_sub_icon(
+        &mut self,
+        baseline: &CharacterSheet,
+        pos: usize,
+    ) -> Result<(), CoreError> {
+        let items = self.ensure_sub_icon_items(baseline)?;
+        if pos >= items.len() {
+            return Err(CoreError::InvalidEdit(format!(
+                "subIcon index {pos} out of range"
+            )));
+        }
+        items.remove(pos);
+        self.prune_sub_icons_if_unchanged(baseline);
         Ok(())
     }
 
@@ -1087,7 +1228,7 @@ impl CharacterSheetDraft {
             || self.personality_slots.is_some()
             || self.memory_items.is_some()
             || self.voice_edit.is_some()
-            || self.sub_icons_edit.is_some()
+            || self.sub_icons_items.is_some()
     }
 
     pub fn clear(&mut self) {
@@ -1100,7 +1241,7 @@ impl CharacterSheetDraft {
         self.personality_slots = None;
         self.memory_items = None;
         self.voice_edit = None;
-        self.sub_icons_edit = None;
+        self.sub_icons_items = None;
     }
 
     pub fn name_value<'a>(&'a self, baseline: &'a CharacterSheet) -> Option<&'a str> {
@@ -1381,8 +1522,14 @@ pub fn load_character_sheet(raw_vec: Vec<u8>) -> Result<CharacterSheet, CoreErro
     sections.push(voice_diag);
 
     // 9. subIcons
-    let (sub_icons_diag, sub_icons, has_sub_icons_key) =
-        diagnose_sub_icons(json_bytes, data_obj, whole_code, whole_reason);
+    let (sub_icons_diag, sub_icons, has_sub_icons_key, sub_icon_object_spans) = diagnose_sub_icons(
+        raw_bytes,
+        json_bytes,
+        script_offset,
+        data_obj,
+        whole_code,
+        whole_reason,
+    )?;
     sections.push(sub_icons_diag);
 
     let data_object_span = data_member
@@ -1430,6 +1577,7 @@ pub fn load_character_sheet(raw_vec: Vec<u8>) -> Result<CharacterSheet, CoreErro
         has_sub_icons_key,
         sub_icons_member_span,
         sub_icons_value_span,
+        sub_icon_object_spans,
     })
 }
 
@@ -1870,22 +2018,69 @@ pub fn render_and_verify(
             }
         }
     }
-    if let Some(new_sub_icons) = &draft.sub_icons_edit {
+    if let Some(items) = &draft.sub_icons_items {
         if !sheet.is_section_editable(SectionName::SubIcons) {
             return Err(CoreError::SectionReadOnly(SectionName::SubIcons));
         }
-        if new_sub_icons.is_empty() {
+        if items.is_empty() {
             if let Some(mem_span) = sheet.sub_icons_member_span {
                 member_removals.push(mem_span);
             }
-        } else {
-            let encoded = encode_sub_icons_json(new_sub_icons);
-            if let Some(val_span) = sheet.sub_icons_value_span {
-                plan.push(val_span, encoded);
-                patch_count += 1;
-            } else {
-                tail_insertions.push(("subIcons", encoded));
+        } else if let Some(val_span) = sheet.sub_icons_value_span {
+            let raw = sheet.raw_bytes();
+            let mut order: Vec<isize> = Vec::with_capacity(items.len());
+            let mut overrides: BTreeMap<isize, Vec<u8>> = BTreeMap::new();
+            for (pos, item) in items.iter().enumerate() {
+                match item {
+                    SubIconDraftItem::Existing {
+                        source_index,
+                        label_edit,
+                    } => {
+                        let token = *source_index as isize;
+                        order.push(token);
+                        if let Some(new_label) = label_edit {
+                            let obj_bytes =
+                                sheet.sub_icon_object_spans[*source_index].slice(raw)?;
+                            overrides.insert(
+                                token,
+                                patch_sub_icon_label_in_object(obj_bytes, new_label)?,
+                            );
+                        }
+                    }
+                    SubIconDraftItem::New(info) => {
+                        let token = -((pos as isize) + 1);
+                        order.push(token);
+                        overrides.insert(token, encode_single_sub_icon_json(info));
+                    }
+                }
             }
+            let rebuilt = rebuild_object_array(
+                raw,
+                val_span,
+                &sheet.sub_icon_object_spans,
+                &order,
+                &overrides,
+            )?;
+            plan.push(val_span, rebuilt);
+            patch_count += 1;
+        } else {
+            let new_icons: Vec<SubIconInfo> = items
+                .iter()
+                .map(|it| match it {
+                    SubIconDraftItem::New(info) => info.clone(),
+                    SubIconDraftItem::Existing {
+                        source_index,
+                        label_edit,
+                    } => {
+                        let mut info = sheet.sub_icons()[*source_index].clone();
+                        if let Some(lbl) = label_edit {
+                            info.label = lbl.clone();
+                        }
+                        info
+                    }
+                })
+                .collect();
+            tail_insertions.push(("subIcons", encode_sub_icons_json(&new_icons)));
         }
     }
     if !member_removals.is_empty() {
@@ -1942,7 +2137,7 @@ pub fn render_and_verify(
                 )));
             }
             if ((sec_name == SectionName::VoiceId && draft.voice_edit.is_none())
-                || (sec_name == SectionName::SubIcons && draft.sub_icons_edit.is_none()))
+                || (sec_name == SectionName::SubIcons && draft.sub_icons_items.is_none()))
                 && cand_sec.json_bytes != base_sec.json_bytes
             {
                 return Err(CoreError::PostRenderValidation(format!(
@@ -3535,12 +3730,16 @@ fn diagnose_voice_id(
     )
 }
 
+type SubIconsDiagOutput = (SectionDiagnostic, Vec<SubIconInfo>, bool, Vec<ByteSpan>);
+
 fn diagnose_sub_icons(
+    raw_html: &[u8],
     json_bytes: &[u8],
+    script_content_offset: usize,
     data_obj: &JsonObject,
     whole_code: Option<&str>,
     whole_reason: &str,
-) -> (SectionDiagnostic, Vec<SubIconInfo>, bool) {
+) -> Result<SubIconsDiagOutput, CoreError> {
     let members = data_obj.all_members("subIcons");
     let has_key = !members.is_empty();
     let member_bytes = join_member_bytes(json_bytes, &members);
@@ -3551,7 +3750,7 @@ fn diagnose_sub_icons(
     };
 
     if let Some(code) = whole_code {
-        return (
+        return Ok((
             make_whole_ro_section(
                 SectionName::SubIcons,
                 WholeRoContext {
@@ -3565,10 +3764,12 @@ fn diagnose_sub_icons(
             ),
             Vec::new(),
             has_key,
-        );
+            Vec::new(),
+        ));
     }
 
     let mut parsed_icons = Vec::new();
+    let mut object_spans = Vec::new();
     let err_code = if members.len() > 1
         || data_obj
             .get("subIcons")
@@ -3594,12 +3795,14 @@ fn diagnose_sub_icons(
                         let uri = icon_obj
                             .and_then(|io| io.get("dataUri"))
                             .and_then(|m| m.value.as_str())
-                            .filter(|u| u.starts_with("data:image/webp;base64,"));
+                            .filter(|u| validate_webp_data_uri(u).is_ok());
                         if let (Some(lbl), true, Some(u)) = (label, mime_ok, uri) {
                             parsed_icons.push(SubIconInfo {
                                 label: lbl.to_owned(),
                                 data_uri: u.to_owned(),
                             });
+                            object_spans
+                                .push(item.span.offset_by(script_content_offset, raw_html.len())?);
                         } else {
                             ok = false;
                             break;
@@ -3613,6 +3816,7 @@ fn diagnose_sub_icons(
                     None
                 } else {
                     parsed_icons.clear();
+                    object_spans.clear();
                     Some("invalid-additional-icons")
                 }
             }
@@ -3622,7 +3826,7 @@ fn diagnose_sub_icons(
         None
     };
 
-    (
+    Ok((
         SectionDiagnostic {
             section: SectionName::SubIcons,
             editable: err_code.is_none(),
@@ -3641,7 +3845,8 @@ fn diagnose_sub_icons(
         },
         parsed_icons,
         has_key,
-    )
+        object_spans,
+    ))
 }
 
 fn join_member_bytes(json_bytes: &[u8], members: &[&crate::json::JsonMember]) -> Vec<u8> {

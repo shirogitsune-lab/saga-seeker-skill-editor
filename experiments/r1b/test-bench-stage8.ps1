@@ -236,20 +236,90 @@ try {
     $badJson = $goodSaved.Replace("`"$editedProf`"", "`"WRONG`"")
     if ((Test-SavedHtmlIntegrity -OriginalBytes $origHtmlBytes -SavedBytes ($utf8.GetBytes($badJson)) -ExpectedOriginalSha256 $origHtmlSha -ExpectedProfile $editedProf).Ok) { throw 'Must reject JSON profile mismatch' }
 
-    # AUD-34: bench-aud20.ps1 failure must exit non-zero, omit BENCH_AUD20_OK, and preserve diagnostic CSV
-    $failExe = Join-Path $tmpDir.FullName 'fail-target.exe'
+    # AUD-41: Helper using ProcessStartInfo.ArgumentList (preserves spaces, separates stdout/stderr,
+    # and never triggers $PSNativeCommandUseErrorActionPreference on expected non-zero child exits).
+    function Invoke-PwshChild {
+        param([string[]]$ArgsList)
+        $psi = [Diagnostics.ProcessStartInfo]::new('pwsh')
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        foreach ($a in $ArgsList) { [void]$psi.ArgumentList.Add($a) }
+        $p = [Diagnostics.Process]::Start($psi)
+        try {
+            $outTask = $p.StandardOutput.ReadToEndAsync()
+            $errTask = $p.StandardError.ReadToEndAsync()
+            $p.WaitForExit()
+            return [pscustomobject]@{
+                ExitCode = $p.ExitCode
+                StdOut   = $outTask.GetAwaiter().GetResult()
+                StdErr   = $errTask.GetAwaiter().GetResult()
+            }
+        } finally {
+            $p.Dispose()
+        }
+    }
+
+    function Assert-BenchAud20FailureResult {
+        param(
+            [int]$ExitCode,
+            [string]$StdOut,
+            [string]$StdErr,
+            [string]$DiagCsvPath,
+            [string]$ExpectedPhase,
+            [string]$ExpectedReasonPattern
+        )
+        if ($ExitCode -ne 1) { throw "Expected exit code 1, got $ExitCode" }
+        if ($StdOut -cmatch 'BENCH_AUD20_OK' -or $StdErr -cmatch 'BENCH_AUD20_OK') {
+            throw 'BENCH_AUD20_OK must not appear in stdout or stderr on failure'
+        }
+        if (!(Test-Path -LiteralPath $DiagCsvPath -PathType Leaf)) {
+            throw "Diagnostic CSV missing: $DiagCsvPath"
+        }
+        $diagRows = @(Import-Csv -LiteralPath $DiagCsvPath)
+        $hit = @($diagRows | Where-Object {
+            $_.Phase -ceq $ExpectedPhase -and $_.Ok -ceq 'False' -and $_.Note -cmatch $ExpectedReasonPattern
+        })
+        if ($hit.Count -lt 1) {
+            throw "Diagnostic CSV missing expected failure ($ExpectedPhase / $ExpectedReasonPattern): $($diagRows | ConvertTo-Json -Compress)"
+        }
+    }
+
+    # AUD-41: Verify validator rejects exit 0, false BENCH_AUD20_OK, missing CSV, and wrong failure reason
+    $valCsvOk = Join-Path $tmpDir.FullName 'val-ok.csv'
+    [IO.File]::WriteAllText($valCsvOk, "Phase,Step,Ok,Note`n`"failure:session1_start`",`"0`",`"False`",`"error=window_open_failed:exited=True`"`n")
+    $valCsvWrong = Join-Path $tmpDir.FullName 'val-wrong.csv'
+    [IO.File]::WriteAllText($valCsvWrong, "Phase,Step,Ok,Note`n`"failure:other_phase`",`"0`",`"False`",`"error=unrelated_error`"`n")
+    foreach ($neg in @(
+        @{ Name = 'exit-zero'; Code = 0; Out = ''; Err = ''; Csv = $valCsvOk },
+        @{ Name = 'false-ok-stdout'; Code = 1; Out = 'BENCH_AUD20_OK'; Err = ''; Csv = $valCsvOk },
+        @{ Name = 'false-ok-stderr'; Code = 1; Out = ''; Err = 'BENCH_AUD20_OK'; Csv = $valCsvOk },
+        @{ Name = 'missing-csv'; Code = 1; Out = ''; Err = ''; Csv = (Join-Path $tmpDir.FullName 'absent.csv') },
+        @{ Name = 'wrong-reason'; Code = 1; Out = ''; Err = ''; Csv = $valCsvWrong }
+    )) {
+        $rejected = $false
+        try {
+            Assert-BenchAud20FailureResult -ExitCode $neg.Code -StdOut $neg.Out -StdErr $neg.Err `
+                -DiagCsvPath $neg.Csv -ExpectedPhase 'failure:session1_start' -ExpectedReasonPattern 'window_open_failed'
+        } catch { $rejected = $true }
+        if (-not $rejected) { throw "Failure validator failed to reject case: $($neg.Name)" }
+    }
+
+    # AUD-34 & AUD-41: bench-aud20.ps1 failure (with space in path) must exit 1, omit BENCH_AUD20_OK in both
+    # stdout & stderr, and retain diagnostic CSV with expected phase & reason
+    $failDir = New-Item -ItemType Directory -Force -Path (Join-Path $tmpDir.FullName 'fail target dir')
+    $failExe = Join-Path $failDir.FullName 'fail-target.exe'
     Copy-Item -LiteralPath 'C:\Windows\System32\whoami.exe' -Destination $failExe
     $failExeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $failExe).Hash
-    $diagCsv = Join-Path $tmpDir.FullName 'aud20-diag-fail.csv'
-    $failOut = & pwsh -NoProfile -File "$PSScriptRoot/bench-aud20.ps1" `
-        -ExePath $failExe -ExpectedSha256 $failExeHash -OutputCsv $diagCsv -TimeoutMs 1500 2>&1
-    if ($LASTEXITCODE -eq 0) { throw 'bench-aud20.ps1 must exit non-zero on session failure' }
-    if (($failOut | Out-String) -match 'BENCH_AUD20_OK') { throw 'bench-aud20.ps1 must NOT print BENCH_AUD20_OK on failure' }
-    if (!(Test-Path -LiteralPath $diagCsv -PathType Leaf)) { throw 'bench-aud20.ps1 must retain diagnostic CSV on failure' }
-    $diagRows = @(Import-Csv -LiteralPath $diagCsv)
-    if ($diagRows.Count -lt 1 -or -not ($diagRows | Where-Object { $_.Phase -like 'failure:*' -and $_.Ok -eq 'False' })) {
-        throw "Diagnostic CSV missing failure row: $($diagRows | ConvertTo-Json -Compress)"
-    }
+    $diagCsv = Join-Path $failDir.FullName 'aud20 diag fail.csv'
+    $failRes = Invoke-PwshChild -ArgsList @(
+        '-NoProfile', '-File', "$PSScriptRoot/bench-aud20.ps1",
+        '-ExePath', $failExe, '-ExpectedSha256', $failExeHash,
+        '-OutputCsv', $diagCsv, '-TimeoutMs', '1500'
+    )
+    Assert-BenchAud20FailureResult -ExitCode $failRes.ExitCode -StdOut $failRes.StdOut -StdErr $failRes.StdErr `
+        -DiagCsvPath $diagCsv -ExpectedPhase 'failure:session1_start' -ExpectedReasonPattern 'window_open_failed'
 
     # AUD-26: trial.ps1 path + SHA-256 verification and exact-path launch
     $trialWork = New-Item -ItemType Directory -Force -Path (Join-Path $tmpDir.FullName 'trial-work')

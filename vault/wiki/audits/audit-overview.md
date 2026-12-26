@@ -1,5 +1,5 @@
 ---
-title: "AUD-01〜68 全体台帳"
+title: "AUD-01〜71 全体台帳"
 type: concept
 status: active
 generated: 2026-12-26
@@ -15,9 +15,9 @@ sources:
     resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/135d070"
 ---
 
-# AUD-01〜68 全体台帳
+# AUD-01〜71 全体台帳
 
-確認日: 2026-12-26（R3-S1 正式合格基点 SHA `d31748e3d74488603ecb9f7620480ed7c174eebc`）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
+確認日: 2026-12-26（R3-S2 独立監査基点 SHA `52258135508cc59bedd2f21b24ce2e4ab4d237f5` および AUD-69 修正反映時点）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
 
 ## 監査フェーズ別サマリー
 
@@ -34,7 +34,8 @@ sources:
 | `AUD-55`〜`56` | 公開用成果物サニタイズ・製品用 CI | `553f55f`・`0290fe5`・`11fd35a`、`scripts/sanitize_rust_audit.py`・`.github/workflows/rust-product.yml` | Rust Product CI #5・#6 で 18 試験合格・成果物 20 件 SHA 一致確認。残件（NOTICE 厳密照合・動的 Job Summary・必須試験名検査）を AUD-61 で修正 | [AUD-55〜56 記録](AUD-55-56.md) |
 | `AUD-57`〜`62` | 保存先保護・実世代管理・障害試験・v2.3.0 固定・CI/監査強化・文書同期 | `f33219f`・`c0396e6`・`2a5e2b7`・`af3d275`・`84bb9ec`・`190f35b` | **AUD-59〜62 は GPT 独立監査合格**。AUD-57 残件を AUD-65、AUD-58 残件を AUD-63・64 へ移管 | [AUD-57〜62 記録](AUD-57-62.md) |
 | `AUD-63`〜`65` | 結果反映前 Undo 未保存判定・保存要求識別/所有権・初回原本フルメタデータ照合 | `70c677c`・`5e73cfd`・`ff99ed2`・`b5bcd8d`・`d31748e` | **GPT 独立監査合格・R3-S1 正式合格**（Rust Product CI #9・#10 全 31 試験合格、通常 CI #95 Python 996 試験合格） | [AUD-63〜65 記録](AUD-63-65.md) |
-| `AUD-66`〜`68` | 誤配送回収（R4 移管）・原本読込競合記述（AUD-67 解消）・Node.js 20 警告（CI 保守） | `platform/windows.rs`・`vault/`・`.github/workflows/rust-product.yml` | AUD-67 は R3-S2 初期作業で修正、AUD-66 は R4 へ移管、AUD-68 は CI 保守で確認 | [AUD-66〜68 記録](AUD-66-68.md) |
+| `AUD-66`〜`68` | 誤配送回収（R4 継続）・原本読込競合記述（AUD-67 確認済み）・Node.js 20 警告（AUD-68 確認済み） | `ee33642`・`de0d19c`・`platform/windows.rs`・`.github/workflows/rust-product.yml` | AUD-67・68 は基点 `5225813`（CI #11・#12）で確認済み、AUD-66 は R4 実装前まで継続 | [AUD-66〜68 記録](AUD-66-68.md) |
+| `AUD-69`〜`71` | 保存後 Undo・遅延スキル保存（AUD-69）、S2-12 比較拡張（AUD-70）、Vault S2 機械検査拡張（AUD-71） | `rust/crates/sheet-app/src/session.rs`・`s2_session_multi_section.rs`・`scripts/verify_rust_test_results.py` | AUD-69 は**修正済み・再監査待ち**（ローカル 46 試験合格）。AUD-70・71 は R3-S3 初期へ移管 | [AUD-69〜71 記録](AUD-69-71.md) |
 
 ## 公開根拠が残る初期監査（AUD-01〜33）の要点
 
@@ -64,5 +65,6 @@ sources:
 - [AUD-57〜62 監査記録](AUD-57-62.md)
 - [AUD-63〜65 監査記録](AUD-63-65.md)
 - [AUD-66〜68 移管・改善記録](AUD-66-68.md)
+- [AUD-69〜71 監査記録・移管台帳](AUD-69-71.md)
 - [試験ID・再現手順・CIマトリクス](../testing/test-and-ci-matrix.md)
 - [移行状況と R3-S1 計画](../roadmap/migration-status-and-r3-s1.md)

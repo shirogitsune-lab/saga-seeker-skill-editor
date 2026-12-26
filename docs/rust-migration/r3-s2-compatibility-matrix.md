@@ -43,7 +43,7 @@ Python 版 v2.3.0 との間で ADR 0016 により正式承認されている挙�
 | `S2-09` | ステータスの構造と編集契約 | `s2_09_status_structure_and_local_patch` | ローカル検証済み（GPT 独立監査待ち） |
 | `S2-10` | 画像・追加アイコン・ボイスの既存値保持 | `s2_10_icon_subicons_voice_preservation` | ローカル検証済み（GPT 独立監査待ち） |
 | `S2-11` | 319 件由来の合成回帰試験（`T-SURVEY-01`〜`08`） | `s2_11_survey_319_synthetic_regression_suite` | ローカル検証済み（GPT 独立監査待ち） |
-| `S2-12` | Python v2.3.0 との差分比較（固定 SHA `27b38bf9`） | `s2_12_differential_comparison_all_sections_against_v230` | ローカル検証済み（0 差分・GPT 独立監査待ち） |
-| `S2-13` | 複数区画編集と Undo/Redo | `s2_13_multi_section_session_undo_redo_dirty_and_stale_save` | ローカル検証済み（GPT 独立監査待ち） |
+| `S2-12` | Python v2.3.0 との差分比較（固定 SHA `27b38bf9`） | `s2_12_differential_comparison_all_sections_against_v230` | ローカル検証済み（合成入力 1 件の 9 区画診断および名前・プロフィール・ステータス・思い出タイトル/タグ編集の出力比較で 0 差分。スキル・性格・思い出 6↔7 移動への比較拡張は AUD-70 として R3-S3 初期へ移管） |
+| `S2-13` | 複数区画編集と Undo/Redo | `s2_13_multi_section_session_undo_redo_dirty_and_stale_save`, `aud_69_post_save_undo_redo_and_delayed_skill_save` | AUD-69 修正済み・ローカル検証済み（GPT 独立再監査待ち） |
 | `S2-14` | 不正入力・上限値・パッチ競合 | `s2_14_invalid_inputs_bounds_and_patch_conflicts` | ローカル検証済み（GPT 独立監査待ち） |
 | `S2-15` | R3-S1 保存基盤の回帰検証 | 既存 R3-S1 全 31 試験（結合/単体 28＋`compile_fail` doctest 3） | ローカル回帰合格（GPT 独立監査待ち） |

@@ -468,6 +468,48 @@ impl Session {
         &self.current.semantic.memories
     }
 
+    /// Exports the current in-memory draft (including unsaved edits) as UTF-8 AI Markdown v2
+    /// without altering `VerifiedBaseline`, `dirty`, Undo/Redo history, recovery state, or disk (R3-S4).
+    pub fn export_markdown_v2(&self) -> Result<Vec<u8>, AppError> {
+        Ok(sheet_core::render_draft_ai_markdown_v2(
+            &self.verified_baseline.sheet,
+            &self.current.draft,
+        )?)
+    }
+
+    /// Parses and previews a Markdown import without mutating the current session or draft (R3-S4).
+    pub fn preview_markdown_import(
+        &self,
+        raw: &[u8],
+        catalog: &sheet_core::PersonalityCatalog,
+        allow_legacy: bool,
+    ) -> Result<sheet_core::MarkdownImportPlan, AppError> {
+        Ok(sheet_core::parse_character_markdown(
+            raw,
+            catalog,
+            allow_legacy,
+        )?)
+    }
+
+    /// Generates a new blank ADR 0007 sheet HTML buffer using caller-supplied deterministic inputs (R3-S4).
+    pub fn create_blank_sheet_html(
+        icon_webp: &[u8],
+        inputs: &sheet_core::NewSheetInputs,
+    ) -> Result<Vec<u8>, AppError> {
+        Ok(sheet_core::create_blank_sheet_html(icon_webp, inputs)?)
+    }
+
+    /// Generates a new ADR 0007 sheet HTML buffer from a confirmed Markdown preview plan (R3-S4).
+    pub fn create_sheet_html_from_markdown_plan(
+        plan: &sheet_core::MarkdownImportPlan,
+        icon_webp: &[u8],
+        inputs: &sheet_core::NewSheetInputs,
+    ) -> Result<Vec<u8>, AppError> {
+        Ok(sheet_core::create_sheet_html_from_markdown_plan(
+            plan, icon_webp, inputs,
+        )?)
+    }
+
     fn commit_edit(&mut self, next: EditSnapshot) {
         self.undo_stack.push(self.current.clone());
         self.redo_stack.clear();

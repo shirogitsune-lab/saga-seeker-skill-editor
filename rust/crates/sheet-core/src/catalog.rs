@@ -114,6 +114,10 @@ impl PersonalityCatalog {
         self.by_id.get(&id).map(|&idx| &self.records[idx])
     }
 
+    pub fn find_by_name(&self, name: &str) -> Option<&PersonalityKeywordRecord> {
+        self.records.iter().find(|rec| rec.name == name)
+    }
+
     pub fn contains_exact(&self, record: &PersonalityKeywordRecord) -> bool {
         self.get_by_id(record.id) == Some(record)
     }

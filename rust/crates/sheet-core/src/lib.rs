@@ -13,7 +13,9 @@ mod html;
 mod image_check;
 mod image_pipeline;
 mod json;
+mod markdown;
 mod models;
+mod new_sheet;
 mod patch;
 mod sheet;
 mod span;
@@ -42,10 +44,21 @@ pub use crate::image_pipeline::{
     convert_image_to_512_webp_with_encoder,
 };
 pub use crate::json::MAX_JSON_DEPTH;
+pub use crate::markdown::{
+    CANONICAL_H1, EMPTY_DISPLAY, MAX_MARKDOWN_BYTES, MEMORY_NOTICE, MarkdownFormatDetection,
+    MarkdownFormatKind, MarkdownImportIssue, MarkdownImportPlan, MarkdownIssueSeverity,
+    MarkdownSkill, NON_RESTORED_MARKDOWN_FIELDS, TEXT_END, TEXT_START, V1_MARKER, V2_MARKER,
+    detect_markdown_format, parse_character_markdown, render_ai_markdown_v2,
+    render_draft_ai_markdown_v2,
+};
 pub use crate::models::{
     IconInfo, MemoryEntry, MemoryField, MemoryRecord, MemoryTagEncoding, PersonalityEntry,
     PersonalityKeywordRecord, SkillClassification, SkillEntry, SkillKind, StatusField, StatusRank,
     SubIconInfo, VoiceState, classify_skill, next_unused_sk_id,
+};
+pub use crate::new_sheet::{
+    DEFAULT_MINIMAL_WEBP_ICON, NEW_SHEET_CSP, NEW_SHEET_FORMAT_VERSION, NewSheetInputs,
+    create_blank_sheet_html, create_sheet_html_from_markdown_plan,
 };
 pub use crate::sheet::{
     CharacterSheet, CharacterSheetDraft, DiagnosticBaseline, MAX_HTML_BYTES, MAX_MEMORIES,

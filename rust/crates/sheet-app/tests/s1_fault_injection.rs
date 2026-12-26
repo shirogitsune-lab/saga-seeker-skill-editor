@@ -19,9 +19,9 @@ use sheet_app::{
     AppError, ERROR_UNABLE_TO_MOVE_REPLACEMENT, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2,
     ERROR_UNABLE_TO_REMOVE_REPLACED, ProcessSaveGate, SaveCapability, SaveDestination, SaveFailure,
     SaveOps, SaveOutcome, SaveStage, Session, Sha256Digest, TargetProbe, TargetSnapshot,
-    Win32Error, WindowsSaveOps,
+    Win32Error, WindowsSaveOps, execute_save,
 };
-use sheet_core::ProfileField;
+use sheet_core::{ProfileField, load_character_sheet};
 
 static FAULT_DIR_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -87,7 +87,6 @@ struct FaultOps {
     deny_backup_probe: bool,
     inject_toctou_external_update_on_replace: bool,
     fail_backup_delete: bool,
-    gen_change_stage: Option<SaveStage>,
     last_backup_path: std::sync::Mutex<Option<PathBuf>>,
     last_temp_path: std::sync::Mutex<Option<PathBuf>>,
     stage_seen_before_backup: AtomicBool,
@@ -172,10 +171,6 @@ impl SaveOps for FaultOps {
                 let _ = fs::remove_file(bak);
             }
         }
-    }
-
-    fn generation_changed_externally(&self, stage: SaveStage) -> bool {
-        self.gen_change_stage == Some(stage)
     }
 }
 
@@ -420,64 +415,187 @@ fn s1_06_stage_8_4_backup_delete_failure_after_match_is_warning_not_uncertain() 
 
 #[test]
 fn s1_07_generation_changes_pre_and_post_publish() {
+    use std::cell::RefCell;
+
     let dir = TempDir::new("s1-07-gen");
     let path_a = dir.path().join("a.html");
     let path_b = dir.path().join("b.html");
+    let path_c = dir.path().join("c.html");
     let raw_a = minimal_valid_html("初期A");
     fs::write(&path_a, &raw_a).unwrap();
 
-    // 1. Pre-publish generation change (AfterTargetConfirm & BeforePublish) -> no disk write!
-    for stage in [SaveStage::AfterTargetConfirm, SaveStage::BeforePublish] {
+    // 1. Generation change around target selection (AfterTargetConfirm):
+    //    begin_save pins gen G2, edit B advances session to G3 before execute_save checks Stage 2.
+    {
         let mut session =
             Session::open_file(&path_a, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
         let old_sha = session.verified_baseline().sha256();
         session
-            .edit_profile_field(ProfileField::BasicSettings, "公開前世代変更")
+            .edit_profile_field(ProfileField::BasicSettings, "編集A")
             .unwrap();
-        let fault_ops = FaultOps {
-            gen_change_stage: Some(stage),
-            ..Default::default()
-        };
+        let req_a = session.begin_save(&path_b, SaveDestination::New).unwrap();
+        let gen_a = req_a.saved_generation();
+        assert!(
+            !session.can_start_save(),
+            "second save blocked while in flight"
+        );
+
+        // Concurrent edit B advances actual SessionGeneration while req_a is active
+        session
+            .edit_profile_field(ProfileField::BasicSettings, "編集B_選択後")
+            .unwrap();
+        assert_ne!(session.generation(), gen_a);
+
+        let exec = execute_save(&req_a, |_| session.generation(), &WindowsSaveOps);
         assert_eq!(
-            session
-                .save_as(&path_b, &SaveDestination::New, &fault_ops)
-                .unwrap_err(),
+            session.apply_save_result(exec).unwrap_err(),
+            SaveFailure::GenerationChangedBeforePublish
+        );
+        assert!(!path_b.exists(), "destination must not be created");
+        assert_eq!(session.verified_baseline().sha256(), old_sha);
+        assert_eq!(
+            session.profile_value(ProfileField::BasicSettings),
+            Some("編集B_選択後")
+        );
+        assert!(session.dirty());
+        assert!(session.recovery_retained());
+        assert_eq!(session.last_saved_dir(), None);
+        assert!(session.can_start_save());
+    }
+
+    // 2. Generation change after temp file creation / right before publish (Stage 7 BeforePublish):
+    //    temp file is written at Stage 4/5, then edit B advances SessionGeneration before Stage 7.
+    {
+        let session = RefCell::new(
+            Session::open_file(&path_a, ProcessSaveGate::new(), &WindowsSaveOps).unwrap(),
+        );
+        let old_sha = session.borrow().verified_baseline().sha256();
+        session
+            .borrow_mut()
+            .edit_profile_field(ProfileField::BasicSettings, "編集A_一時後")
+            .unwrap();
+        let req_a = session
+            .borrow_mut()
+            .begin_save(&path_b, SaveDestination::New)
+            .unwrap();
+        let gen_a = req_a.saved_generation();
+
+        let fault_ops = FaultOps::default();
+        let exec = execute_save(
+            &req_a,
+            |stage| {
+                if stage == SaveStage::BeforePublish {
+                    session
+                        .borrow_mut()
+                        .edit_profile_field(ProfileField::BasicSettings, "編集B_公開直前")
+                        .unwrap();
+                }
+                session.borrow().generation()
+            },
+            &fault_ops,
+        );
+        assert_ne!(session.borrow().generation(), gen_a);
+        assert_eq!(
+            session.borrow_mut().apply_save_result(exec).unwrap_err(),
             SaveFailure::GenerationChangedBeforePublish
         );
         assert!(
             !path_b.exists(),
-            "destination must not be created on pre-publish gen change"
+            "destination must not be created on Stage 7 gen change"
         );
-        assert_eq!(session.verified_baseline().sha256(), old_sha);
-        assert!(session.dirty());
-        assert_eq!(session.save_capability(), SaveCapability::Available);
+        let temp_p = fault_ops
+            .last_temp_path
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("temp file was created before Stage 7");
+        assert!(
+            !temp_p.exists(),
+            "temp file must be cleaned up on Stage 7 abort"
+        );
+        assert_eq!(session.borrow().verified_baseline().sha256(), old_sha);
+        assert_eq!(
+            session.borrow().profile_value(ProfileField::BasicSettings),
+            Some("編集B_公開直前")
+        );
+        assert!(session.borrow().dirty());
+        assert!(session.borrow().recovery_retained());
+        assert_eq!(session.borrow().last_saved_dir(), None);
+        assert!(session.borrow().can_start_save());
     }
 
-    // 2. Post-publish generation change (AfterPublishBeforeReload) -> subsequent edit NOT marked saved!
-    let mut session = Session::open_file(&path_a, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
-    let baseline_before = session.verified_baseline().sha256();
-    session
-        .edit_profile_field(ProfileField::BasicSettings, "公開後世代変更")
-        .unwrap();
-    let fault_ops = FaultOps {
-        gen_change_stage: Some(SaveStage::AfterPublishBeforeReload),
-        ..Default::default()
-    };
-    let outcome = session
-        .save_as(&path_b, &SaveDestination::New, &fault_ops)
-        .unwrap();
-    assert_eq!(
-        outcome,
-        SaveOutcome::Saved {
-            dest: path_b.clone(),
-            post_publish_edit_pending: true,
-        }
-    );
-    // Subsequent edit must NOT be treated as saved (old baseline, dirty, and recovery retained)
-    assert_eq!(session.verified_baseline().sha256(), baseline_before);
-    assert_eq!(session.last_saved_dir(), None);
-    assert!(session.dirty());
-    assert!(session.recovery_retained());
+    // 3. Delayed result A arrives AFTER newer edit B occurred post-publish:
+    //    Save A publishes "編集A_公開済" to path_b; before apply_save_result runs, edit B sets
+    //    "編集B_後続編集" advancing SessionGeneration. Old result A must NOT overwrite edit B!
+    {
+        let mut session =
+            Session::open_file(&path_a, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        let baseline_before = session.verified_baseline().sha256();
+        session
+            .edit_profile_field(ProfileField::BasicSettings, "編集A_公開済")
+            .unwrap();
+        let req_a = session.begin_save(&path_b, SaveDestination::New).unwrap();
+        let gen_a = req_a.saved_generation();
+
+        // Worker executes save A while session is still at gen_a
+        let exec_a = execute_save(&req_a, |_| gen_a, &WindowsSaveOps).unwrap();
+        assert_eq!(exec_a.saved_generation(), gen_a);
+
+        // Meanwhile, user makes edit B on the live session before save A's result is applied
+        session
+            .edit_profile_field(ProfileField::BasicSettings, "編集B_後続編集")
+            .unwrap();
+        assert_ne!(session.generation(), gen_a);
+
+        // Stale save result A now arrives
+        let outcome = session.apply_save_result(Ok(exec_a)).unwrap();
+        assert_eq!(
+            outcome,
+            SaveOutcome::Saved {
+                dest: path_b.clone(),
+                post_publish_edit_pending: true,
+            }
+        );
+
+        // Disk file B has "編集A_公開済", while live session keeps edit B untouched!
+        assert_eq!(
+            load_character_sheet(fs::read(&path_b).unwrap())
+                .unwrap()
+                .profile_value(ProfileField::BasicSettings),
+            Some("編集A_公開済")
+        );
+        assert_eq!(
+            session.profile_value(ProfileField::BasicSettings),
+            Some("編集B_後続編集")
+        );
+        assert_eq!(session.verified_baseline().sha256(), baseline_before);
+        assert_eq!(session.last_saved_dir(), None);
+        assert!(session.dirty());
+        assert!(session.recovery_retained());
+        assert_eq!(session.save_capability(), SaveCapability::Available);
+        assert!(session.can_start_save());
+
+        // Subsequent save C persists edit B cleanly and clears dirty
+        let outcome_c = session
+            .save_as(&path_c, &SaveDestination::New, &WindowsSaveOps)
+            .unwrap();
+        assert_eq!(
+            outcome_c,
+            SaveOutcome::Saved {
+                dest: path_c.clone(),
+                post_publish_edit_pending: false,
+            }
+        );
+        assert_eq!(
+            load_character_sheet(fs::read(&path_c).unwrap())
+                .unwrap()
+                .profile_value(ProfileField::BasicSettings),
+            Some("編集B_後続編集")
+        );
+        assert!(!session.dirty());
+        assert!(!session.recovery_retained());
+        assert_eq!(session.last_saved_dir(), Some(dir.path()));
+    }
 }
 
 #[test]

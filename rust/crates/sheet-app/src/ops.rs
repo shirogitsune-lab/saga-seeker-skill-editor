@@ -36,12 +36,6 @@ pub trait SaveOps {
 
     /// Optional stage hook (no-op in production; used by fault-injection tests for S1-05/06/07).
     fn on_stage(&self, _stage: SaveStage) {}
-
-    /// Optional external generation check (returns `true` if a concurrent edit advanced the
-    /// session generation while a save was in flight; used by S1-07).
-    fn generation_changed_externally(&self, _stage: SaveStage) -> bool {
-        false
-    }
 }
 
 /// Production Windows NTFS adapter backed by `platform::windows`.

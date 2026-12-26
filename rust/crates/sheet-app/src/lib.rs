@@ -24,8 +24,8 @@ pub use crate::ops::WindowsSaveOps;
 pub use crate::ops::{SaveOps, SaveStage};
 pub use crate::session::{
     ERROR_UNABLE_TO_MOVE_REPLACEMENT, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2,
-    ERROR_UNABLE_TO_REMOVE_REPLACED, ProcessSaveGate, SaveCapability, SaveOutcome, Session,
-    SessionGeneration, VerifiedBaseline,
+    ERROR_UNABLE_TO_REMOVE_REPLACED, ProcessSaveGate, SaveCapability, SaveExecution, SaveOutcome,
+    SaveRequest, Session, SessionGeneration, VerifiedBaseline, execute_save,
 };
 
 /// Win32 API error capturing `GetLastError()` immediately at the failing call site.

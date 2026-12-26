@@ -44,13 +44,20 @@ function New-DraftBytes([uint64]$Rev, [int]$Decl, [string]$Body) {
     return $utf8.GetBytes("$Rev $Decl`n$Body")
 }
 
-# 5a. Valid full record with newline
+# 5a. Valid full multiline record
 $rOk = Test-DraftRecordBytes -RawBytes (New-DraftBytes 2 $expBytes $expected) -ExpectedRevision 2 -ExpectedBody $expected
 if ($rOk.Status -ne 'Match' -or $rOk.Retryable) { throw "Expected Match, got $($rOk | ConvertTo-Json -Compress)" }
+$multi3 = "Z$sample`n2行目`n3行目"
+$rMulti3 = Test-DraftRecordBytes -RawBytes (New-DraftBytes 2 ($utf8.GetByteCount($multi3)) $multi3) -ExpectedRevision 2 -ExpectedBody $multi3
+if ($rMulti3.Status -ne 'Match' -or $rMulti3.Retryable) { throw "Expected Match for 3-line multiline, got $($rMulti3 | ConvertTo-Json -Compress)" }
 
 # 5b. Old generation -> Retryable OldRevision
 $rOld = Test-DraftRecordBytes -RawBytes (New-DraftBytes 1 $expBytes $expected) -ExpectedRevision 2 -ExpectedBody $expected
 if ($rOld.Status -ne 'OldRevision' -or -not $rOld.Retryable) { throw "Expected Retryable OldRevision, got $($rOld | ConvertTo-Json -Compress)" }
+
+# 5b2. AUD-32: Newer generation with identical body -> Non-retryable NewerRevision (must NOT Match)
+$rNewer = Test-DraftRecordBytes -RawBytes (New-DraftBytes 3 $expBytes $expected) -ExpectedRevision 2 -ExpectedBody $expected
+if ($rNewer.Status -ne 'NewerRevision' -or $rNewer.Retryable) { throw "Newer generation must be non-retryable NewerRevision, got $($rNewer | ConvertTo-Json -Compress)" }
 
 # 5c. Wrong insertion position -> Non-retryable BodyMismatch
 $wrongPos = "${sample}Z`n2行目"
@@ -67,16 +74,45 @@ $extra = "ZZ$sample`n2行目"
 $rExtra = Test-DraftRecordBytes -RawBytes (New-DraftBytes 2 ($utf8.GetByteCount($extra)) $extra) -ExpectedRevision 2 -ExpectedBody $expected
 if ($rExtra.Status -ne 'BodyMismatch' -or $rExtra.Retryable) { throw "Extra char must be BodyMismatch" }
 
+# 5e2. AUD-32: Trailing space -> BodyMismatch
+$trailingSpace = "$expected "
+$rTrail = Test-DraftRecordBytes -RawBytes (New-DraftBytes 2 ($utf8.GetByteCount($trailingSpace)) $trailingSpace) -ExpectedRevision 2 -ExpectedBody $expected
+if ($rTrail.Status -ne 'BodyMismatch' -or $rTrail.Retryable) { throw "Trailing space must be BodyMismatch" }
+
+# 5e3. AUD-32: NFC vs NFD (composed vs decomposed) -> BodyMismatch (byte-exact, no normalization)
+$nfc = "が"
+$nfd = "か$([char]0x3099)"
+$rNfcVsNfd = Test-DraftRecordBytes -RawBytes (New-DraftBytes 2 ($utf8.GetByteCount($nfc)) $nfc) -ExpectedRevision 2 -ExpectedBody $nfd
+if ($rNfcVsNfd.Status -ne 'BodyMismatch' -or $rNfcVsNfd.Retryable) { throw "NFC vs NFD must be BodyMismatch, got $($rNfcVsNfd | ConvertTo-Json -Compress)" }
+$rNfdVsNfc = Test-DraftRecordBytes -RawBytes (New-DraftBytes 2 ($utf8.GetByteCount($nfd)) $nfd) -ExpectedRevision 2 -ExpectedBody $nfc
+if ($rNfdVsNfc.Status -ne 'BodyMismatch' -or $rNfdVsNfc.Retryable) { throw "NFD vs NFC must be BodyMismatch, got $($rNfdVsNfc | ConvertTo-Json -Compress)" }
+
+# 5e4. AUD-32: UTF-8 BOM in body -> BodyMismatch
+$bomBodyBytes = [byte[]]@(0xEF, 0xBB, 0xBF) + $utf8.GetBytes($expected)
+$bomRecord = $utf8.GetBytes("2 $($bomBodyBytes.Length)`n") + $bomBodyBytes
+$rBom = Test-DraftRecordBytes -RawBytes $bomRecord -ExpectedRevision 2 -ExpectedBody $expected
+if ($rBom.Status -ne 'BodyMismatch' -or $rBom.Retryable) { throw "UTF-8 BOM in body must be BodyMismatch, got $($rBom | ConvertTo-Json -Compress)" }
+
 # 5f. Newline difference (CRLF vs LF) -> BodyMismatch
 $crlf = "Z$sample`r`n2行目"
 $rNl = Test-DraftRecordBytes -RawBytes (New-DraftBytes 2 ($utf8.GetByteCount($crlf)) $crlf) -ExpectedRevision 2 -ExpectedBody $expected
 if ($rNl.Status -ne 'BodyMismatch' -or $rNl.Retryable) { throw "CRLF vs LF must be BodyMismatch" }
 
-# 5g. Partial / truncated write -> Retryable Incomplete
+# 5g. Partial / truncated write (missing bytes) -> Retryable Incomplete
 $rTrunc = Test-DraftRecordBytes -RawBytes (New-DraftBytes 2 $expBytes "Z") -ExpectedRevision 2 -ExpectedBody $expected
 if ($rTrunc.Status -ne 'Incomplete' -or -not $rTrunc.Retryable) { throw "Truncated draft must be Retryable Incomplete" }
 
-# 5h. Invalid UTF-8 bytes -> Non-retryable InvalidUtf8
+# 5g2. AUD-32: Mid-multibyte UTF-8 truncation (declared > actual, cut inside 3-byte char) -> Retryable Incomplete (NOT InvalidUtf8)
+$midMultibyte = $utf8.GetBytes("2 $expBytes`n") + [byte[]]@(0x5A, 0xE6, 0x97)
+$rMidMb = Test-DraftRecordBytes -RawBytes $midMultibyte -ExpectedRevision 2 -ExpectedBody $expected
+if ($rMidMb.Status -ne 'Incomplete' -or -not $rMidMb.Retryable) { throw "Mid-multibyte truncation must be Retryable Incomplete, got $($rMidMb | ConvertTo-Json -Compress)" }
+
+# 5g3. AUD-32: Extra trailing bytes beyond declared length -> Retryable Incomplete
+$overBytes = $utf8.GetBytes("2 $expBytes`n$expected") + [byte[]]@(0x21)
+$rOver = Test-DraftRecordBytes -RawBytes $overBytes -ExpectedRevision 2 -ExpectedBody $expected
+if ($rOver.Status -ne 'Incomplete' -or -not $rOver.Retryable) { throw "Extra bytes beyond declared length must be Retryable Incomplete, got $($rOver | ConvertTo-Json -Compress)" }
+
+# 5h. Invalid UTF-8 bytes (when full declared length is present) -> Non-retryable InvalidUtf8
 $badUtf8 = [byte[]]@(0x31, 0x20, 0x32, 0x0A, 0xFF, 0xFE)
 $rUtf8 = Test-DraftRecordBytes -RawBytes $badUtf8 -ExpectedRevision 1 -ExpectedBody $expected
 if ($rUtf8.Status -ne 'InvalidUtf8' -or $rUtf8.Retryable) { throw "Invalid UTF-8 must be InvalidUtf8" }
@@ -137,6 +173,16 @@ try {
     if ($procCmpBad.ExitCode -eq 0) { throw 'compare-profile-perf.ps1 must fail non-zero on SHA-256 mismatch' }
     if (Test-Path -LiteralPath $outCmpCsv) { throw 'compare-profile-perf.ps1 must not create CSV on SHA-256 mismatch' }
 
+    # AUD-30: bench-aud20.ps1 CLI hash-mismatch must fail non-zero and create NO CSV
+    $outAud20Csv = Join-Path $tmpDir.FullName 'aud20-mismatch.csv'
+    $procAud20Bad = Start-Process -NoNewWindow -PassThru -Wait -FilePath 'pwsh' -ArgumentList @(
+        '-NoProfile', '-File', "$PSScriptRoot/bench-aud20.ps1",
+        '-ExePath', $dummyExe, '-ExpectedSha256', $badHash,
+        '-OutputCsv', $outAud20Csv
+    )
+    if ($procAud20Bad.ExitCode -eq 0) { throw 'bench-aud20.ps1 must fail non-zero on SHA-256 mismatch' }
+    if (Test-Path -LiteralPath $outAud20Csv) { throw 'bench-aud20.ps1 must not create CSV on SHA-256 mismatch' }
+
     # AUD-22: Existing CSV must be rejected without modifying its content/hash
     $existingCsv = Join-Path $tmpDir.FullName 'existing.csv'
     [IO.File]::WriteAllText($existingCsv, "preserved-content`n")
@@ -157,6 +203,16 @@ try {
     if ($procExist.ExitCode -eq 0) { throw 'compare-profile-perf.ps1 must fail on existing CSV' }
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $existingCsv).Hash -ne $origHash) {
         throw 'compare-profile-perf.ps1 modified existing CSV!'
+    }
+
+    $procAud20Exist = Start-Process -NoNewWindow -PassThru -Wait -FilePath 'pwsh' -ArgumentList @(
+        '-NoProfile', '-File', "$PSScriptRoot/bench-aud20.ps1",
+        '-ExePath', $dummyExe, '-ExpectedSha256', $goodHash,
+        '-OutputCsv', $existingCsv
+    )
+    if ($procAud20Exist.ExitCode -eq 0) { throw 'bench-aud20.ps1 must fail on existing CSV' }
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $existingCsv).Hash -ne $origHash) {
+        throw 'bench-aud20.ps1 modified existing CSV!'
     }
 
     # AUD-26: trial.ps1 path + SHA-256 verification and exact-path launch

@@ -113,9 +113,9 @@ function Initialize-ExclusiveCsvFile {
     return (Resolve-Path -LiteralPath $Path).Path
 }
 
-# AUD-27: Full-body, generation, byte-length, and strict UTF-8 draft verification.
-# Distinguishes retryable states (Empty, Incomplete, OldRevision, InvalidHeader)
-# from confirmed mismatch states (BodyMismatch, InvalidUtf8).
+# AUD-27 / AUD-32: Exact-generation, byte-exact body, declared-length, and strict UTF-8 draft verification.
+# Distinguishes retryable transient states (Empty, InvalidHeader, Incomplete, OldRevision)
+# from non-retryable mismatches (NewerRevision, InvalidUtf8, BodyMismatch).
 function Test-DraftRecordBytes {
     param(
         [AllowEmptyCollection()][byte[]]$RawBytes,
@@ -125,26 +125,44 @@ function Test-DraftRecordBytes {
     if ($null -eq $RawBytes -or $RawBytes.Length -eq 0) {
         return [pscustomobject]@{ Status = 'Empty'; Retryable = $true; Revision = $null; DeclaredBytes = $null; ActualBytes = 0 }
     }
+    $nlIdx = [Array]::IndexOf($RawBytes, [byte]0x0A)
+    if ($nlIdx -lt 0) {
+        return [pscustomobject]@{ Status = 'InvalidHeader'; Retryable = $true; Revision = $null; DeclaredBytes = $null; ActualBytes = $RawBytes.Length }
+    }
     $utf8 = [Text.UTF8Encoding]::new($false, $true)
     try {
-        $text = $utf8.GetString($RawBytes)
+        $headerText = $utf8.GetString($RawBytes, 0, $nlIdx)
     } catch [System.Text.DecoderFallbackException] {
-        return [pscustomobject]@{ Status = 'InvalidUtf8'; Retryable = $false; Revision = $null; DeclaredBytes = $null; ActualBytes = $RawBytes.Length }
+        return [pscustomobject]@{ Status = 'InvalidHeader'; Retryable = $true; Revision = $null; DeclaredBytes = $null; ActualBytes = $RawBytes.Length }
     }
-    if ($text -cnotmatch '\A([0-9]{1,19}) ([0-9]{1,7})\n([\s\S]*)\z') {
+    if ($headerText -cnotmatch '\A([0-9]{1,19}) ([0-9]{1,7})\z') {
         return [pscustomobject]@{ Status = 'InvalidHeader'; Retryable = $true; Revision = $null; DeclaredBytes = $null; ActualBytes = $RawBytes.Length }
     }
     $rev = [uint64]$Matches[1]
     $declared = [int]$Matches[2]
-    $body = $Matches[3]
-    $actualBodyBytes = $utf8.GetByteCount($body)
+    $bodyStart = $nlIdx + 1
+    $actualBodyBytes = $RawBytes.Length - $bodyStart
+    # Check byte length BEFORE UTF-8 decoding so a mid-multibyte partial write stays Retryable Incomplete.
     if ($actualBodyBytes -ne $declared) {
         return [pscustomobject]@{ Status = 'Incomplete'; Retryable = $true; Revision = $rev; DeclaredBytes = $declared; ActualBytes = $actualBodyBytes }
+    }
+    $bodyBytes = [byte[]]::new($actualBodyBytes)
+    if ($actualBodyBytes -gt 0) {
+        [Buffer]::BlockCopy($RawBytes, $bodyStart, $bodyBytes, 0, $actualBodyBytes)
+    }
+    try {
+        [void]$utf8.GetString($bodyBytes)
+    } catch [System.Text.DecoderFallbackException] {
+        return [pscustomobject]@{ Status = 'InvalidUtf8'; Retryable = $false; Revision = $rev; DeclaredBytes = $declared; ActualBytes = $actualBodyBytes }
     }
     if ($rev -lt $ExpectedRevision) {
         return [pscustomobject]@{ Status = 'OldRevision'; Retryable = $true; Revision = $rev; DeclaredBytes = $declared; ActualBytes = $actualBodyBytes }
     }
-    if ($body -cne $ExpectedBody) {
+    if ($rev -gt $ExpectedRevision) {
+        return [pscustomobject]@{ Status = 'NewerRevision'; Retryable = $false; Revision = $rev; DeclaredBytes = $declared; ActualBytes = $actualBodyBytes }
+    }
+    $expectedBytes = $utf8.GetBytes($ExpectedBody)
+    if (-not [System.Linq.Enumerable]::SequenceEqual([byte[]]$bodyBytes, [byte[]]$expectedBytes)) {
         return [pscustomobject]@{ Status = 'BodyMismatch'; Retryable = $false; Revision = $rev; DeclaredBytes = $declared; ActualBytes = $actualBodyBytes }
     }
     return [pscustomobject]@{ Status = 'Match'; Retryable = $false; Revision = $rev; DeclaredBytes = $declared; ActualBytes = $actualBodyBytes }

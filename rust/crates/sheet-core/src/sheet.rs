@@ -542,7 +542,17 @@ impl CharacterSheetDraft {
         let name = name.into();
         let description = description.into();
         let repaired_id = if entry.classification.needs_id_repair {
-            Some(self.next_unused_skill_id(baseline))
+            // Reuse an already-allocated repair ID on the same slot to prevent unintended
+            // renumbering on repeated edits before save (AUD-72).
+            if let Some(SkillDraftOp::EditOriginal {
+                repaired_id: Some(existing),
+                ..
+            }) = self.skill_edits.get(&index)
+            {
+                Some(existing.clone())
+            } else {
+                Some(self.next_unused_skill_id(baseline))
+            }
         } else {
             None
         };
@@ -1001,6 +1011,52 @@ impl CharacterSheetDraft {
             .get(&field)
             .copied()
             .or_else(|| baseline.status_rank(field))
+    }
+
+    /// Returns the effective skill ID at `index` after applying drafted repair/replacement (AUD-72).
+    pub fn effective_skill_id<'a>(
+        &'a self,
+        baseline: &'a CharacterSheet,
+        index: usize,
+    ) -> Option<&'a str> {
+        if let Some(op) = self.skill_edits.get(&index) {
+            match op {
+                SkillDraftOp::EditOriginal {
+                    repaired_id: Some(id),
+                    ..
+                }
+                | SkillDraftOp::ReplaceDefaultWithOriginal { new_id: id, .. } => {
+                    return Some(id.as_str());
+                }
+                SkillDraftOp::EditOriginal {
+                    repaired_id: None, ..
+                } => {}
+            }
+        }
+        baseline.skills().get(index).and_then(|e| e.id.as_deref())
+    }
+
+    /// Returns the effective skill classification at `index` after applying drafted repair/replacement (AUD-72).
+    pub fn effective_skill_kind(
+        &self,
+        baseline: &CharacterSheet,
+        index: usize,
+    ) -> Option<SkillKind> {
+        if let Some(op) = self.skill_edits.get(&index) {
+            match op {
+                SkillDraftOp::EditOriginal {
+                    repaired_id: Some(_),
+                    ..
+                }
+                | SkillDraftOp::ReplaceDefaultWithOriginal { .. } => {
+                    return Some(SkillKind::Original);
+                }
+                SkillDraftOp::EditOriginal {
+                    repaired_id: None, ..
+                } => {}
+            }
+        }
+        baseline.skills().get(index).map(|e| e.classification.kind)
     }
 
     pub fn edited_status_fields(&self) -> &BTreeMap<StatusField, StatusRank> {

@@ -587,3 +587,258 @@ fn aud_69_post_save_undo_redo_and_delayed_skill_save() {
         assert_eq!(Sha256Digest::of(&fs::read(&path_a).unwrap()), sha_a);
     }
 }
+
+fn synthetic_aud72_html() -> Vec<u8> {
+    // Matches S2-06 skill fixture: non-skN original + empty-ID original (`空ID技`) + default skill + unknown attrs/keys.
+    concat!(
+        "<!DOCTYPE html>\r\n<html lang=\"ja\">\n<body>\r\n",
+        "<h1 id=\"name-value\">修復検証</h1>\r\n",
+        "<img id=\"icon-value\" src=\"data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=\">\n",
+        "<section id=\"detail\">\r\n",
+        "  <div class=\"tab-content\" data-tab-key=\"Basic Settings\">基本A</div>\n",
+        "  <div class=\"tab-content\" data-tab-key=\"Appearance\">黒髪</div>\r\n",
+        "  <div class=\"tab-content\" data-tab-key=\"Personality\">冷静</div>\n",
+        "  <div class=\"tab-content\" data-tab-key=\"Speaking Style\">丁寧</div>\r\n",
+        "  <div class=\"tab-content\" data-tab-key=\"Background\">旅人</div>\n",
+        "  <div class=\"tab-content\" data-tab-key=\"Special Skills &amp; Role\">探索</div>\r\n",
+        "  <div class=\"tab-content\" data-tab-key=\"Other Traits\">（未入力）</div>\n",
+        "</section>\r\n",
+        "<ul id=\"abilities-value\">\n",
+        "  <li><span class=\"ability-label\" data-i18n-key=\"Strength\">筋力</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">D</span></li>\r\n",
+        "  <li><span class=\"ability-label\" data-i18n-key=\"Endurance\">耐久力</span><ul class=\"parameter-block\"><li class=\"active\"></li><li></li><li></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">E</span></li>\n",
+        "  <li><span class=\"ability-label\" data-i18n-key=\"Intelligence\">知力</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">C</span></li>\r\n",
+        "  <li><span class=\"ability-label\" data-i18n-key=\"Willpower\">精神力</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li></li><li></li></ul><span class=\"parameter-rank\">B</span></li>\n",
+        "  <li><span class=\"ability-label\" data-i18n-key=\"Agility\">素早さ</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li></li></ul><span class=\"parameter-rank\">A</span></li>\r\n",
+        "  <li><span class=\"ability-label\" data-i18n-key=\"Luck\">運</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li></ul><span class=\"parameter-rank\">S</span></li>\n",
+        "</ul>\r\n",
+        "<ul id=\"skills-value\">",
+        "<li data-skill-id=\"ai-gen-77\" data-skill-name=\"固有技\" data-skill-type=\"\" data-skill-description=\"元説明\">固有技</li>",
+        "<li data-keep-attr=\"yes\" data-skill-id=\"\" data-skill-name=\"空ID技\" data-skill-type=\"\" data-skill-description=\"修復対象\">空ID技</li>",
+        "<li data-skill-id=\"1\" data-skill-name=\"剛力\" data-skill-type=\"肉体\" data-skill-description=\"既定\">剛力</li>",
+        "<li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li>",
+        "</ul>\n",
+        "<ul id=\"personality-value\"><li>慎重</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li></ul>\r\n",
+        "<ul id=\"memories-value\"><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li></ul>\n",
+        "<script id=\"character-sheet-data\" type=\"application/json\">\r\n",
+        "{\"formatVersion\":\"1.0.0\",\"exportedAt\":\"2026-12-26T00:00:00Z\",\"data\":{",
+        "\"name\":\"修復検証\",\"nameReading\":\"しゅうふくけんしょう\",",
+        "\"profile\":{\"basicSettings\":\"基本A\",\"appearance\":\"黒髪\",\"personality\":\"冷静\",\"speechStyle\":\"丁寧\",\"background\":\"旅人\",\"talentsAndRole\":\"探索\",\"otherFeatures\":\"\"},",
+        "\"status\":{\"strength\":\"D\",\"endurance\":\"E\",\"intelligence\":\"C\",\"mentalStrength\":\"B\",\"agility\":\"A\",\"luck\":\"S\",\"charm\":\"E\"},",
+        "\"icon\":{\"mime\":\"image/webp\",\"dataUri\":\"data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=\"},",
+        "\"skills\":[",
+        "{\"id\":\"ai-gen-77\",\"name\":\"固有技\",\"type\":\"\",\"description\":\"元説明\",\"extraKeep\":1},",
+        "{\"id\":\"\",\"name\":\"空ID技\",\"type\":\"\",\"key\":\"\",\"description\":\"修復対象\",\"repairKeep\":2},",
+        "{\"id\":\"1\",\"name\":\"剛力\",\"type\":\"肉体\",\"key\":\"strength_1\",\"description\":\"既定\"}",
+        "],",
+        "\"personalities\":[{\"id\":1,\"name\":\"慎重\",\"type\":\"長所\",\"karma\":\"+1\"}],",
+        "\"memories\":[]",
+        "}}\r\n</script>\r\n</body>\n</html>\r\n"
+    )
+    .as_bytes()
+    .to_vec()
+}
+
+#[test]
+fn aud_72_skill_id_repair_history_and_post_save_undo() {
+    let ops = WindowsSaveOps;
+
+    // -------------------------------------------------------------------------
+    // Case 1: Consent-less repair rejected; ID-only repair updates Session ID & kind;
+    //         same-slot re-edit reuses `sk1` without renumbering; post-save Undo
+    //         across repaired ID returns Err while preserving history & current state!
+    // -------------------------------------------------------------------------
+    {
+        let dir = TempDirGuard::new("aud72-id-only-and-post-save");
+        let path_a = dir.path().join("orig.html");
+        let path_b = dir.path().join("save_b.html");
+        let path_c = dir.path().join("save_c.html");
+        let raw_a = synthetic_aud72_html();
+        let sha_a = Sha256Digest::of(&raw_a);
+        fs::write(&path_a, &raw_a).expect("write orig");
+
+        let mut session = Session::open_file(&path_a, ProcessSaveGate::new(), &ops).unwrap();
+        assert_eq!(session.skills()[1].id.as_deref(), Some(""));
+        assert_eq!(
+            session.skills()[1].kind,
+            sheet_core::SkillKind::OriginalNeedsIdRepair
+        );
+
+        // 1a. Without consent: rejected; no slot or dirty state changes.
+        assert!(matches!(
+            session.edit_original_skill(1, "空ID技", "修復対象", false),
+            Err(sheet_app::AppError::Core(
+                sheet_core::CoreError::ConsentRequired(_)
+            ))
+        ));
+        assert!(!session.dirty());
+        assert_eq!(session.skills()[1].id.as_deref(), Some(""));
+        assert_eq!(
+            session.skills()[1].kind,
+            sheet_core::SkillKind::OriginalNeedsIdRepair
+        );
+
+        // 1b. ID-only repair (same name & description, repair_id_confirmed = true).
+        session
+            .edit_original_skill(1, "空ID技", "修復対象", true)
+            .unwrap();
+        assert_eq!(session.skills()[1].id.as_deref(), Some("sk1"));
+        assert_eq!(session.skills()[1].kind, sheet_core::SkillKind::Original);
+        assert!(session.dirty());
+        assert!(session.recovery_retained());
+        // Other slots untouched.
+        assert_eq!(session.skills()[0].id.as_deref(), Some("ai-gen-77"));
+        assert_eq!(session.skills()[2].id.as_deref(), Some("1"));
+
+        // 1c. Same-slot re-edit before save must reuse `sk1` (no renumbering to `sk2`!).
+        session
+            .edit_original_skill(1, "修復名1", "修復説明1", true)
+            .unwrap();
+        assert_eq!(session.skills()[1].id.as_deref(), Some("sk1"));
+        assert_eq!(session.skills()[1].name.as_deref(), Some("修復名1"));
+        assert_eq!(session.skills()[1].kind, sheet_core::SkillKind::Original);
+
+        // Pre-save Undo returns to ID-only repair (`空ID技`, still `sk1`), then to original (`""`).
+        assert!(session.undo().unwrap());
+        assert_eq!(session.skills()[1].id.as_deref(), Some("sk1"));
+        assert_eq!(session.skills()[1].name.as_deref(), Some("空ID技"));
+        assert!(session.dirty());
+
+        assert!(session.undo().unwrap());
+        assert_eq!(session.skills()[1].id.as_deref(), Some(""));
+        assert_eq!(
+            session.skills()[1].kind,
+            sheet_core::SkillKind::OriginalNeedsIdRepair
+        );
+        assert!(!session.dirty());
+
+        // Redo back to ID-only repair and Save As B.
+        assert!(session.redo().unwrap());
+        assert_eq!(session.skills()[1].id.as_deref(), Some("sk1"));
+        assert!(session.dirty());
+        session
+            .save_as(&path_b, &SaveDestination::New, &ops)
+            .unwrap();
+        assert!(!session.dirty());
+
+        let bytes_b = fs::read(&path_b).unwrap();
+        let text_b = String::from_utf8(bytes_b.clone()).unwrap();
+        let reloaded_b = load_character_sheet(bytes_b).unwrap();
+        assert_eq!(reloaded_b.skills()[1].id.as_deref(), Some("sk1"));
+        assert_eq!(
+            reloaded_b.skills()[1].classification.kind,
+            sheet_core::SkillKind::Original
+        );
+        assert!(text_b.contains(r#"data-keep-attr="yes""#));
+        assert!(text_b.contains(r#""repairKeep":2"#));
+        assert!(text_b.contains(r#""extraKeep":1"#));
+        assert!(text_b.contains(r#""nameReading":"しゅうふくけんしょう""#));
+
+        // 1d. Post-save Undo across repaired ID MUST fail rather than silently returning Ok(true)
+        //     with a mismatched history vs output, AND must preserve current state & history!
+        let gen_before = session.generation();
+        assert!(matches!(
+            session.undo(),
+            Err(sheet_app::AppError::Core(
+                sheet_core::CoreError::InvalidEdit(_)
+            ))
+        ));
+        assert_eq!(session.generation(), gen_before);
+        assert_eq!(session.skills()[1].id.as_deref(), Some("sk1"));
+        assert_eq!(session.skills()[1].kind, sheet_core::SkillKind::Original);
+        assert!(!session.dirty());
+
+        // 1e. Subsequent name/description edit on the now-repaired skill -> save C -> post-save
+        //     Undo & Redo work cleanly and match HTML & JSON!
+        session
+            .edit_original_skill(1, "修復後名称", "修復後説明", false)
+            .unwrap();
+        session
+            .save_as(&path_c, &SaveDestination::New, &ops)
+            .unwrap();
+        assert!(!session.dirty());
+
+        assert!(session.undo().unwrap());
+        assert_eq!(session.skills()[1].id.as_deref(), Some("sk1"));
+        assert_eq!(session.skills()[1].name.as_deref(), Some("空ID技"));
+        assert!(session.dirty());
+
+        assert!(session.redo().unwrap());
+        assert_eq!(session.skills()[1].name.as_deref(), Some("修復後名称"));
+        assert!(!session.dirty());
+
+        assert_eq!(Sha256Digest::of(&fs::read(&path_a).unwrap()), sha_a);
+    }
+
+    // -------------------------------------------------------------------------
+    // Case 2: Repair with name & description + Undo BEFORE apply_save_result
+    //         (delayed save) -> live remains unrepaired `""`, dirty & recovery_retained
+    //         stay true, and saving C writes unrepaired state (or matches live)!
+    // -------------------------------------------------------------------------
+    {
+        let dir = TempDirGuard::new("aud72-delayed-repair");
+        let path_a = dir.path().join("orig.html");
+        let path_b = dir.path().join("save_b.html");
+        let path_c = dir.path().join("save_c.html");
+        let raw_a = synthetic_aud72_html();
+        let sha_a = Sha256Digest::of(&raw_a);
+        fs::write(&path_a, &raw_a).expect("write orig");
+
+        let mut session = Session::open_file(&path_a, ProcessSaveGate::new(), &ops).unwrap();
+        session
+            .edit_original_skill(1, "遅延修復名", "遅延修復説明", true)
+            .unwrap();
+        assert_eq!(session.skills()[1].id.as_deref(), Some("sk1"));
+
+        let req = session
+            .begin_save(&path_b, SaveDestination::New)
+            .expect("begin repair save");
+        let pinned_gen = req.saved_generation();
+        let res = execute_save(req, |_| pinned_gen, &ops);
+        assert!(res.is_ok());
+
+        // Undo BEFORE applying delayed result -> returns to unrepaired `""`
+        assert!(session.undo().unwrap());
+        assert_eq!(session.skills()[1].id.as_deref(), Some(""));
+        assert_eq!(
+            session.skills()[1].kind,
+            sheet_core::SkillKind::OriginalNeedsIdRepair
+        );
+
+        let outcome = session
+            .apply_save_result(res)
+            .expect("apply delayed result");
+        assert!(matches!(
+            outcome,
+            SaveOutcome::Saved {
+                post_publish_edit_pending: true,
+                ..
+            }
+        ));
+        assert_eq!(session.skills()[1].id.as_deref(), Some(""));
+        assert_eq!(
+            session.skills()[1].kind,
+            sheet_core::SkillKind::OriginalNeedsIdRepair
+        );
+        assert!(
+            session.dirty(),
+            "AUD-72: dirty must stay true when live unrepaired != published sk1"
+        );
+        assert!(
+            session.recovery_retained(),
+            "AUD-72: recovery_retained must stay true when live unrepaired != published sk1"
+        );
+
+        // Save As C outputs live state (unrepaired original) matching Session; B has `sk1`.
+        session
+            .save_as(&path_c, &SaveDestination::New, &ops)
+            .unwrap();
+        let reloaded_b = load_character_sheet(fs::read(&path_b).unwrap()).unwrap();
+        let reloaded_c = load_character_sheet(fs::read(&path_c).unwrap()).unwrap();
+        assert_eq!(reloaded_b.skills()[1].id.as_deref(), Some("sk1"));
+        assert_eq!(reloaded_b.skills()[1].name.as_deref(), Some("遅延修復名"));
+        assert_eq!(reloaded_c.skills()[1].id.as_deref(), Some(""));
+        assert_eq!(reloaded_c.skills()[1].name.as_deref(), Some("空ID技"));
+        assert!(!session.dirty());
+        assert_eq!(Sha256Digest::of(&fs::read(&path_a).unwrap()), sha_a);
+    }
+}

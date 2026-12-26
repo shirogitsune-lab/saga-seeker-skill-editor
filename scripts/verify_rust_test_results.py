@@ -2,7 +2,7 @@
 """Verify `cargo test --workspace --locked` output against required R3-S1 and R3-S2 acceptance tests (AUD-61).
 
 Prevents false-pass CI runs when required tests are deleted, ignored, skipped, or unparseable.
-Separately tracks R3-S1 (28 tests + 3 compile_fail doctests) and R3-S2 (15 tests + S1 regression)
+Separately tracks R3-S1 (28 tests + 3 compile_fail doctests) and R3-S2 (16 tests + S1 regression)
 and outputs a machine-readable JSON summary for dynamic GitHub Actions Job Summary generation.
 
 Usage:
@@ -77,6 +77,7 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
     "S2-13": (
         "s2_13_multi_section_session_undo_redo_dirty_and_stale_save",
         "aud_69_post_save_undo_redo_and_delayed_skill_save",
+        "aud_72_skill_id_repair_history_and_post_save_undo",
     ),
     "S2-14": ("s2_14_invalid_inputs_bounds_and_patch_conflicts",),
 }
@@ -282,7 +283,15 @@ def run_self_test() -> int:
         print(f"SELF_TEST_FAILED(missing AUD-69 required not detected): {errs_a69}", file=sys.stderr)
         return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (7/7 cases passed)")
+    # 7. Missing AUD-72 skill ID repair regression test under S2-13
+    missing_aud72 = [f"test {n} ... ok" for n in required_all if "aud_72" not in n] + doctest_lines
+    missing_aud72.append(f"test result: ok. {len(missing_aud72)} passed; 0 failed; 0 ignored;")
+    a72_sum, errs_a72 = verify_test_log("\n".join(missing_aud72))
+    if not any("[test-missing]" in e and "aud_72" in e for e in errs_a72) or a72_sum["groups"]["S2-13"] != "失敗":
+        print(f"SELF_TEST_FAILED(missing AUD-72 required not detected): {errs_a72}", file=sys.stderr)
+        return 1
+
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (8/8 cases passed)")
     return 0
 
 

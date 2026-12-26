@@ -547,6 +547,16 @@ impl Session {
             return Ok(());
         }
         if let Some(slot) = next.semantic.skills.get_mut(index) {
+            slot.id = next
+                .draft
+                .effective_skill_id(self.verified_baseline.sheet(), index)
+                .map(str::to_owned);
+            if let Some(kind) = next
+                .draft
+                .effective_skill_kind(self.verified_baseline.sheet(), index)
+            {
+                slot.kind = kind;
+            }
             slot.name = Some(name);
             slot.description = Some(description);
         }
@@ -1361,7 +1371,7 @@ fn rebuild_draft(
         }
     }
 
-    // Reconstruct skill edits against the updated baseline (AUD-69).
+    // Reconstruct skill edits against the updated baseline (AUD-69 / AUD-72).
     let base_skills = baseline.skills();
     if snapshot.semantic.skills.len() != base_skills.len() {
         return Err(AppError::Core(CoreError::InvalidEdit(
@@ -1370,6 +1380,13 @@ fn rebuild_draft(
     }
     for (idx, target) in snapshot.semantic.skills.iter().enumerate() {
         let base = &base_skills[idx];
+        // Never silently succeed when target ID or classification differs from the updated
+        // verified baseline (e.g. reverting a saved repaired ID back to an abnormal ID) (AUD-72).
+        if base.id != target.id || base.classification.kind != target.kind {
+            return Err(AppError::Core(CoreError::InvalidEdit(format!(
+                "cannot revert saved skill id/classification change at index {idx} across verified baseline"
+            ))));
+        }
         if base.name != target.name || base.description != target.description {
             draft.edit_original_skill(
                 baseline,

@@ -141,7 +141,15 @@ pub fn probe_file(path: &Path) -> TargetProbe {
 }
 
 /// Reads the full bytes of `path` and captures its [`TargetSnapshot`] (physical identity, size,
-/// last-write time, and SHA-256) from a single Win32 file handle without TOCTOU (AUD-65).
+/// last-write time, and SHA-256) from a single Win32 file handle (AUD-65 / AUD-67).
+///
+/// Guarantees and residual race boundary (AUD-67):
+/// - Reading metadata (`GetFileInformationByHandle`) and content (`ReadFile`) on the same handle
+///   eliminates path re-resolution races and verifies `bytes.len() == file_size`.
+/// - Subsequent saves re-verify all four `InitialOriginalPin` fields at Stage 1, Stage 7, and Stage 8-1.
+/// - Because the handle opens with `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`,
+///   concurrent external writes during `open_file` are NOT excluded; this function reduces path
+///   re-resolution races rather than guaranteeing complete TOCTOU elimination.
 pub fn read_file_with_snapshot(path: &Path) -> Result<(Vec<u8>, TargetSnapshot), AppError> {
     let wide = to_wide_null(path);
     // SAFETY: `wide` is NUL-terminated UTF-16; all pointer parameters are valid or null.

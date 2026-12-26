@@ -49,3 +49,9 @@
   - **更新したノート**: `vault/index.md`、`vault/log.md`、`vault/wiki/architecture/save-and-recovery-contract.md`、`vault/wiki/audits/{index.md,audit-overview.md,AUD-57-62.md,AUD-63-65.md}`、`vault/wiki/testing/test-and-ci-matrix.md`、`vault/wiki/roadmap/migration-status-and-r3-s1.md`。
   - **検証結果**: ローカルで `cargo fmt --check`・`cargo check`・`cargo clippy -- -D warnings`・`cargo test --workspace --locked`（31/31 合格［結合/単体 28＋`compile_fail` doctest 3］・0 除外）・`cargo build --locked`、`cargo audit`（脆弱性 0）・`cargo deny`（`bans/licenses/sources ok`）、`verify_rust_test_results.py`（実ログ 28/28＋doctest 3/3、自己試験 5/5）、`sanitize_rust_audit.py --self-test`（10/10）、`check_vault_consistency.py`・`--self-test`、`vault-lint --strict --json` すべて合格。
   - **未解決事項**: push 後の GitHub Actions 完了確認・ログ/Artifacts 検証・AUD-63〜65 の GPT 独立再監査、R3-S1 正式合格判断（保留中）、R3-S2 以降への移行承認（未承認）。
+
+- **r3-s1-pass-and-aud-66-68** | R3-S1 正式合格（`d31748e`）・R3-S2 着手承認・AUD-63〜65 合格反映・AUD-66〜68 移管と AUD-67 記述修正
+  - **変更理由**: 2026-12-26 の開発者決定により R3-S1 を正式合格・R3-S2 を着手承認し、GPT 独立監査で確定した CI #9・#10（31 試験）・CI #95（Python 996 試験）および AUD-63〜65 合格を記録。あわせて AUD-66（R4 移管）・AUD-67（`read_file_with_snapshot` 共有読取下の競合保証記述修正）・AUD-68（CI Node.js 20 警告保守移管）を台帳へ反映。
+  - **更新ファイル**: `rust/crates/sheet-app/src/platform/windows.rs`、`docs/rust-migration/README.md`、`vault/index.md`、`vault/log.md`、`vault/wiki/architecture/save-and-recovery-contract.md`、`vault/wiki/audits/{index.md,audit-overview.md,AUD-63-65.md,AUD-66-68.md}`、`vault/wiki/testing/test-and-ci-matrix.md`、`vault/wiki/roadmap/migration-status-and-r3-s1.md`。
+  - **検証結果**: `check_vault_consistency.py`・`--self-test`・`vault-lint --strict --json` 合格。
+  - **未解決事項**: R3-S2 本格実装・検証・GPT 独立監査、AUD-66（R4）、AUD-68（CI 保守）、R3-S3 以降承認。

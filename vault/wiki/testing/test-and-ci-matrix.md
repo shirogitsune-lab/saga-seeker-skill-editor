@@ -68,6 +68,9 @@ sources:
 | [Rust Product #7 (`51932467169`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51932467169) | `190f35b` | push | **成功** | 必須 25/25 合格、成果物 20 件 SHA-256 一致（GPT 独立再監査確認済み） |
 | [Rust Product #8 (`51932473147`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51932473147) | `190f35b` | pull_request | **成功** | 必須 25/25 合格、成果物 20 件 SHA-256 一致（GPT 独立再監査確認済み） |
 | [CI #94 (`51932473056`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51932473056) | `190f35b` | pull_request | **成功** | Python 3.11・3.13 各 498 件合格＝計 996 件（GPT 独立再監査確認済み） |
+| [Rust Product #9 (`51935448534`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51935448534) | `d31748e` | push | **成功** | 31/31 合格（必須 28＋`compile_fail` doctest 3）、成果物 20 件 SHA-256 一致（R3-S1 正式合格） |
+| [Rust Product #10 (`51935455549`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51935455549) | `d31748e` | pull_request | **成功** | 31/31 合格（必須 28＋`compile_fail` doctest 3）、成果物 20 件 SHA-256 一致（R3-S1 正式合格） |
+| [CI #95 (`51935455557`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/51935455557) | `d31748e` | pull_request | **成功** | Python 3.11・3.13 各 498 件合格＝計 996 件（R3-S1 正式合格） |
 
 ## 4. 性能測定系列（v1 / v2 / v3）の条件分離
 

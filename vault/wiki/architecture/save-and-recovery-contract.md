@@ -24,7 +24,8 @@ sources:
 
 ## 1. 状態分離・連続保存基準・再保存制限（AUD-35・36・39・63〜65）
 
-- **初回原本保護と編集基準の分離（AUD-35・65）**: `InitialOriginalPin`（初回原本 A のパス＋単一ハンドル取得の `TargetSnapshot`［ボリュームシリアル・ファイル ID・サイズ・最終更新時刻・SHA-256］、セッション中不変）と `VerifiedBaseline`（次の局所編集に使う検証済み `Arc<[u8]>`・スパン・診断・保存済み値）を分離し、段階 8 成功かつ世代一致時にのみ `VerifiedBaseline` を一括更新する。段階 1・段階 7 の原本メタデータ不一致は公開前中止、段階 8-1 の不一致は `SaveUncertain` とする。
+- **初回原本保護と編集基準の分離（AUD-35・65・67）**: `InitialOriginalPin`（初回原本 A のパス＋単一ハンドル取得の `TargetSnapshot`［ボリュームシリアル・ファイル ID・サイズ・最終更新時刻・SHA-256］、セッション中不変）と `VerifiedBaseline`（次の局所編集に使う検証済み `Arc<[u8]>`・スパン・診断・保存済み値）を分離し、段階 8 成功かつ世代一致時にのみ `VerifiedBaseline` を一括更新する。段階 1・段階 7 の原本メタデータ不一致は公開前中止、段階 8-1 の不一致は `SaveUncertain` とする。
+  - **読込時競合保証の境界（AUD-67）**: `read_file_with_snapshot` は同一 Win32 ハンドルから識別情報と内容を取得してファイルサイズ一致を照合するためパス再解決に伴う競合を低減するが、共有読取モード（`FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`）のため読込中の他プロセスによる同時書込を完全に排除する保証はない。外部改変の検出は保存前後（段階 1・7・8-1）の 4 項目再照合と組み合わせて担保する。
 - **保存可否の独立管理と `SaveUncertain`（AUD-36・64）**: `EditState`（`Clean`/`Dirty`）とプロセス共有の `ProcessSaveGate`（`SaveCapability`: `Available` / `SaveUncertain` / `SetupFailed`）およびセッション単位の `in_flight_request: Option<SaveRequestId>` を分離する。`SaveUncertain` 遷移後は同一実行中に編集・Undo・窓開閉・別シート切替を行っても解除されず、`Session::can_start_save()`・`execute_save` 入口・段階 7 公開直前の 3 点で新規公開を遮断する（既に公開済みなら段階 8 の照合・退避保全を完遂する）。
 - **保存要求の識別・所有権と世代不一致時の未保存判定（AUD-39・58・63・64）**: R4 GUI は保存中 6 段階で編集・Undo/Redo を抑止する責務を持ち、S1 コア（`sheet-app`）は多層防御として並行編集・遅延結果到着を安全に処理する。`SaveRequest`・`SaveResult` は非 `Clone` の値消費型とし、`SessionId`・`SaveRequestId`・`SessionGeneration` の 3 識別子で対応付ける（別セッションの取消/結果・重複実行・重複反映を拒否し、正当な進行中要求を保護）。公開後に世代不一致で結果反映された場合は、R2 契約どおり旧 `VerifiedBaseline` を維持しつつ `stale_published_profile` を記録して、結果反映前に Undo で旧基準へ戻した場合も `dirty == true`・`recovery_retained == true` を維持する（次の世代一致正常保存で解除）。
 

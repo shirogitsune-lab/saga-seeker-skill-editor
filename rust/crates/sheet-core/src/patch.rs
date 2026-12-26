@@ -285,43 +285,76 @@ pub fn encode_sub_icons_json(icons: &[SubIconInfo]) -> Vec<u8> {
     out
 }
 
-/// Computes the exact byte span to delete a JSON object member and its single required comma,
-/// preserving surrounding whitespace and formatting outside the removed member (R3-S3).
-pub fn json_member_removal_span(
+/// Computes disjoint byte spans to delete one or more JSON object members and their exact
+/// required commas without overlapping or leaving trailing commas (AUD-74).
+pub fn json_member_removal_spans(
     raw_html: &[u8],
     data_obj_span: ByteSpan,
-    member_span: ByteSpan,
-) -> Result<ByteSpan, CoreError> {
+    member_spans: &[ByteSpan],
+) -> Result<Vec<ByteSpan>, CoreError> {
+    if member_spans.is_empty() {
+        return Ok(Vec::new());
+    }
     let obj_start = data_obj_span.start();
     let obj_end = data_obj_span.end();
-    if member_span.start() <= obj_start || member_span.end() >= obj_end {
-        return Err(CoreError::InvalidJson(
-            "member span is outside parent JSON object".to_owned(),
-        ));
+
+    let mut sorted = member_spans.to_vec();
+    sorted.sort_by_key(|s| s.start());
+    for (idx, s) in sorted.iter().enumerate() {
+        if s.start() <= obj_start || s.end() >= obj_end {
+            return Err(CoreError::InvalidJson(
+                "member span is outside parent JSON object".to_owned(),
+            ));
+        }
+        if idx > 0 && s.start() < sorted[idx - 1].end() {
+            return Err(CoreError::OverlappingPatch {
+                prev_end: sorted[idx - 1].end(),
+                next_start: s.start(),
+            });
+        }
     }
 
-    // Check for a trailing comma after member_span.
-    let mut after = member_span.end();
-    while after < obj_end && raw_html[after].is_ascii_whitespace() {
-        after += 1;
-    }
-    if after < obj_end && raw_html[after] == b',' {
-        // Also consume any horizontal spaces/newlines between comma and next token?
-        // No: remove member + trailing comma only, keeping surrounding whitespace intact!
-        return ByteSpan::new(member_span.start(), after + 1, raw_html.len());
-    }
-
-    // Otherwise, consume the preceding comma before member_span (last member in object).
-    let mut before = member_span.start();
-    while before > obj_start && raw_html[before - 1].is_ascii_whitespace() {
-        before -= 1;
-    }
-    if before > obj_start && raw_html[before - 1] == b',' {
-        return ByteSpan::new(before - 1, member_span.end(), raw_html.len());
+    // Merge consecutive members that are separated only by whitespace and a single comma.
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for s in sorted {
+        if let Some(last) = runs.last_mut() {
+            let between = &raw_html[last.1..s.start()];
+            let comma_count = between.iter().filter(|&&b| b == b',').count();
+            let only_ws_and_one_comma = comma_count == 1
+                && between
+                    .iter()
+                    .all(|&b| b == b',' || b.is_ascii_whitespace());
+            if only_ws_and_one_comma {
+                last.1 = s.end();
+                continue;
+            }
+        }
+        runs.push((s.start(), s.end()));
     }
 
-    // Sole member in object.
-    Ok(member_span)
+    let mut out = Vec::with_capacity(runs.len());
+    for (run_start, run_end) in runs {
+        let mut after = run_end;
+        while after < obj_end && raw_html[after].is_ascii_whitespace() {
+            after += 1;
+        }
+        if after < obj_end && raw_html[after] == b',' {
+            out.push(ByteSpan::new(run_start, after + 1, raw_html.len())?);
+            continue;
+        }
+
+        let mut before = run_start;
+        while before > obj_start && raw_html[before - 1].is_ascii_whitespace() {
+            before -= 1;
+        }
+        if before > obj_start && raw_html[before - 1] == b',' {
+            out.push(ByteSpan::new(before - 1, run_end, raw_html.len())?);
+            continue;
+        }
+
+        out.push(ByteSpan::new(run_start, run_end, raw_html.len())?);
+    }
+    Ok(out)
 }
 
 /// Computes a zero-length insertion span right after the last member value inside `data_obj_span`

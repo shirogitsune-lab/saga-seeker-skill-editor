@@ -258,3 +258,75 @@ fn s3_08_main_icon_png_preservation_and_webp_replacement_and_voice_patch() {
     assert!(!txt2.contains("\"voiceId\""));
     assert!(txt2.contains(r#""nameReading": "そのまま""#));
 }
+
+#[test]
+fn aud_74_simultaneous_voice_and_sub_icons_removal() {
+    let sub_json = format!(
+        r#""subIcons": [{{"label": "笑顔", "icon": {{"mime": "image/webp", "dataUri": "{SAMPLE_WEBP_URI}"}}}}]"#
+    );
+
+    // 1. Adjacent at tail: voiceId followed by subIcons
+    let extra_1 = format!(r#""nameReading": "そのまま", "voiceId": "v-1", {sub_json}"#);
+    // 2. Reverse order adjacent at tail: subIcons followed by voiceId
+    let extra_2 = format!(r#""nameReading": "そのまま", {sub_json}, "voiceId": "v-1""#);
+    // 3. Non-adjacent (separated by nameReading)
+    let extra_3 = format!(r#""voiceId": "v-1", "nameReading": "そのまま", {sub_json}"#);
+    // 4. Both in middle (followed by nameReading at tail)
+    let extra_4 = format!(r#""voiceId": "v-1", {sub_json}, "nameReading": "そのまま""#);
+
+    for (case_idx, extra) in [extra_1, extra_2, extra_3, extra_4].iter().enumerate() {
+        let raw = build_synthetic_sheet(&SyntheticSheetOptions {
+            extra_data_members: extra,
+            ..Default::default()
+        });
+        let sheet = load_character_sheet(raw).unwrap();
+        assert_eq!(sheet.voice_state(), &VoiceState::Set("v-1".to_owned()));
+        assert!(sheet.has_sub_icons_key());
+
+        let mut draft = CharacterSheetDraft::new();
+        draft.clear_voice_id(&sheet).unwrap();
+        draft.set_sub_icons(&sheet, Vec::new()).unwrap();
+
+        let rendered = render_and_verify(&sheet, &draft)
+            .unwrap_or_else(|e| panic!("AUD-74 case {case_idx} failed: {e}"));
+        let reloaded = rendered.reloaded();
+        assert_eq!(reloaded.voice_state(), &VoiceState::Absent);
+        assert!(!reloaded.has_sub_icons_key());
+        assert!(reloaded.sub_icons().is_empty());
+        let txt = String::from_utf8(rendered.bytes().to_vec()).unwrap();
+        assert!(!txt.contains("\"voiceId\""));
+        assert!(!txt.contains("\"subIcons\""));
+        assert!(txt.contains(r#""nameReading": "そのまま""#));
+    }
+
+    // 5. Head-of-object simultaneous removal (voiceId & subIcons placed before "name")
+    let base_txt =
+        String::from_utf8(build_synthetic_sheet(&SyntheticSheetOptions::default())).unwrap();
+    let head_html = base_txt.replace(
+        "\"name\": \"合成冒険者\",",
+        &format!("\"voiceId\": \"v-head\", {sub_json}, \"name\": \"合成冒険者\","),
+    );
+    let head_sheet = load_character_sheet(head_html.into_bytes()).unwrap();
+    let mut head_draft = CharacterSheetDraft::new();
+    head_draft.clear_voice_id(&head_sheet).unwrap();
+    head_draft.set_sub_icons(&head_sheet, Vec::new()).unwrap();
+    let head_rendered = render_and_verify(&head_sheet, &head_draft).expect("AUD-74 head removal");
+    assert_eq!(head_rendered.reloaded().voice_state(), &VoiceState::Absent);
+    assert!(!head_rendered.reloaded().has_sub_icons_key());
+    assert_eq!(head_rendered.reloaded().name_value(), Some("合成冒険者"));
+
+    // 6. Single-key removal still works cleanly
+    let single_raw = build_synthetic_sheet(&SyntheticSheetOptions {
+        extra_data_members: &format!(r#""voiceId": "v-only", {sub_json}"#),
+        ..Default::default()
+    });
+    let single_sheet = load_character_sheet(single_raw).unwrap();
+    let mut single_draft = CharacterSheetDraft::new();
+    single_draft.clear_voice_id(&single_sheet).unwrap();
+    let single_rendered = render_and_verify(&single_sheet, &single_draft).unwrap();
+    assert_eq!(
+        single_rendered.reloaded().voice_state(),
+        &VoiceState::Absent
+    );
+    assert!(single_rendered.reloaded().has_sub_icons_key());
+}

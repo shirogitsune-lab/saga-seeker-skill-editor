@@ -29,7 +29,7 @@ use crate::models::{
 use crate::patch::{
     build_new_memory_li, build_patched_memory_li, build_patched_skill_li, encode_memory_json,
     encode_original_skill_json, encode_personality_json, encode_sub_icons_json,
-    json_member_insertion_patch, json_member_removal_span, patch_memory_json_object,
+    json_member_insertion_patch, json_member_removal_spans, patch_memory_json_object,
     rebuild_object_array,
 };
 use crate::span::{ByteSpan, PatchPlan};
@@ -1846,8 +1846,9 @@ pub fn render_and_verify(
         patch_count += 3;
     }
 
-    // 8 & 9. Optional JSON-only members: voiceId & subIcons (R3-S3)
+    // 8 & 9. Optional JSON-only members: voiceId & subIcons (R3-S3 / AUD-74)
     let mut tail_insertions: Vec<(&str, Vec<u8>)> = Vec::new();
+    let mut member_removals: Vec<ByteSpan> = Vec::new();
     if let Some(voice_edit) = &draft.voice_edit {
         if !sheet.is_section_editable(SectionName::VoiceId) {
             return Err(CoreError::SectionReadOnly(SectionName::VoiceId));
@@ -1864,13 +1865,7 @@ pub fn render_and_verify(
             }
             None => {
                 if let Some(mem_span) = sheet.voice_member_span {
-                    let rem = json_member_removal_span(
-                        sheet.raw_bytes(),
-                        sheet.data_object_span,
-                        mem_span,
-                    )?;
-                    plan.push(rem, Vec::new());
-                    patch_count += 1;
+                    member_removals.push(mem_span);
                 }
             }
         }
@@ -1881,10 +1876,7 @@ pub fn render_and_verify(
         }
         if new_sub_icons.is_empty() {
             if let Some(mem_span) = sheet.sub_icons_member_span {
-                let rem =
-                    json_member_removal_span(sheet.raw_bytes(), sheet.data_object_span, mem_span)?;
-                plan.push(rem, Vec::new());
-                patch_count += 1;
+                member_removals.push(mem_span);
             }
         } else {
             let encoded = encode_sub_icons_json(new_sub_icons);
@@ -1894,6 +1886,14 @@ pub fn render_and_verify(
             } else {
                 tail_insertions.push(("subIcons", encoded));
             }
+        }
+    }
+    if !member_removals.is_empty() {
+        for rem in
+            json_member_removal_spans(sheet.raw_bytes(), sheet.data_object_span, &member_removals)?
+        {
+            plan.push(rem, Vec::new());
+            patch_count += 1;
         }
     }
     if !tail_insertions.is_empty() {

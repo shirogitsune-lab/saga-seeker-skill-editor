@@ -14,3 +14,4 @@ path = "src/main.rs"
 sheet-app.workspace = true
 sheet-core.workspace = true
 gpui-kit.workspace = true
+image.workspace = true

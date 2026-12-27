@@ -5700,6 +5700,7 @@ name = "sheet-desktop"
 version = "0.0.0-r3-s1"
 dependencies = [
  "gpui-kit",
+ "image",
  "sheet-app",
  "sheet-core",
 ]

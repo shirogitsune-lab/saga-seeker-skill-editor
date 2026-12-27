@@ -40,6 +40,25 @@ pub struct EditorErrorNotice {
     pub message: String,
 }
 
+/// Target field locked when IME composition starts so a mid-composition field switch can never
+/// redirect the committed text into another field (AUD-93).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImeEditTarget {
+    Name,
+    Profile(ProfileField),
+}
+
+/// Identifies which input control across `MainWindow` or `CompareWindow` owns an active IME lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImeCompositionSource {
+    MainName,
+    MainProfile,
+    MainCompare,
+    DetachedLeft,
+    DetachedRight,
+    ModelDirect,
+}
+
 /// Single-source-of-truth workspace for one open character sheet, shared by both `MainWindow`
 /// and any detached non-modal `CompareWindow` (ADR 0016).
 pub struct SheetWorkspace {
@@ -47,8 +66,12 @@ pub struct SheetWorkspace {
     expanded_profile: ProfileField,
     compare_mode: ProfileCompareMode,
     compare_field: ProfileField,
+    next_compare_token: u64,
+    opening_detached: bool,
+    detached_window_token: Option<u64>,
     ime_composing: bool,
     ime_preedit: String,
+    active_ime_lock: Option<(ImeCompositionSource, ImeEditTarget)>,
     last_error: Option<EditorErrorNotice>,
 }
 
@@ -68,8 +91,12 @@ impl SheetWorkspace {
             expanded_profile: ProfileField::BasicSettings,
             compare_mode: ProfileCompareMode::Hidden,
             compare_field: ProfileField::Personality,
+            next_compare_token: 0,
+            opening_detached: false,
+            detached_window_token: None,
             ime_composing: false,
             ime_preedit: String::new(),
+            active_ime_lock: None,
             last_error: None,
         }
     }
@@ -90,8 +117,13 @@ impl SheetWorkspace {
         self.expanded_profile
     }
 
-    pub fn set_expanded_profile(&mut self, field: ProfileField) {
+    /// Switches the expanded profile field. Blocked while IME composition is active (AUD-93).
+    pub fn set_expanded_profile(&mut self, field: ProfileField) -> bool {
+        if self.ime_composing {
+            return false;
+        }
         self.expanded_profile = field;
+        true
     }
 
     pub fn compare_mode(&self) -> ProfileCompareMode {
@@ -102,12 +134,25 @@ impl SheetWorkspace {
         self.compare_field
     }
 
-    pub fn set_compare_field(&mut self, field: ProfileField) {
+    /// Switches the right-pane comparison profile field. Blocked while IME composition is active (AUD-93).
+    pub fn set_compare_field(&mut self, field: ProfileField) -> bool {
+        if self.ime_composing {
+            return false;
+        }
         self.compare_field = field;
+        true
     }
 
     pub fn last_error(&self) -> Option<&EditorErrorNotice> {
         self.last_error.as_ref()
+    }
+
+    pub fn detached_window_token(&self) -> Option<u64> {
+        self.detached_window_token
+    }
+
+    pub fn is_detached_open_or_opening(&self) -> bool {
+        self.opening_detached || self.detached_window_token.is_some()
     }
 
     pub fn is_name_editable(&self) -> bool {
@@ -127,40 +172,103 @@ impl SheetWorkspace {
 
     /// Toggles inline 3-pane profile comparison (`Ctrl+Shift+P`).
     /// Never modifies `Session` or Undo/Redo history.
-    pub fn toggle_inline_compare(&mut self) {
+    /// Refuses while IME composition is active or while a detached window is still open/opening
+    /// (AUD-92: window existence and `compare_mode` must stay strictly synchronized).
+    pub fn toggle_inline_compare(&mut self) -> bool {
+        if self.ime_composing || self.opening_detached || self.detached_window_token.is_some() {
+            return false;
+        }
         self.compare_mode = match self.compare_mode {
             ProfileCompareMode::Hidden => ProfileCompareMode::InlineThreePane,
-            ProfileCompareMode::InlineThreePane | ProfileCompareMode::DetachedWindow => {
-                ProfileCompareMode::Hidden
-            }
+            ProfileCompareMode::InlineThreePane => ProfileCompareMode::Hidden,
+            ProfileCompareMode::DetachedWindow => return false,
         };
+        true
     }
 
-    /// Marks the comparison view as detached into a non-modal separate window.
-    /// Blocked while IME composition is active so uncommitted text is never lost.
-    pub fn open_detached_compare(&mut self) -> bool {
+    /// Reserves a monotonic token before asynchronously opening a detached comparison window (AUD-92).
+    /// Does NOT set `ProfileCompareMode::DetachedWindow` until [`Self::finish_open_detached_compare`]
+    /// confirms window creation succeeded.
+    pub fn begin_open_detached_compare(&mut self) -> Option<u64> {
         if self.ime_composing {
             self.last_error = Some(EditorErrorNotice {
                 section: SectionName::Profile,
                 message: "変換を確定または取り消してから比較別窓を開いてください。".to_owned(),
             });
+            return None;
+        }
+        if self.opening_detached || self.detached_window_token.is_some() {
+            return None;
+        }
+        self.next_compare_token += 1;
+        self.opening_detached = true;
+        Some(self.next_compare_token)
+    }
+
+    /// Confirms that the detached comparison window for `token` was created successfully (AUD-92).
+    pub fn finish_open_detached_compare(&mut self, token: u64) -> bool {
+        if !self.opening_detached || self.next_compare_token != token {
             return false;
         }
+        self.opening_detached = false;
+        self.detached_window_token = Some(token);
         self.compare_mode = ProfileCompareMode::DetachedWindow;
+        self.last_error = None;
         true
     }
 
-    /// Called when the detached comparison window closes; preserves `Session` and Undo/Redo history.
-    pub fn close_detached_compare(&mut self) {
-        if self.compare_mode == ProfileCompareMode::DetachedWindow {
-            self.compare_mode = ProfileCompareMode::Hidden;
+    /// Rolls back an in-flight detached window open on creation failure so `DetachedWindow` is never
+    /// left behind without a live window (AUD-92).
+    pub fn abort_open_detached_compare(&mut self, token: u64, reason: impl Into<String>) {
+        if self.opening_detached && self.next_compare_token == token {
+            self.opening_detached = false;
+            self.last_error = Some(EditorErrorNotice {
+                section: SectionName::Profile,
+                message: format!("比較別窓を開けませんでした: {}", reason.into()),
+            });
         }
     }
 
-    // --- IME composition guard ---
+    /// Records closure of the detached window identified by `token`.
+    /// Stale close notifications from an older window token are ignored so they cannot clear a newer
+    /// window's `DetachedWindow` state (AUD-92).
+    pub fn on_detached_compare_closed(&mut self, token: u64) -> bool {
+        if self.detached_window_token != Some(token) {
+            return false;
+        }
+        self.detached_window_token = None;
+        if self.compare_mode == ProfileCompareMode::DetachedWindow {
+            self.compare_mode = ProfileCompareMode::Hidden;
+        }
+        true
+    }
+
+    /// Model-level helper for synchronous unit tests: reserves and immediately finishes a detached
+    /// compare window token.
+    #[cfg(test)]
+    pub fn open_detached_compare(&mut self) -> bool {
+        let Some(token) = self.begin_open_detached_compare() else {
+            return false;
+        };
+        self.finish_open_detached_compare(token)
+    }
+
+    /// Model-level helper for synchronous unit tests: closes the active detached compare window.
+    #[cfg(test)]
+    pub fn close_detached_compare(&mut self) {
+        if let Some(token) = self.detached_window_token {
+            self.on_detached_compare_closed(token);
+        }
+    }
+
+    // --- IME composition guard (AUD-93: shared across MainWindow and CompareWindow) ---
 
     pub fn is_ime_composing(&self) -> bool {
         self.ime_composing
+    }
+
+    pub fn active_ime_lock(&self) -> Option<(ImeCompositionSource, ImeEditTarget)> {
+        self.active_ime_lock
     }
 
     #[cfg(test)]
@@ -168,19 +276,65 @@ impl SheetWorkspace {
         &self.ime_preedit
     }
 
-    pub fn begin_ime_composition(&mut self, preedit: impl Into<String>) {
+    pub fn begin_ime_for_target(
+        &mut self,
+        source: ImeCompositionSource,
+        target: ImeEditTarget,
+        preedit: impl Into<String>,
+    ) {
         self.ime_composing = true;
         self.ime_preedit = preedit.into();
+        self.active_ime_lock = Some((source, target));
     }
 
+    pub fn end_ime_for_source(&mut self, source: ImeCompositionSource) -> Option<ImeEditTarget> {
+        match self.active_ime_lock {
+            Some((owner, target)) if owner == source => {
+                self.active_ime_lock = None;
+                self.ime_composing = false;
+                self.ime_preedit.clear();
+                Some(target)
+            }
+            _ => None,
+        }
+    }
+
+    /// Commits a finished IME composition to the exact `target` locked when composition began,
+    /// ensuring a single edit entry and preventing redirection to another field (AUD-93).
+    pub fn commit_ime_target_edit(
+        &mut self,
+        source: ImeCompositionSource,
+        target: ImeEditTarget,
+        committed_value: impl Into<String>,
+    ) -> Result<(), AppError> {
+        let locked = self.end_ime_for_source(source).unwrap_or(target);
+        match locked {
+            ImeEditTarget::Name => self.edit_name(committed_value),
+            ImeEditTarget::Profile(field) => self.edit_profile_field(field, committed_value),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn begin_ime_composition(&mut self, preedit: impl Into<String>) {
+        let field = self.expanded_profile;
+        self.begin_ime_for_target(
+            ImeCompositionSource::ModelDirect,
+            ImeEditTarget::Profile(field),
+            preedit,
+        );
+    }
+
+    #[cfg(test)]
     pub fn update_ime_preedit(&mut self, preedit: impl Into<String>) {
         self.ime_composing = true;
         self.ime_preedit = preedit.into();
     }
 
+    #[cfg(test)]
     pub fn cancel_ime_composition(&mut self) {
         self.ime_composing = false;
         self.ime_preedit.clear();
+        self.active_ime_lock = None;
     }
 
     pub fn guard_enter_or_escape(&self) -> ImeKeyGuard {
@@ -196,6 +350,7 @@ impl SheetWorkspace {
     }
 
     /// Commits a finished IME composition into `ProfileField` without double-committing.
+    #[cfg(test)]
     pub fn commit_ime_profile_edit(
         &mut self,
         field: ProfileField,
@@ -203,6 +358,7 @@ impl SheetWorkspace {
     ) -> Result<(), AppError> {
         self.ime_composing = false;
         self.ime_preedit.clear();
+        self.active_ime_lock = None;
         self.edit_profile_field(field, committed_value)
     }
 
@@ -214,6 +370,7 @@ impl SheetWorkspace {
     ) -> Result<(), AppError> {
         self.ime_composing = false;
         self.ime_preedit.clear();
+        self.active_ime_lock = None;
         self.edit_name(committed_value)
     }
 
@@ -607,6 +764,26 @@ mod tests {
             Some(long_jp.as_str())
         );
         assert_eq!(
+            reloaded.profile_value(ProfileField::Appearance),
+            Some("白銀の髪\n蒼い瞳")
+        );
+        assert_eq!(
+            reloaded.profile_value(ProfileField::Personality),
+            Some("冷静沈着")
+        );
+        assert_eq!(
+            reloaded.profile_value(ProfileField::SpeechStyle),
+            Some("丁寧語")
+        );
+        assert_eq!(
+            reloaded.profile_value(ProfileField::Background),
+            Some("古都の探索者")
+        );
+        assert_eq!(
+            reloaded.profile_value(ProfileField::TalentsAndRole),
+            Some("解読・交渉")
+        );
+        assert_eq!(
             reloaded.profile_value(ProfileField::OtherFeatures),
             Some("夜行性")
         );
@@ -644,6 +821,165 @@ mod tests {
                 .is_some_and(|e| e.section == SectionName::Status)
         );
         assert!(!ro_ws.dirty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn aud_92_detached_compare_token_lifecycle_and_failure_rollback() {
+        let dir = temp_dir("aud92-token");
+        let ops = WindowsSaveOps;
+        let path = dir.join("sheet.html");
+        let html =
+            Session::create_blank_sheet_html(DEFAULT_MINIMAL_WEBP_ICON, &blank_inputs("aud92"))
+                .unwrap();
+        fs::write(&path, &html).unwrap();
+
+        let mut ws = SheetWorkspace::open_file(&path, ProcessSaveGate::new(), &ops).unwrap();
+        assert_eq!(ws.compare_mode(), ProfileCompareMode::Hidden);
+        assert!(!ws.is_detached_open_or_opening());
+
+        // 1. Begin opening -> rapid duplicate click returns None -> creation failure rolls back!
+        let tok1 = ws
+            .begin_open_detached_compare()
+            .expect("first open reserves token");
+        assert!(ws.is_detached_open_or_opening());
+        assert_eq!(ws.compare_mode(), ProfileCompareMode::Hidden);
+        assert!(
+            ws.begin_open_detached_compare().is_none(),
+            "rapid duplicate open must be blocked while in-flight"
+        );
+        assert!(
+            !ws.toggle_inline_compare(),
+            "inline toggle must be blocked while detached open is in-flight"
+        );
+        ws.abort_open_detached_compare(tok1, "simulated window creation error");
+        assert!(!ws.is_detached_open_or_opening());
+        assert_eq!(ws.compare_mode(), ProfileCompareMode::Hidden);
+        assert!(ws.last_error().is_some());
+
+        // 2. Retry succeeds -> DetachedWindow active -> inline toggle refused without closing window.
+        let tok2 = ws
+            .begin_open_detached_compare()
+            .expect("retry after rollback succeeds");
+        assert!(ws.finish_open_detached_compare(tok2));
+        assert_eq!(ws.compare_mode(), ProfileCompareMode::DetachedWindow);
+        assert_eq!(ws.detached_window_token(), Some(tok2));
+        assert!(ws.begin_open_detached_compare().is_none());
+        assert!(
+            !ws.toggle_inline_compare(),
+            "mode cannot flip to Hidden while detached window token is live"
+        );
+
+        // 3. Stale close notification from older token MUST NOT clear tok2!
+        assert!(!ws.on_detached_compare_closed(tok1));
+        assert_eq!(ws.compare_mode(), ProfileCompareMode::DetachedWindow);
+        assert_eq!(ws.detached_window_token(), Some(tok2));
+
+        // 4. Closing tok2 transitions cleanly to Hidden and preserves Undo/Redo history.
+        ws.edit_profile_field(ProfileField::Personality, "別窓中編集")
+            .unwrap();
+        assert!(ws.on_detached_compare_closed(tok2));
+        assert_eq!(ws.compare_mode(), ProfileCompareMode::Hidden);
+        assert_eq!(ws.detached_window_token(), None);
+        assert!(ws.undo().unwrap());
+        assert_eq!(
+            ws.session().profile_value(ProfileField::Personality),
+            Some("")
+        );
+        assert!(ws.redo().unwrap());
+        assert_eq!(
+            ws.session().profile_value(ProfileField::Personality),
+            Some("別窓中編集")
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn aud_93_ime_target_lock_and_cancel_commit_semantics() {
+        let dir = temp_dir("aud93-ime");
+        let rec_dir = dir.join("rec");
+        let ops = WindowsSaveOps;
+        let path = dir.join("sheet.html");
+        let html =
+            Session::create_blank_sheet_html(DEFAULT_MINIMAL_WEBP_ICON, &blank_inputs("aud93"))
+                .unwrap();
+        fs::write(&path, &html).unwrap();
+
+        let mut ws = SheetWorkspace::open_file(&path, ProcessSaveGate::new(), &ops).unwrap();
+        assert_eq!(ws.expanded_profile(), ProfileField::BasicSettings);
+
+        // 1. Detached window starts IME on BasicSettings: blocks field switch, compare toggle,
+        //    Undo/Redo, close, and never leaks preedit into Session or RecoveryStore.
+        let gen0 = ws.generation();
+        ws.begin_ime_for_target(
+            ImeCompositionSource::DetachedLeft,
+            ImeEditTarget::Profile(ProfileField::BasicSettings),
+            "みかくてい",
+        );
+        assert!(ws.is_ime_composing());
+        assert_eq!(
+            ws.active_ime_lock(),
+            Some((
+                ImeCompositionSource::DetachedLeft,
+                ImeEditTarget::Profile(ProfileField::BasicSettings),
+            ))
+        );
+        assert!(!ws.set_expanded_profile(ProfileField::Appearance));
+        assert_eq!(ws.expanded_profile(), ProfileField::BasicSettings);
+        assert!(!ws.set_compare_field(ProfileField::Background));
+        assert!(!ws.toggle_inline_compare());
+        assert!(ws.begin_open_detached_compare().is_none());
+        assert!(!ws.can_close_or_switch_context());
+        assert!(!ws.undo().unwrap());
+        assert!(!ws.redo().unwrap());
+
+        let mut store = RecoveryStore::open(&rec_dir).unwrap();
+        let cp = ws.save_recovery_checkpoint(&mut store).unwrap();
+        assert!(
+            !cp.payload.contains("みかくてい"),
+            "IME preedit must never leak into recovery checkpoint"
+        );
+
+        // 2. Cancel composition -> clears lock with zero history added.
+        let canceled_target = ws.end_ime_for_source(ImeCompositionSource::DetachedLeft);
+        assert_eq!(
+            canceled_target,
+            Some(ImeEditTarget::Profile(ProfileField::BasicSettings))
+        );
+        assert!(!ws.is_ime_composing());
+        assert!(!ws.dirty());
+        assert_eq!(ws.generation(), gen0);
+
+        // 3. Second composition commits ONCE to locked BasicSettings (single undo returns to baseline).
+        ws.begin_ime_for_target(
+            ImeCompositionSource::DetachedLeft,
+            ImeEditTarget::Profile(ProfileField::BasicSettings),
+            "かくてい",
+        );
+        ws.commit_ime_target_edit(
+            ImeCompositionSource::DetachedLeft,
+            ImeEditTarget::Profile(ProfileField::BasicSettings),
+            "確定した基本設定",
+        )
+        .unwrap();
+        assert!(!ws.is_ime_composing());
+        assert_eq!(
+            ws.session().profile_value(ProfileField::BasicSettings),
+            Some("確定した基本設定")
+        );
+        assert_eq!(
+            ws.session().profile_value(ProfileField::Appearance),
+            Some("")
+        );
+        assert!(ws.dirty());
+        assert!(ws.undo().unwrap());
+        assert!(!ws.dirty());
+        assert_eq!(
+            ws.session().profile_value(ProfileField::BasicSettings),
+            Some("")
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

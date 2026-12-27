@@ -123,7 +123,7 @@ impl G1ShellState {
             settings_open: false,
             background_asset_available,
             status_tone: StatusTone::Warning,
-            status_message: "R4-G1 シェル骨格（ファイル読込・編集・保存は後続 G2〜G5 で接続予定）"
+            status_message: "未読込（「開く…」から HTML シートを選択できます。新規作成・保存・Markdown 入出力は R4-G5 で接続予定）"
                 .to_owned(),
             last_settings_error: None,
         }
@@ -158,7 +158,12 @@ impl G1ShellState {
         self.last_settings_error.as_deref()
     }
 
-    /// Unconnected file/edit/save operations stay strictly disabled in R4-G1 and never report success.
+    /// `開く…` is individually enabled in R4-G2 so normal startup can open an HTML sheet (AUD-91).
+    pub const fn open_html_enabled(&self) -> bool {
+        true
+    }
+
+    /// Unconnected file/save/Markdown operations stay strictly disabled until R4-G5.
     pub const fn file_and_save_controls_enabled(&self) -> bool {
         false
     }
@@ -286,6 +291,7 @@ mod tests {
             !state.effective_background_enabled(),
             "missing background asset must gracefully disable image decoration"
         );
+        assert!(state.open_html_enabled());
         assert!(!state.file_and_save_controls_enabled());
         assert_eq!(state.status_tone(), StatusTone::Warning);
         assert_eq!(state.status_tone().badge_text(), "[読取専用]");

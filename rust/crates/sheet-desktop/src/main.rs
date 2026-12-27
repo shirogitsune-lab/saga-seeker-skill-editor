@@ -26,13 +26,17 @@ use gpui_kit::{
         Disableable, Theme, ThemeMode as GpuiThemeMode,
         button::{Button, ButtonVariants},
         input::{
-            IndentInline, Input, InputEvent, InputState, OutdentInline, Textarea, TextareaState,
+            IndentInline, Input, InputEvent, InputState, OutdentInline, Redo as InputRedo,
+            Textarea, TextareaState, Undo as InputUndo,
         },
         label::Label,
     },
     *,
 };
-use sheet_app::{SettingsStore, StartupDisplayMode, ThemeMode, WindowsHkcuReader};
+use sheet_app::{
+    ProcessSaveGate, SettingsStore, StartupDisplayMode, ThemeMode, WindowsHkcuReader,
+    WindowsSaveOps,
+};
 use sheet_core::{ProfileField, StatusField, StatusRank};
 
 use crate::background::{
@@ -40,7 +44,8 @@ use crate::background::{
     select_background_target,
 };
 use crate::g2_editor::{
-    ProfileCompareMode, SheetWorkspace, profile_field_label, status_field_label,
+    ImeCompositionSource, ImeEditTarget, ProfileCompareMode, SheetWorkspace, profile_field_label,
+    status_field_label,
 };
 use crate::shell::{G1ShellState, TabId};
 use crate::theme::{StatusTone, ThemePalette, background_button_label, theme_button_label};
@@ -123,11 +128,60 @@ fn sync_gpui_theme(theme: ThemeMode, window: Option<&mut Window>, cx: &mut App) 
     Theme::change(mode, window, cx);
 }
 
-/// Wraps a GPUI `Textarea` so `Tab`/`Shift+Tab` traverse focus cleanly without inserting indent
-/// and NEVER traverse while Japanese IME composition is active (R1-B / R2 §4.5).
-fn ime_safe_textarea(field: &Entity<TextareaState>, aria: &'static str) -> impl IntoElement {
+/// Wraps a GPUI `Input` so `Ctrl+Z`/`Ctrl+Y` route to the shared `SheetWorkspace` Undo/Redo
+/// instead of mutating only the widget's local undo buffer (AUD-92), and stay blocked during IME
+/// composition (AUD-93).
+fn shared_undo_input(
+    field: &Entity<InputState>,
+    workspace: Option<Entity<SheetWorkspace>>,
+    aria: &'static str,
+) -> impl IntoElement {
+    let undo_field = field.clone();
+    let redo_field = field.clone();
+    let undo_ws = workspace.clone();
+    let redo_ws = workspace;
+    div()
+        .capture_action(move |_: &InputUndo, _, cx| {
+            cx.stop_propagation();
+            if undo_field.read(cx).is_composing() {
+                return;
+            }
+            if let Some(ws) = &undo_ws {
+                ws.update(cx, |w, cx| {
+                    let _ = w.undo();
+                    cx.notify();
+                });
+            }
+        })
+        .capture_action(move |_: &InputRedo, _, cx| {
+            cx.stop_propagation();
+            if redo_field.read(cx).is_composing() {
+                return;
+            }
+            if let Some(ws) = &redo_ws {
+                ws.update(cx, |w, cx| {
+                    let _ = w.redo();
+                    cx.notify();
+                });
+            }
+        })
+        .child(Input::new(field).aria_label(aria))
+}
+
+/// Wraps a GPUI `Textarea` so `Tab`/`Shift+Tab` traverse focus cleanly without inserting indent,
+/// `Ctrl+Z`/`Ctrl+Y` route to the shared `SheetWorkspace` Undo/Redo (AUD-92), and none of them
+/// fire while Japanese IME composition is active (R1-B / R2 §4.5 / AUD-93).
+fn ime_safe_textarea(
+    field: &Entity<TextareaState>,
+    workspace: Option<Entity<SheetWorkspace>>,
+    aria: &'static str,
+) -> impl IntoElement {
     let next = field.clone();
     let prev = field.clone();
+    let undo_field = field.clone();
+    let redo_field = field.clone();
+    let undo_ws = workspace.clone();
+    let redo_ws = workspace;
     div()
         .capture_action(move |_: &IndentInline, window, cx| {
             cx.stop_propagation();
@@ -141,6 +195,30 @@ fn ime_safe_textarea(field: &Entity<TextareaState>, aria: &'static str) -> impl 
                 window.focus_prev(cx);
             }
         })
+        .capture_action(move |_: &InputUndo, _, cx| {
+            cx.stop_propagation();
+            if undo_field.read(cx).is_composing() {
+                return;
+            }
+            if let Some(ws) = &undo_ws {
+                ws.update(cx, |w, cx| {
+                    let _ = w.undo();
+                    cx.notify();
+                });
+            }
+        })
+        .capture_action(move |_: &InputRedo, _, cx| {
+            cx.stop_propagation();
+            if redo_field.read(cx).is_composing() {
+                return;
+            }
+            if let Some(ws) = &redo_ws {
+                ws.update(cx, |w, cx| {
+                    let _ = w.redo();
+                    cx.notify();
+                });
+            }
+        })
         .child(Textarea::new(field).aria_label(aria).h_32())
 }
 
@@ -151,7 +229,10 @@ struct CompareWindow {
     theme: ThemeMode,
     left_area: Entity<TextareaState>,
     right_area: Entity<TextareaState>,
+    ime_left_target: Option<ImeEditTarget>,
+    ime_right_target: Option<ImeEditTarget>,
     syncing: bool,
+    focus_handle: FocusHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -162,6 +243,7 @@ impl CompareWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let focus_handle = cx.focus_handle();
         let left_area = cx.new(|cx| TextareaState::new(window, cx));
         let right_area = cx.new(|cx| TextareaState::new(window, cx));
 
@@ -170,7 +252,10 @@ impl CompareWindow {
             theme,
             left_area: left_area.clone(),
             right_area: right_area.clone(),
+            ime_left_target: None,
+            ime_right_target: None,
             syncing: false,
+            focus_handle,
             _subs: Vec::new(),
         };
         this.sync_from_workspace(window, cx);
@@ -184,16 +269,72 @@ impl CompareWindow {
                 && ws_for_close.read(cx).can_close_or_switch_context()
         });
 
+        let obs_left = cx.observe_in(&left_area, window, |this, area, _, cx| {
+            if this.syncing {
+                return;
+            }
+            let composing = area.read(cx).is_composing();
+            if composing && this.ime_left_target.is_none() {
+                let target = ImeEditTarget::Profile(this.workspace.read(cx).expanded_profile());
+                this.ime_left_target = Some(target);
+                let preedit = area.read(cx).value().to_string();
+                this.workspace.update(cx, |ws, cx| {
+                    ws.begin_ime_for_target(ImeCompositionSource::DetachedLeft, target, preedit);
+                    cx.notify();
+                });
+            } else if !composing && this.ime_left_target.is_some() {
+                // Composition ended without emitting Change (canceled): clear lock, add zero history.
+                this.ime_left_target = None;
+                this.workspace.update(cx, |ws, cx| {
+                    ws.end_ime_for_source(ImeCompositionSource::DetachedLeft);
+                    cx.notify();
+                });
+            }
+        });
+
+        let obs_right = cx.observe_in(&right_area, window, |this, area, _, cx| {
+            if this.syncing {
+                return;
+            }
+            let composing = area.read(cx).is_composing();
+            if composing && this.ime_right_target.is_none() {
+                let target = ImeEditTarget::Profile(this.workspace.read(cx).compare_field());
+                this.ime_right_target = Some(target);
+                let preedit = area.read(cx).value().to_string();
+                this.workspace.update(cx, |ws, cx| {
+                    ws.begin_ime_for_target(ImeCompositionSource::DetachedRight, target, preedit);
+                    cx.notify();
+                });
+            } else if !composing && this.ime_right_target.is_some() {
+                this.ime_right_target = None;
+                this.workspace.update(cx, |ws, cx| {
+                    ws.end_ime_for_source(ImeCompositionSource::DetachedRight);
+                    cx.notify();
+                });
+            }
+        });
+
         let sub_left = cx.subscribe_in(&left_area, window, |this, area, ev: &InputEvent, _, cx| {
             if this.syncing || !matches!(ev, InputEvent::Change) || area.read(cx).is_composing() {
                 return;
             }
             let val = area.read(cx).value().to_string();
-            let field = this.workspace.read(cx).expanded_profile();
-            this.workspace.update(cx, |ws, cx| {
-                let _ = ws.edit_profile_field(field, val);
-                cx.notify();
-            });
+            if let Some(locked_target) = this.ime_left_target.take() {
+                this.workspace.update(cx, |ws, cx| {
+                    let _ = ws.commit_ime_target_edit(
+                        ImeCompositionSource::DetachedLeft,
+                        locked_target,
+                        val,
+                    );
+                    cx.notify();
+                });
+            } else {
+                let field = this.workspace.read(cx).expanded_profile();
+                this.workspace.update(cx, |ws, cx| {
+                    let _ = ws.edit_profile_field(field, val);
+                    cx.notify();
+                });
+            }
         });
         let sub_right =
             cx.subscribe_in(&right_area, window, |this, area, ev: &InputEvent, _, cx| {
@@ -202,18 +343,35 @@ impl CompareWindow {
                     return;
                 }
                 let val = area.read(cx).value().to_string();
-                let field = this.workspace.read(cx).compare_field();
-                this.workspace.update(cx, |ws, cx| {
-                    let _ = ws.edit_profile_field(field, val);
-                    cx.notify();
-                });
+                if let Some(locked_target) = this.ime_right_target.take() {
+                    this.workspace.update(cx, |ws, cx| {
+                        let _ = ws.commit_ime_target_edit(
+                            ImeCompositionSource::DetachedRight,
+                            locked_target,
+                            val,
+                        );
+                        cx.notify();
+                    });
+                } else {
+                    let field = this.workspace.read(cx).compare_field();
+                    this.workspace.update(cx, |ws, cx| {
+                        let _ = ws.edit_profile_field(field, val);
+                        cx.notify();
+                    });
+                }
             });
         let sub_ws = cx.observe_in(&workspace, window, |this, _, window, cx| {
             this.sync_from_workspace(window, cx);
             cx.notify();
         });
-        this._subs = vec![sub_left, sub_right, sub_ws];
+        this._subs = vec![obs_left, obs_right, sub_left, sub_right, sub_ws];
         this
+    }
+
+    fn is_any_composing(&self, cx: &App) -> bool {
+        self.left_area.read(cx).is_composing()
+            || self.right_area.read(cx).is_composing()
+            || self.workspace.read(cx).is_ime_composing()
     }
 
     fn sync_from_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -258,9 +416,28 @@ impl Render for CompareWindow {
             "選択中の性格キーワード（参照）: {}/6 件",
             ws.session().personalities().len()
         );
+        let ws_handle = Some(self.workspace.clone());
 
         div()
             .id("r4-g2-compare-root")
+            .track_focus(&self.focus_handle)
+            .key_context("G1Shell")
+            .on_action(cx.listener(|this, _: &UndoEdit, _, cx| {
+                if !this.is_any_composing(cx) {
+                    this.workspace.update(cx, |ws, cx| {
+                        let _ = ws.undo();
+                        cx.notify();
+                    });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RedoEdit, _, cx| {
+                if !this.is_any_composing(cx) {
+                    this.workspace.update(cx, |ws, cx| {
+                        let _ = ws.redo();
+                        cx.notify();
+                    });
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -288,18 +465,22 @@ impl Render for CompareWindow {
                                 Button::new("cmp-undo")
                                     .label("元に戻す")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.workspace.update(cx, |ws, cx| {
-                                            let _ = ws.undo();
-                                            cx.notify();
-                                        });
+                                        if !this.is_any_composing(cx) {
+                                            this.workspace.update(cx, |ws, cx| {
+                                                let _ = ws.undo();
+                                                cx.notify();
+                                            });
+                                        }
                                     })),
                             )
                             .child(Button::new("cmp-redo").label("やり直す").on_click(
                                 cx.listener(|this, _, _, cx| {
-                                    this.workspace.update(cx, |ws, cx| {
-                                        let _ = ws.redo();
-                                        cx.notify();
-                                    });
+                                    if !this.is_any_composing(cx) {
+                                        this.workspace.update(cx, |ws, cx| {
+                                            let _ = ws.redo();
+                                            cx.notify();
+                                        });
+                                    }
                                 }),
                             )),
                     ),
@@ -329,7 +510,11 @@ impl Render for CompareWindow {
                                     .child(Label::new(profile_field_label(left_field))),
                             )
                             .when(editable, |d| {
-                                d.child(ime_safe_textarea(&self.left_area, "比較左ペイン"))
+                                d.child(ime_safe_textarea(
+                                    &self.left_area,
+                                    ws_handle.clone(),
+                                    "比較左ペイン",
+                                ))
                             })
                             .when(!editable, |d| d.child(Label::new("（読取専用区画）"))),
                     )
@@ -351,7 +536,11 @@ impl Render for CompareWindow {
                                     .child(Label::new(profile_field_label(right_field))),
                             )
                             .when(editable, |d| {
-                                d.child(ime_safe_textarea(&self.right_area, "比較右ペイン"))
+                                d.child(ime_safe_textarea(
+                                    &self.right_area,
+                                    ws_handle,
+                                    "比較右ペイン",
+                                ))
                             })
                             .when(!editable, |d| d.child(Label::new("（読取専用区画）"))),
                     )
@@ -383,12 +572,18 @@ struct MainWindow {
     settings_store: SettingsStore,
     background_asset: Option<BackgroundAsset>,
     workspace: Option<Entity<SheetWorkspace>>,
+    workspace_sub: Option<Subscription>,
+    detached_compare: Option<(u64, AnyWindowHandle, Entity<CompareWindow>)>,
+    open_error: Option<String>,
     name_input: Entity<InputState>,
     profile_area: Entity<TextareaState>,
     compare_area: Entity<TextareaState>,
+    ime_name_target: Option<ImeEditTarget>,
+    ime_profile_target: Option<ImeEditTarget>,
+    ime_compare_target: Option<ImeEditTarget>,
     syncing_inputs: bool,
     focus_handle: FocusHandle,
-    _subs: Vec<Subscription>,
+    _input_subs: Vec<Subscription>,
 }
 
 impl MainWindow {
@@ -411,17 +606,102 @@ impl MainWindow {
             state,
             settings_store,
             background_asset,
-            workspace: workspace.clone(),
+            workspace: None,
+            workspace_sub: None,
+            detached_compare: None,
+            open_error: None,
             name_input: name_input.clone(),
             profile_area: profile_area.clone(),
             compare_area: compare_area.clone(),
+            ime_name_target: None,
+            ime_profile_target: None,
+            ime_compare_target: None,
             syncing_inputs: false,
             focus_handle,
-            _subs: Vec::new(),
+            _input_subs: Vec::new(),
         };
-        this.sync_inputs_from_workspace(window, cx);
 
-        let mut subs = Vec::new();
+        let obs_name = cx.observe_in(&name_input, window, |this, input, _, cx| {
+            if this.syncing_inputs {
+                return;
+            }
+            let composing = input.read(cx).is_composing();
+            if composing && this.ime_name_target.is_none() {
+                this.ime_name_target = Some(ImeEditTarget::Name);
+                let preedit = input.read(cx).value().to_string();
+                if let Some(ws) = &this.workspace {
+                    ws.update(cx, |w, cx| {
+                        w.begin_ime_for_target(
+                            ImeCompositionSource::MainName,
+                            ImeEditTarget::Name,
+                            preedit,
+                        );
+                        cx.notify();
+                    });
+                }
+            } else if !composing && this.ime_name_target.is_some() {
+                this.ime_name_target = None;
+                if let Some(ws) = &this.workspace {
+                    ws.update(cx, |w, cx| {
+                        w.end_ime_for_source(ImeCompositionSource::MainName);
+                        cx.notify();
+                    });
+                }
+            }
+        });
+
+        let obs_prof = cx.observe_in(&profile_area, window, |this, area, _, cx| {
+            if this.syncing_inputs {
+                return;
+            }
+            let composing = area.read(cx).is_composing();
+            if composing && this.ime_profile_target.is_none() {
+                if let Some(ws) = &this.workspace {
+                    let target = ImeEditTarget::Profile(ws.read(cx).expanded_profile());
+                    this.ime_profile_target = Some(target);
+                    let preedit = area.read(cx).value().to_string();
+                    ws.update(cx, |w, cx| {
+                        w.begin_ime_for_target(ImeCompositionSource::MainProfile, target, preedit);
+                        cx.notify();
+                    });
+                }
+            } else if !composing && this.ime_profile_target.is_some() {
+                this.ime_profile_target = None;
+                if let Some(ws) = &this.workspace {
+                    ws.update(cx, |w, cx| {
+                        w.end_ime_for_source(ImeCompositionSource::MainProfile);
+                        cx.notify();
+                    });
+                }
+            }
+        });
+
+        let obs_cmp = cx.observe_in(&compare_area, window, |this, area, _, cx| {
+            if this.syncing_inputs {
+                return;
+            }
+            let composing = area.read(cx).is_composing();
+            if composing && this.ime_compare_target.is_none() {
+                if let Some(ws) = &this.workspace {
+                    let target = ImeEditTarget::Profile(ws.read(cx).compare_field());
+                    this.ime_compare_target = Some(target);
+                    let preedit = area.read(cx).value().to_string();
+                    ws.update(cx, |w, cx| {
+                        w.begin_ime_for_target(ImeCompositionSource::MainCompare, target, preedit);
+                        cx.notify();
+                    });
+                }
+            } else if !composing && this.ime_compare_target.is_some() {
+                this.ime_compare_target = None;
+                if let Some(ws) = &this.workspace {
+                    ws.update(cx, |w, cx| {
+                        w.end_ime_for_source(ImeCompositionSource::MainCompare);
+                        cx.notify();
+                    });
+                }
+            }
+        });
+
         let name_sub = cx.subscribe_in(
             &name_input,
             window,
@@ -434,10 +714,21 @@ impl MainWindow {
                 }
                 if let Some(ws) = &this.workspace {
                     let val = input.read(cx).value().to_string();
-                    ws.update(cx, |w, cx| {
-                        let _ = w.edit_name(val);
-                        cx.notify();
-                    });
+                    if let Some(locked_target) = this.ime_name_target.take() {
+                        ws.update(cx, |w, cx| {
+                            let _ = w.commit_ime_target_edit(
+                                ImeCompositionSource::MainName,
+                                locked_target,
+                                val,
+                            );
+                            cx.notify();
+                        });
+                    } else {
+                        ws.update(cx, |w, cx| {
+                            let _ = w.edit_name(val);
+                            cx.notify();
+                        });
+                    }
                 }
             },
         );
@@ -453,11 +744,22 @@ impl MainWindow {
                 }
                 if let Some(ws) = &this.workspace {
                     let val = area.read(cx).value().to_string();
-                    let field = ws.read(cx).expanded_profile();
-                    ws.update(cx, |w, cx| {
-                        let _ = w.edit_profile_field(field, val);
-                        cx.notify();
-                    });
+                    if let Some(locked_target) = this.ime_profile_target.take() {
+                        ws.update(cx, |w, cx| {
+                            let _ = w.commit_ime_target_edit(
+                                ImeCompositionSource::MainProfile,
+                                locked_target,
+                                val,
+                            );
+                            cx.notify();
+                        });
+                    } else {
+                        let field = ws.read(cx).expanded_profile();
+                        ws.update(cx, |w, cx| {
+                            let _ = w.edit_profile_field(field, val);
+                            cx.notify();
+                        });
+                    }
                 }
             },
         );
@@ -473,25 +775,183 @@ impl MainWindow {
                 }
                 if let Some(ws) = &this.workspace {
                     let val = area.read(cx).value().to_string();
-                    let field = ws.read(cx).compare_field();
-                    ws.update(cx, |w, cx| {
-                        let _ = w.edit_profile_field(field, val);
-                        cx.notify();
-                    });
+                    if let Some(locked_target) = this.ime_compare_target.take() {
+                        ws.update(cx, |w, cx| {
+                            let _ = w.commit_ime_target_edit(
+                                ImeCompositionSource::MainCompare,
+                                locked_target,
+                                val,
+                            );
+                            cx.notify();
+                        });
+                    } else {
+                        let field = ws.read(cx).compare_field();
+                        ws.update(cx, |w, cx| {
+                            let _ = w.edit_profile_field(field, val);
+                            cx.notify();
+                        });
+                    }
                 }
             },
         );
-        subs.extend([name_sub, prof_sub, cmp_sub]);
+        this._input_subs = vec![obs_name, obs_prof, obs_cmp, name_sub, prof_sub, cmp_sub];
 
         if let Some(ws) = workspace {
-            let ws_sub = cx.observe_in(&ws, window, |this, _, window, cx| {
-                this.sync_inputs_from_workspace(window, cx);
+            this.attach_workspace(ws, window, cx);
+        }
+        this
+    }
+
+    /// Connects a loaded `SheetWorkspace` to `MainWindow`, closing any previous sheet's compare
+    /// window and replacing the workspace observer so old sheets cannot interfere (AUD-91).
+    fn attach_workspace(
+        &mut self,
+        ws: Entity<SheetWorkspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_detached_compare_window(cx);
+        self.workspace_sub = None;
+        self.ime_name_target = None;
+        self.ime_profile_target = None;
+        self.ime_compare_target = None;
+        let ws_sub = cx.observe_in(&ws, window, |this, _, window, cx| {
+            this.sync_inputs_from_workspace(window, cx);
+            cx.notify();
+        });
+        self.workspace = Some(ws);
+        self.workspace_sub = Some(ws_sub);
+        self.open_error = None;
+        self.sync_inputs_from_workspace(window, cx);
+        cx.notify();
+    }
+
+    /// Opens the OS file dialog for selecting a character sheet HTML file (AUD-91).
+    fn request_open_html(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_any_input_composing(cx) {
+            self.open_error =
+                Some("変換を確定または取り消してからファイルを開いてください。".to_owned());
+            cx.notify();
+            return;
+        }
+        if self.workspace.as_ref().is_some_and(|w| w.read(cx).dirty()) {
+            self.open_error = Some(
+                "未保存の変更があるため別のシートを開けません（破棄確認は R4-G5 で接続予定）。"
+                    .to_owned(),
+            );
+            cx.notify();
+            return;
+        }
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("キャラクターシート HTML を選択".into()),
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            let dialog_result = match receiver.await {
+                Ok(Ok(paths)) => Ok(paths),
+                Ok(Err(err)) => Err(err.to_string()),
+                Err(_) => Ok(None),
+            };
+            let _ = view.update_in(cx, |this, window, cx| {
+                let _ = this.handle_open_dialog_result(dialog_result, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Processes the file-picker selection result through the exact product open path (AUD-91).
+    /// Returns `Ok(true)` when a sheet was opened, `Ok(false)` when canceled, `Err(msg)` on error.
+    fn handle_open_dialog_result(
+        &mut self,
+        result: Result<Option<Vec<PathBuf>>, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, String> {
+        match result {
+            Ok(None) => Ok(false),
+            Ok(Some(paths)) => {
+                let Some(path) = paths.into_iter().next() else {
+                    return Ok(false);
+                };
+                self.open_sheet_from_path(path, window, cx).map(|()| true)
+            }
+            Err(err) => {
+                let msg = format!("ファイル選択ダイアログを開けませんでした: {err}");
+                self.open_error = Some(msg.clone());
+                cx.notify();
+                Err(msg)
+            }
+        }
+    }
+
+    /// Loads `path` via `SheetWorkspace::open_file` and connects it to the UI (AUD-91).
+    /// Preserves the current sheet and history on IME composition, unsaved-dirty refusal, or load error.
+    fn open_sheet_from_path(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if self.is_any_input_composing(cx) {
+            let msg = "変換を確定または取り消してからファイルを開いてください。".to_owned();
+            self.open_error = Some(msg.clone());
+            cx.notify();
+            return Err(msg);
+        }
+        if self.workspace.as_ref().is_some_and(|w| w.read(cx).dirty()) {
+            let msg =
+                "未保存の変更があるため別のシートを開けません（破棄確認は R4-G5 で接続予定）。"
+                    .to_owned();
+            self.open_error = Some(msg.clone());
+            cx.notify();
+            return Err(msg);
+        }
+        match SheetWorkspace::open_file(&path, ProcessSaveGate::new(), &WindowsSaveOps) {
+            Ok(ws) => {
+                let ws_entity = cx.new(|_| ws);
+                self.attach_workspace(ws_entity, window, cx);
+                Ok(())
+            }
+            Err(err) => {
+                let msg = format!("HTML の読込に失敗しました: {err}");
+                self.open_error = Some(msg.clone());
+                cx.notify();
+                Err(msg)
+            }
+        }
+    }
+
+    fn close_detached_compare_window(&mut self, cx: &mut Context<Self>) {
+        if let Some((token, handle, _)) = self.detached_compare.take() {
+            let _ = handle.update(cx, |_, window, _| {
+                window.remove_window();
+            });
+            if let Some(ws) = &self.workspace {
+                ws.update(cx, |w, cx| {
+                    w.on_detached_compare_closed(token);
+                    cx.notify();
+                });
+            }
+        }
+    }
+
+    fn handle_toggle_inline_compare(&mut self, cx: &mut Context<Self>) {
+        if self.is_any_input_composing(cx) {
+            return;
+        }
+        if self.detached_compare.is_some() {
+            self.close_detached_compare_window(cx);
+            cx.notify();
+            return;
+        }
+        if let Some(ws) = &self.workspace {
+            ws.update(cx, |w, cx| {
+                w.toggle_inline_compare();
                 cx.notify();
             });
-            subs.push(ws_sub);
         }
-        this._subs = subs;
-        this
     }
 
     fn sync_inputs_from_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -551,14 +1011,13 @@ impl MainWindow {
         let Some(ws) = self.workspace.clone() else {
             return;
         };
-        let opened_flag = ws.update(cx, |w, cx| {
-            let ok = w.open_detached_compare();
+        let Some(token) = ws.update(cx, |w, cx| {
+            let tok = w.begin_open_detached_compare();
             cx.notify();
-            ok
-        });
-        if !opened_flag {
+            tok
+        }) else {
             return;
-        }
+        };
         let theme = self.state.settings().theme;
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -571,20 +1030,59 @@ impl MainWindow {
             }),
             ..Default::default()
         };
-        let ws_for_release = ws.clone();
+        let ws_for_finish = ws.clone();
         let task = gpui_kit::open_window(opts, cx, move |window, cx| {
             cx.new(|cx| CompareWindow::new(ws, theme, window, cx))
         });
-        cx.spawn(async move |view, cx| {
-            if let Ok((_, cmp_entity)) = task.await {
-                let _ = view.update(cx, |_, cx| {
+        cx.spawn(async move |view, cx| match task.await {
+            Ok((cmp_handle, cmp_entity)) => {
+                let _ = view.update(cx, |this, cx| {
+                    let still_same_ws = this
+                        .workspace
+                        .as_ref()
+                        .is_some_and(|current| current.entity_id() == ws_for_finish.entity_id());
+                    let finished = still_same_ws
+                        && ws_for_finish.update(cx, |w, cx| {
+                            let ok = w.finish_open_detached_compare(token);
+                            cx.notify();
+                            ok
+                        });
+                    if !finished {
+                        let _ = cmp_handle.update(cx, |_, window, _| window.remove_window());
+                        return;
+                    }
+                    this.detached_compare = Some((token, cmp_handle, cmp_entity.clone()));
+                    let ws_for_release = ws_for_finish.clone();
+                    let view_weak = cx.weak_entity();
                     cx.observe_release(&cmp_entity, move |_, _, cx| {
                         ws_for_release.update(cx, |w, cx| {
-                            w.close_detached_compare();
+                            w.on_detached_compare_closed(token);
                             cx.notify();
+                        });
+                        let view_weak = view_weak.clone();
+                        cx.defer(move |cx| {
+                            let _ = view_weak.update(cx, |main, cx| {
+                                if main
+                                    .detached_compare
+                                    .as_ref()
+                                    .is_some_and(|(t, _, _)| *t == token)
+                                {
+                                    main.detached_compare = None;
+                                    cx.notify();
+                                }
+                            });
                         });
                     })
                     .detach();
+                    cx.notify();
+                });
+            }
+            Err(err) => {
+                let _ = view.update(cx, |_, cx| {
+                    ws_for_finish.update(cx, |w, cx| {
+                        w.abort_open_detached_compare(token, err.to_string());
+                        cx.notify();
+                    });
                 });
             }
         })
@@ -605,7 +1103,9 @@ impl MainWindow {
         let expanded = w.expanded_profile();
         let cmp_mode = w.compare_mode();
         let cmp_field = w.compare_field();
+        let detach_disabled = w.is_detached_open_or_opening() || w.is_ime_composing();
         let personalities_count = w.session().personalities().len();
+        let ws_handle = Some(ws.clone());
 
         let mut accordion_bar = div().flex().flex_wrap().gap_1();
         for field in ProfileField::ALL {
@@ -651,7 +1151,11 @@ impl MainWindow {
                             profile_field_label(cmp_field)
                         ))))
                         .when(prof_editable, |d| {
-                            d.child(ime_safe_textarea(&self.compare_area, "比較ペイン"))
+                            d.child(ime_safe_textarea(
+                                &self.compare_area,
+                                ws_handle.clone(),
+                                "比較ペイン",
+                            ))
                         }),
                 )
                 .child(
@@ -695,7 +1199,11 @@ impl MainWindow {
                             .flex_1()
                             .min_w(px(220.))
                             .when(name_editable, |d| {
-                                d.child(Input::new(&self.name_input).aria_label("名前"))
+                                d.child(shared_undo_input(
+                                    &self.name_input,
+                                    ws_handle.clone(),
+                                    "名前",
+                                ))
                             })
                             .when(!name_editable, |d| d.child(Label::new("（読取専用）"))),
                     )
@@ -703,7 +1211,9 @@ impl MainWindow {
                         Button::new("g2-undo")
                             .label("元に戻す (Ctrl+Z)")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(ws) = &this.workspace {
+                                if !this.is_any_input_composing(cx)
+                                    && let Some(ws) = &this.workspace
+                                {
                                     ws.update(cx, |w, cx| {
                                         let _ = w.undo();
                                         cx.notify();
@@ -715,7 +1225,9 @@ impl MainWindow {
                         Button::new("g2-redo")
                             .label("やり直す (Ctrl+Y)")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(ws) = &this.workspace {
+                                if !this.is_any_input_composing(cx)
+                                    && let Some(ws) = &this.workspace
+                                {
                                     ws.update(cx, |w, cx| {
                                         let _ = w.redo();
                                         cx.notify();
@@ -727,18 +1239,13 @@ impl MainWindow {
                         Button::new("g2-toggle-compare")
                             .label("比較表示 (Ctrl+Shift+P)")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(ws) = &this.workspace {
-                                    ws.update(cx, |w, cx| {
-                                        w.toggle_inline_compare();
-                                        cx.notify();
-                                    });
-                                }
+                                this.handle_toggle_inline_compare(cx);
                             })),
                     )
                     .child(
                         Button::new("g2-detach-compare")
                             .label("別窓で比較…")
-                            .disabled(cmp_mode == ProfileCompareMode::DetachedWindow)
+                            .disabled(detach_disabled)
                             .on_click(cx.listener(|this, _, _, cx| this.open_compare_window(cx))),
                     ),
             )
@@ -754,7 +1261,11 @@ impl MainWindow {
                             .child(Label::new(profile_field_label(expanded))),
                     )
                     .when(prof_editable, |d| {
-                        d.child(ime_safe_textarea(&self.profile_area, "プロフィール本文"))
+                        d.child(ime_safe_textarea(
+                            &self.profile_area,
+                            ws_handle,
+                            "プロフィール本文",
+                        ))
                     })
                     .when(!prof_editable, |d| {
                         d.child(Label::new("（プロフィール区画は読取専用です）"))
@@ -831,14 +1342,33 @@ impl Render for MainWindow {
         let pal = ThemePalette::for_theme(settings.theme);
         let hc = pal.high_contrast;
         let ws_dirty = self.workspace.as_ref().is_some_and(|w| w.read(cx).dirty());
-        let ws_err = self
-            .workspace
-            .as_ref()
-            .and_then(|w| w.read(cx).last_error().cloned());
-        let tone = if ws_dirty {
-            StatusTone::Modified
+        let ws_read_only = self.workspace.as_ref().is_some_and(|w| {
+            w.read(cx)
+                .session()
+                .verified_baseline()
+                .sheet()
+                .whole_sheet_read_only()
+        });
+        let banner_err = self.open_error.clone().or_else(|| {
+            self.workspace
+                .as_ref()
+                .and_then(|w| w.read(cx).last_error().map(|e| e.message.clone()))
+        });
+        let tone = match self.workspace.as_ref() {
+            None => self.state.status_tone(),
+            Some(_) if ws_dirty => StatusTone::Modified,
+            Some(_) if ws_read_only => StatusTone::Warning,
+            Some(_) => StatusTone::Normal,
+        };
+        let subtitle = if self.workspace.is_some() {
+            "R4-G2（読込済み：基本情報・比較別窓・ステータス編集可／保存は R4-G5 で接続予定）"
         } else {
-            self.state.status_tone()
+            "R4-G2（未読込：「開く…」から HTML シートを選択してください）"
+        };
+        let bottom_status = if self.workspace.is_some() {
+            "シート読込済み（基本情報・比較別窓・ステータスを編集可能。保存・新規作成は R4-G5 で接続予定）"
+        } else {
+            self.state.status_message()
         };
         let status_color = pal.status_color(tone);
         let bg_label = background_button_label(
@@ -892,9 +1422,12 @@ impl Render for MainWindow {
                                     .child(Label::new(tone.badge_text())),
                             ),
                     )
-                    .child(div().text_sm().text_color(pal.muted).child(Label::new(
-                        "R4-G2（基本情報・比較別窓・ステータス接続済み）",
-                    ))),
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(pal.muted)
+                            .child(Label::new(subtitle)),
+                    ),
             )
             .child(
                 div()
@@ -905,7 +1438,10 @@ impl Render for MainWindow {
                     .child(
                         Button::new("open-html")
                             .label("開く…")
-                            .disabled(!self.state.file_and_save_controls_enabled()),
+                            .disabled(!self.state.open_html_enabled())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.request_open_html(window, cx);
+                            })),
                     )
                     .child(
                         Button::new("new-sheet")
@@ -1068,14 +1604,14 @@ impl Render for MainWindow {
                     .font_bold()
                     .child(Label::new(active_tab.label())),
             )
-            .children(ws_err.map(|err| {
+            .children(banner_err.map(|msg| {
                 div()
                     .p_2()
                     .rounded_sm()
                     .border_1()
                     .border_color(pal.status_uncertain)
                     .text_color(pal.status_uncertain)
-                    .child(Label::new(format!("[エラー] {}", err.message)))
+                    .child(Label::new(format!("[エラー] {msg}")))
             }))
             .child(tab_body);
 
@@ -1106,7 +1642,7 @@ impl Render for MainWindow {
                         div()
                             .text_sm()
                             .text_color(pal.muted)
-                            .child(Label::new(self.state.status_message().to_owned())),
+                            .child(Label::new(bottom_status.to_owned())),
                     ),
             )
             .child(
@@ -1155,14 +1691,7 @@ impl Render for MainWindow {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleProfileCompare, _, cx| {
-                if !this.is_any_input_composing(cx)
-                    && let Some(ws) = &this.workspace
-                {
-                    ws.update(cx, |w, cx| {
-                        w.toggle_inline_compare();
-                        cx.notify();
-                    });
-                }
+                this.handle_toggle_inline_compare(cx);
             }))
             .on_action(cx.listener(|this, _: &UndoEdit, _, cx| {
                 if !this.is_any_input_composing(cx)
@@ -1604,5 +2133,567 @@ mod tests {
             );
             let _ = fs::remove_dir_all(&dir);
         }
+    }
+
+    /// AUD-91/92/93 end-to-end verification:
+    /// - CI always checks normal-startup button gating (`open_html_enabled` only) and full
+    ///   7-profile / 6-status recovery + save_as + reload parity.
+    /// - Local Windows 11 (`SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1`) runs real GPUI MainWindow
+    ///   (starting from `workspace = None`) + non-modal CompareWindow for AUD-91, AUD-92, AUD-93.
+    #[::core::prelude::v1::test]
+    fn aud_91_92_93_normal_startup_two_window_and_ime_integration() {
+        use sheet_app::{RecoveryStore, SaveDestination, Sha256Digest};
+        use sheet_core::load_character_sheet;
+
+        let dir = temp_dir("aud91-92-93");
+        let settings_path = dir.join("settings-v3.ini");
+        let store = SettingsStore::new(&settings_path);
+        let empty_legacy = MockLegacyReader {
+            values: BTreeMap::new(),
+        };
+        let state = G1ShellState::load(&store, &empty_legacy, false);
+        assert!(state.open_html_enabled(), "AUD-91: 開く… must be enabled");
+        assert!(
+            !state.file_and_save_controls_enabled(),
+            "AUD-91: unimplemented New/Save/Markdown controls must stay disabled"
+        );
+
+        let path_a = dir.join("sheet_a.html");
+        let path_b = dir.join("sheet_b.html");
+        let html_a = Session::create_blank_sheet_html(
+            DEFAULT_MINIMAL_WEBP_ICON,
+            &NewSheetInputs {
+                character_id: "aud91-a".to_owned(),
+                exported_at: "2026-12-27T00:00:00.0000000Z".to_owned(),
+            },
+        )
+        .unwrap();
+        let html_b = Session::create_blank_sheet_html(
+            DEFAULT_MINIMAL_WEBP_ICON,
+            &NewSheetInputs {
+                character_id: "aud91-b".to_owned(),
+                exported_at: "2026-12-27T00:00:00.0000000Z".to_owned(),
+            },
+        )
+        .unwrap();
+        fs::write(&path_a, &html_a).unwrap();
+        fs::write(&path_b, &html_b).unwrap();
+        let orig_a_sha = Sha256Digest::of(&html_a);
+
+        if std::env::var_os("SAGA_SEEKER_RUN_REAL_GPUI_WINDOW").is_some() {
+            let options = build_window_options(StartupDisplayMode::Windowed);
+            let dir_clone = dir.clone();
+            let path_a_c = path_a.clone();
+            let path_b_c = path_b.clone();
+            let completed = std::rc::Rc::new(std::cell::Cell::new(false));
+            let completed_ref = completed.clone();
+
+            gpui_kit::application().run(move |cx| {
+                gpui_kit::init(cx);
+                bind_shell_keys(cx);
+                let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+                    cx.new(|cx| MainWindow::with_state(state, store, None, None, window, cx))
+                });
+                cx.spawn(async move |cx| {
+                    let (main_win, main_view) = opened.await.expect("open MainWindow");
+
+                    // --- AUD-91: Normal startup (workspace=None) -> cancel -> error -> open -> edit all 7+6 -> dirty refusal -> recovery -> save_as -> reload ---
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            assert!(main_view.read(cx).workspace.is_none());
+                            // Cancel preserves unloaded state.
+                            let cancel_res = main_view.update(cx, |m, cx| {
+                                m.handle_open_dialog_result(Ok(None), window, cx)
+                            });
+                            assert_eq!(cancel_res, Ok(false));
+                            assert!(main_view.read(cx).workspace.is_none());
+
+                            // Missing file load error preserves state and records error.
+                            let err_res = main_view.update(cx, |m, cx| {
+                                m.handle_open_dialog_result(
+                                    Ok(Some(vec![dir_clone.join("nonexistent.html")])),
+                                    window,
+                                    cx,
+                                )
+                            });
+                            assert!(err_res.is_err());
+                            assert!(main_view.read(cx).workspace.is_none());
+                            assert!(main_view.read(cx).open_error.is_some());
+
+                            // Open sheet_a through the exact product dialog-result path!
+                            let open_res = main_view.update(cx, |m, cx| {
+                                m.handle_open_dialog_result(
+                                    Ok(Some(vec![path_a_c.clone()])),
+                                    window,
+                                    cx,
+                                )
+                            });
+                            assert_eq!(open_res, Ok(true));
+                            assert!(main_view.read(cx).workspace.is_some());
+                            assert!(main_view.read(cx).open_error.is_none());
+
+                            // Edit Name via MainWindow InputState (each event flushes GPUI subscriptions on update exit).
+                            let name_input = main_view.read(cx).name_input.clone();
+                            name_input.update(cx, |s, cx| {
+                                s.replace_text_in_range(None, "通常起動勇者", window, cx);
+                            });
+                        })
+                        .expect("AUD-91 open and name edit");
+
+                    let profile_entries = [
+                        (ProfileField::BasicSettings, "基本設定の値"),
+                        (ProfileField::Appearance, "外見の値"),
+                        (ProfileField::Personality, "性格の値"),
+                        (ProfileField::SpeechStyle, "話し方の値"),
+                        (ProfileField::Background, "背景の値"),
+                        (ProfileField::TalentsAndRole, "特技役割の値"),
+                        (ProfileField::OtherFeatures, "その他の値"),
+                    ];
+                    for (field, text) in profile_entries {
+                        main_win
+                            .update(cx, |_, window, cx| {
+                                let ws = main_view.read(cx).workspace.clone().unwrap();
+                                ws.update(cx, |w, cx| {
+                                    assert!(w.set_expanded_profile(field));
+                                    cx.notify();
+                                });
+                                main_view.update(cx, |m, cx| {
+                                    m.sync_inputs_from_workspace(window, cx);
+                                });
+                            })
+                            .expect("AUD-91 switch accordion field");
+                        main_win
+                            .update(cx, |_, window, cx| {
+                                let prof_area = main_view.read(cx).profile_area.clone();
+                                prof_area.update(cx, |s, cx| {
+                                    s.replace_text_in_range(None, text, window, cx);
+                                });
+                            })
+                            .expect("AUD-91 profile edit");
+                    }
+
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            let ws = main_view.read(cx).workspace.clone().unwrap();
+                            let status_entries = [
+                                (StatusField::Strength, StatusRank::S),
+                                (StatusField::Endurance, StatusRank::A),
+                                (StatusField::Intelligence, StatusRank::B),
+                                (StatusField::MentalStrength, StatusRank::C),
+                                (StatusField::Agility, StatusRank::D),
+                                (StatusField::Luck, StatusRank::S),
+                            ];
+                            ws.update(cx, |w, cx| {
+                                for (sf, rank) in status_entries {
+                                    w.edit_status_rank(sf, rank).unwrap();
+                                }
+                                cx.notify();
+                            });
+
+                            // Dirty switch refusal: attempting to open sheet_b while dirty is refused!
+                            let dirty_switch = main_view.update(cx, |m, cx| {
+                                m.open_sheet_from_path(path_b_c.clone(), window, cx)
+                            });
+                            assert!(dirty_switch.is_err());
+                            assert!(main_view.read(cx).open_error.is_some());
+                            assert_eq!(
+                                ws.read(cx).session().name_value(),
+                                Some("通常起動勇者")
+                            );
+
+                            // Recovery checkpoint -> restart -> save_as -> reload verifies ALL 7+6 fields!
+                            let mut rec_store =
+                                RecoveryStore::open(dir_clone.join("rec-91")).unwrap();
+                            let cp = ws.update(cx, |w, _| {
+                                w.save_recovery_checkpoint(&mut rec_store).unwrap()
+                            });
+                            let mut restarted = SheetWorkspace::open_file(
+                                &path_a_c,
+                                ProcessSaveGate::new(),
+                                &WindowsSaveOps,
+                            )
+                            .unwrap();
+                            restarted.apply_recovered_checkpoint(&cp).unwrap();
+                            let saved_a = dir_clone.join("saved_a.html");
+                            restarted
+                                .save_as(&saved_a, &SaveDestination::New, &WindowsSaveOps)
+                                .unwrap();
+                            assert_eq!(
+                                Sha256Digest::of(&fs::read(&path_a_c).unwrap()),
+                                orig_a_sha
+                            );
+                            let reloaded =
+                                load_character_sheet(fs::read(&saved_a).unwrap()).unwrap();
+                            assert_eq!(reloaded.name_value(), Some("通常起動勇者"));
+                            for (field, text) in profile_entries {
+                                assert_eq!(reloaded.profile_value(field), Some(text));
+                            }
+                            for (sf, rank) in status_entries {
+                                assert_eq!(reloaded.status_rank(sf), Some(rank));
+                            }
+                            println!("[AUD-91] normal startup open + cancel/error/dirty-refusal + all 7 profile & 6 status reload PASS");
+
+                            // Undo all 14 edits to return to clean baseline so we can switch to sheet_b later.
+                            ws.update(cx, |w, cx| {
+                                while w.dirty() {
+                                    assert!(w.undo().unwrap());
+                                }
+                                assert!(w.set_expanded_profile(ProfileField::BasicSettings));
+                                cx.notify();
+                            });
+                        })
+                        .expect("AUD-91 verify reload and undo");
+
+                    // --- AUD-92: Real 2-window MainWindow + CompareWindow sync, rapid click, Ctrl+Z/Ctrl+Y with focused inputs, Ctrl+Shift+P ---
+                    main_win
+                        .update(cx, |_, _, cx| {
+                            // Rapid double-click on open_compare_window: only ONE window opens.
+                            main_view.update(cx, |m, cx| {
+                                m.open_compare_window(cx);
+                                m.open_compare_window(cx);
+                            });
+                        })
+                        .expect("open compare window");
+
+                    // Yield to event loop so async open_window finishes.
+                    for _ in 0..20 {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(15))
+                            .await;
+                        let ready =
+                            main_view.read_with(cx, |m, _| m.detached_compare.is_some());
+                        if ready {
+                            break;
+                        }
+                    }
+
+                    let (cmp_handle, cmp_view, ws_entity) = main_view.read_with(cx, |m, _| {
+                        let (_, h, v) = m
+                            .detached_compare
+                            .clone()
+                            .expect("CompareWindow must be open");
+                        (h, v, m.workspace.clone().unwrap())
+                    });
+
+                    // Verify MainWindow edit -> CompareWindow sync (no extra history) -> CompareWindow focused Ctrl+Z -> MainWindow focused Ctrl+Y!
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            assert_eq!(
+                                ws_entity.read(cx).compare_mode(),
+                                ProfileCompareMode::DetachedWindow
+                            );
+                            let prof_area = main_view.read(cx).profile_area.clone();
+                            prof_area.update(cx, |s, cx| {
+                                s.replace_text_in_range(None, "主窓二窓編集", window, cx);
+                            });
+                        })
+                        .expect("main edit");
+                    let gen_after_main_edit = ws_entity.read_with(cx, |w, _| w.generation());
+
+                    // Check CompareWindow synced text WITHOUT advancing SessionGeneration, then focus left_area and press Ctrl+Z!
+                    cmp_handle
+                        .update(cx, |_, window, cx| {
+                            cmp_view.update(cx, |cmp, cx| {
+                                cmp.sync_from_workspace(window, cx);
+                                assert_eq!(cmp.left_area.read(cx).value().as_ref(), "主窓二窓編集");
+                                assert_eq!(ws_entity.read(cx).generation(), gen_after_main_edit);
+
+                                // Focus left_area and dispatch real Ctrl+Z -> MUST undo shared Session (not just local widget)!
+                                let fh = cmp.left_area.read(cx).focus_handle(cx);
+                                window.focus(&fh, cx);
+                            });
+                            let ks = Keystroke::parse("ctrl-z").unwrap();
+                            window.dispatch_keystroke(ks.clone(), cx);
+                            window.dispatch_event(
+                                PlatformInput::KeyUp(KeyUpEvent { keystroke: ks }),
+                                cx,
+                            );
+                        })
+                        .expect("compare ctrl-z");
+                    assert!(!ws_entity.read_with(cx, |w, _| w.dirty()));
+                    assert_eq!(
+                        ws_entity.read_with(cx, |w, _| {
+                            w.session()
+                                .profile_value(ProfileField::BasicSettings)
+                                .map(str::to_owned)
+                        }),
+                        Some(String::new())
+                    );
+
+                    // MainWindow sees undone state; focus profile_area and dispatch real Ctrl+Y -> shared Redo!
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            main_view.update(cx, |m, cx| m.sync_inputs_from_workspace(window, cx));
+                            assert_eq!(main_view.read(cx).profile_area.read(cx).value().as_ref(), "");
+                            let fh = main_view.read(cx).profile_area.read(cx).focus_handle(cx);
+                            window.focus(&fh, cx);
+                            let ks = Keystroke::parse("ctrl-y").unwrap();
+                            window.dispatch_keystroke(ks.clone(), cx);
+                            window.dispatch_event(
+                                PlatformInput::KeyUp(KeyUpEvent { keystroke: ks }),
+                                cx,
+                            );
+                        })
+                        .expect("main ctrl-y");
+                    assert!(ws_entity.read_with(cx, |w, _| w.dirty()));
+                    assert_eq!(
+                        ws_entity.read_with(cx, |w, _| {
+                            w.session()
+                                .profile_value(ProfileField::BasicSettings)
+                                .map(str::to_owned)
+                        }),
+                        Some("主窓二窓編集".to_owned())
+                    );
+
+                    // CompareWindow edits right_area (Personality) -> MainWindow focused Ctrl+Z -> CompareWindow focused Ctrl+Y!
+                    cmp_handle
+                        .update(cx, |_, window, cx| {
+                            let right_area = cmp_view.read(cx).right_area.clone();
+                            right_area.update(cx, |s, cx| {
+                                s.replace_text_in_range(None, "別窓からの性格編集", window, cx);
+                            });
+                        })
+                        .expect("compare edit right");
+                    assert_eq!(
+                        ws_entity.read_with(cx, |w, _| {
+                            w.session()
+                                .profile_value(ProfileField::Personality)
+                                .map(str::to_owned)
+                        }),
+                        Some("別窓からの性格編集".to_owned())
+                    );
+
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            let fh = main_view.read(cx).profile_area.read(cx).focus_handle(cx);
+                            window.focus(&fh, cx);
+                            let ks = Keystroke::parse("ctrl-z").unwrap();
+                            window.dispatch_keystroke(ks.clone(), cx);
+                            window.dispatch_event(
+                                PlatformInput::KeyUp(KeyUpEvent { keystroke: ks }),
+                                cx,
+                            );
+                        })
+                        .expect("main ctrl-z after compare edit");
+                    assert_eq!(
+                        ws_entity.read_with(cx, |w, _| {
+                            w.session()
+                                .profile_value(ProfileField::Personality)
+                                .map(str::to_owned)
+                        }),
+                        Some(String::new())
+                    );
+
+                    cmp_handle
+                        .update(cx, |_, window, cx| {
+                            let fh = cmp_view.read(cx).right_area.read(cx).focus_handle(cx);
+                            window.focus(&fh, cx);
+                            let ks = Keystroke::parse("ctrl-y").unwrap();
+                            window.dispatch_keystroke(ks.clone(), cx);
+                            window.dispatch_event(
+                                PlatformInput::KeyUp(KeyUpEvent { keystroke: ks }),
+                                cx,
+                            );
+                        })
+                        .expect("compare ctrl-y");
+                    assert_eq!(
+                        ws_entity.read_with(cx, |w, _| {
+                            w.session()
+                                .profile_value(ProfileField::Personality)
+                                .map(str::to_owned)
+                        }),
+                        Some("別窓からの性格編集".to_owned())
+                    );
+
+                    // Ctrl+Shift+P on MainWindow while detached window is open MUST close real window & preserve history!
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            let fh = main_view.read(cx).focus_handle.clone();
+                            window.focus(&fh, cx);
+                            let ks = Keystroke::parse("ctrl-shift-p").unwrap();
+                            window.dispatch_keystroke(ks.clone(), cx);
+                            window.dispatch_event(
+                                PlatformInput::KeyUp(KeyUpEvent { keystroke: ks }),
+                                cx,
+                            );
+                            assert!(main_view.read(cx).detached_compare.is_none());
+                            assert_eq!(
+                                ws_entity.read(cx).compare_mode(),
+                                ProfileCompareMode::Hidden
+                            );
+                            // History preserved after close!
+                            ws_entity.update(cx, |w, cx| {
+                                assert!(w.undo().unwrap());
+                                assert!(w.undo().unwrap());
+                                assert!(!w.dirty());
+                                cx.notify();
+                            });
+                            println!("[AUD-92] real 2-window edit/Ctrl+Z/Ctrl+Y/Ctrl+Shift+P close & history PASS");
+
+                            // Switch cleanly to sheet_b and open a fresh CompareWindow for AUD-93!
+                            assert!(
+                                main_view
+                                    .update(cx, |m, cx| m.open_sheet_from_path(
+                                        path_b_c.clone(),
+                                        window,
+                                        cx
+                                    ))
+                                    .is_ok()
+                            );
+                            main_view.update(cx, |m, cx| m.open_compare_window(cx));
+                        })
+                        .expect("AUD-92 close and switch to sheet_b");
+
+                    for _ in 0..20 {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(15))
+                            .await;
+                        let ready =
+                            main_view.read_with(cx, |m, _| m.detached_compare.is_some());
+                        if ready {
+                            break;
+                        }
+                    }
+
+                    let (cmp_b, cmp_b_view, ws_b) = main_view.read_with(cx, |m, _| {
+                        let (_, h, v) = m
+                            .detached_compare
+                            .clone()
+                            .expect("CompareWindow B must open");
+                        (h, v, m.workspace.clone().unwrap())
+                    });
+
+                    // --- AUD-93: Real GPUI IME composition in CompareWindow locks target across both windows ---
+                    let gen_b0 = ws_b.read_with(cx, |w, _| w.generation());
+                    cmp_b
+                        .update(cx, |_, window, cx| {
+                            let left_area = cmp_b_view.read(cx).left_area.clone();
+                            left_area.update(cx, |s, cx| {
+                                s.replace_and_mark_text_in_range(
+                                    None,
+                                    "へんかんちゅう",
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            });
+                            assert!(left_area.read(cx).is_composing());
+                        })
+                        .expect("start IME in compare window");
+
+                    // Verify MainWindow sees shared IME lock, blocks field switch/compare toggle/open/Undo, and preedit is absent from Session & Recovery!
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            assert!(ws_b.read(cx).is_ime_composing());
+                            assert!(main_view.read(cx).is_any_input_composing(cx));
+                            assert!(!ws_b.update(cx, |w, _| w.set_expanded_profile(ProfileField::Appearance)));
+                            assert!(!ws_b.read(cx).can_close_or_switch_context());
+                            assert!(
+                                main_view
+                                    .update(cx, |m, cx| m.open_sheet_from_path(
+                                        path_a_c.clone(),
+                                        window,
+                                        cx
+                                    ))
+                                    .is_err()
+                            );
+                            let mut rec_b = RecoveryStore::open(dir_clone.join("rec-93")).unwrap();
+                            let cp_b = ws_b.update(cx, |w, _| {
+                                w.save_recovery_checkpoint(&mut rec_b).unwrap()
+                            });
+                            assert!(!cp_b.payload.contains("へんかんちゅう"));
+                            assert!(!ws_b.read(cx).dirty());
+                            assert_eq!(ws_b.read(cx).generation(), gen_b0);
+                        })
+                        .expect("verify shared IME lock in main window");
+
+                    // Cancel IME in CompareWindow -> zero history added, lock cleared!
+                    cmp_b
+                        .update(cx, |_, window, cx| {
+                            let left_area = cmp_b_view.read(cx).left_area.clone();
+                            left_area.update(cx, |s, cx| {
+                                s.replace_and_mark_text_in_range(None, "", None, window, cx);
+                                s.unmark_text(window, cx);
+                            });
+                            assert!(!left_area.read(cx).is_composing());
+                        })
+                        .expect("cancel IME");
+
+                    main_win
+                        .update(cx, |_, _, cx| {
+                            assert!(!ws_b.read(cx).is_ime_composing());
+                            assert!(!ws_b.read(cx).dirty());
+                            assert_eq!(ws_b.read(cx).generation(), gen_b0);
+                        })
+                        .expect("verify cancel IME");
+
+                    // Second IME composition commits ONCE to locked BasicSettings!
+                    cmp_b
+                        .update(cx, |_, window, cx| {
+                            let left_area = cmp_b_view.read(cx).left_area.clone();
+                            left_area.update(cx, |s, cx| {
+                                s.replace_and_mark_text_in_range(
+                                    None,
+                                    "かくてい",
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        })
+                        .expect("start second IME");
+                    cmp_b
+                        .update(cx, |_, window, cx| {
+                            let left_area = cmp_b_view.read(cx).left_area.clone();
+                            left_area.update(cx, |s, cx| {
+                                s.replace_text_in_range(None, "別窓IME確定", window, cx);
+                            });
+                            assert!(!left_area.read(cx).is_composing());
+                        })
+                        .expect("commit IME");
+
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            main_view.update(cx, |m, cx| m.sync_inputs_from_workspace(window, cx));
+                            assert!(!ws_b.read(cx).is_ime_composing());
+                            assert_eq!(
+                                ws_b.read(cx)
+                                    .session()
+                                    .profile_value(ProfileField::BasicSettings),
+                                Some("別窓IME確定")
+                            );
+                            assert_eq!(
+                                ws_b.read(cx)
+                                    .session()
+                                    .profile_value(ProfileField::Appearance),
+                                Some("")
+                            );
+                            assert_eq!(
+                                main_view.read(cx).profile_area.read(cx).value().as_ref(),
+                                "別窓IME確定"
+                            );
+                            // Single undo returns completely to baseline (proves single commit!).
+                            ws_b.update(cx, |w, cx| {
+                                assert!(w.undo().unwrap());
+                                assert!(!w.dirty());
+                                cx.notify();
+                            });
+                            println!("[AUD-93] real 2-window IME target lock + cancel + single commit PASS");
+                        })
+                        .expect("verify single IME commit");
+
+                    completed_ref.set(true);
+                    cx.update(|cx| cx.quit());
+                })
+                .detach();
+            });
+
+            assert!(
+                completed.get(),
+                "real 2-window GPUI integration must complete"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

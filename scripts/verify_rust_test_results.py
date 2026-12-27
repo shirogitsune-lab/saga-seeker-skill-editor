@@ -114,10 +114,16 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
     "S5-03": ("s5_03_settings_migration_hkcu_readonly_and_fallbacks",),
     "R4-INIT": (
         "aud_66_multi_session_save_dispatch_misdelivery_and_worker_loss",
+        "aud_66_cancel_request_misdelivery_recovery_and_isolation",
         "aud_85_same_store_instance_retry_after_unlock",
         "aud_86_recovery_bounds_and_strict_string_decode",
     ),
-    "R4-G1": ("shell::tests::r4_g1_shell_themes_tabs_settings_and_background",),
+    "R4-G1": (
+        "shell::tests::r4_g1_shell_themes_tabs_settings_and_background",
+        "tests::aud_87_startup_display_maps_to_window_options_and_persists",
+        "tests::aud_88_background_asset_detection_decode_hc_override_and_restore",
+        "tests::r4_g1_gpui_action_dispatch_and_focus_traversal",
+    ),
 }
 
 S1_GROUPS = ("S1-01", "S1-02", "S1-03", "S1-04", "S1-05", "S1-06", "S1-07")
@@ -368,10 +374,14 @@ def run_self_test() -> int:
         ("s5_02", "S5-02"),
         ("aud_82", "S5-02"),
         ("aud_83", "S5-02"),
-        ("aud_66", "R4-INIT"),
+        ("aud_66_multi", "R4-INIT"),
+        ("aud_66_cancel", "R4-INIT"),
         ("aud_85", "R4-INIT"),
         ("aud_86", "R4-INIT"),
-        ("r4_g1", "R4-G1"),
+        ("r4_g1_shell", "R4-G1"),
+        ("aud_87", "R4-G1"),
+        ("aud_88", "R4-G1"),
+        ("r4_g1_gpui_action", "R4-G1"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -380,7 +390,7 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (19/19 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (23/23 cases passed)")
     return 0
 
 

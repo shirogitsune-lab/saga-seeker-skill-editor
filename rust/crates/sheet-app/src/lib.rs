@@ -9,7 +9,9 @@
 mod identity;
 mod ops;
 pub(crate) mod platform;
+mod recovery;
 mod session;
+mod settings;
 
 use std::path::PathBuf;
 
@@ -22,11 +24,21 @@ pub use crate::identity::{
 #[cfg(windows)]
 pub use crate::ops::WindowsSaveOps;
 pub use crate::ops::{SaveOps, SaveStage};
+pub use crate::recovery::{
+    MAX_RECOVERY_PAYLOAD_BYTES, RecoveredCheckpoint, RecoverySlot, RecoveryStore,
+    encode_checkpoint, parse_and_verify_checkpoint,
+};
 pub use crate::session::{
     ERROR_UNABLE_TO_MOVE_REPLACEMENT, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2,
     ERROR_UNABLE_TO_REMOVE_REPLACED, ProcessSaveGate, SaveCapability, SaveExecution, SaveOutcome,
     SaveRequest, SaveRequestId, SaveResult, Session, SessionGeneration, SessionId, SkillSnapshot,
     VerifiedBaseline, execute_save, handle_replace_error,
+};
+#[cfg(windows)]
+pub use crate::settings::WindowsHkcuReader;
+pub use crate::settings::{
+    AppSettings, BackgroundMode, LegacyRegistryReader, SettingsStore, StartupDisplayMode,
+    ThemeMode, V230_HKCU_BASE_KEY,
 };
 
 /// Win32 API error capturing `GetLastError()` immediately at the failing call site.

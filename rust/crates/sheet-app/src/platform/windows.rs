@@ -551,3 +551,101 @@ fn format_win32_reason(code: u32) -> String {
         _ => format!("Win32 error {code}"),
     }
 }
+
+/// Reads a `REG_SZ` string value under `HKEY_CURRENT_USER\<subkey>` strictly read-only (`KEY_READ`).
+///
+/// Returns `Ok(None)` if the key or value does not exist (`ERROR_FILE_NOT_FOUND`).
+/// Never opens with write access and never modifies any registry entry (R2 / R3-S5).
+pub fn read_hkcu_string_readonly(
+    subkey: &str,
+    value_name: &str,
+) -> Result<Option<String>, Win32Error> {
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_READ, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegOpenKeyExW,
+        RegQueryValueExW,
+    };
+
+    let wide_subkey: Vec<u16> = OsStr::new(subkey)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let wide_val: Vec<u16> = OsStr::new(value_name)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let mut hkey: HKEY = ptr::null_mut();
+    // SAFETY: `wide_subkey` is NUL-terminated UTF-16 and `KEY_READ` requests read-only access.
+    let open_status = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            wide_subkey.as_ptr(),
+            0,
+            KEY_READ,
+            &raw mut hkey,
+        )
+    };
+    if open_status == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    if open_status != 0 {
+        return Err(Win32Error::new(open_status, "RegOpenKeyExW(KEY_READ)"));
+    }
+
+    struct RegKeyGuard(HKEY);
+    impl Drop for RegKeyGuard {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is a valid open HKEY from `RegOpenKeyExW`.
+            unsafe {
+                RegCloseKey(self.0);
+            }
+        }
+    }
+    let _guard = RegKeyGuard(hkey);
+
+    let mut val_type: REG_VALUE_TYPE = 0;
+    let mut byte_len: u32 = 0;
+    // SAFETY: Query required buffer size with null output pointer.
+    let size_status = unsafe {
+        RegQueryValueExW(
+            hkey,
+            wide_val.as_ptr(),
+            ptr::null(),
+            &raw mut val_type,
+            ptr::null_mut(),
+            &raw mut byte_len,
+        )
+    };
+    if size_status == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    if size_status != 0 {
+        return Err(Win32Error::new(size_status, "RegQueryValueExW(size)"));
+    }
+    if val_type != REG_SZ || byte_len == 0 || !byte_len.is_multiple_of(2) || byte_len > 65_536 {
+        return Err(Win32Error::new(13, "RegQueryValueExW(non-REG_SZ)"));
+    }
+
+    let mut buf = vec![0u16; (byte_len as usize) / 2];
+    let mut actual_bytes = byte_len;
+    // SAFETY: `buf` has capacity `byte_len` bytes, aligned to `u16`.
+    let read_status = unsafe {
+        RegQueryValueExW(
+            hkey,
+            wide_val.as_ptr(),
+            ptr::null(),
+            &raw mut val_type,
+            buf.as_mut_ptr().cast::<u8>(),
+            &raw mut actual_bytes,
+        )
+    };
+    if read_status != 0 {
+        return Err(Win32Error::new(read_status, "RegQueryValueExW(read)"));
+    }
+    let u16_len = ((actual_bytes as usize) / 2).min(buf.len());
+    let slice = &buf[..u16_len];
+    let trimmed = slice.split(|&c| c == 0).next().unwrap_or(&[]);
+    String::from_utf16(trimmed)
+        .map(Some)
+        .map_err(|_| Win32Error::new(1113, "RegQueryValueExW(invalid-UTF16)"))
+}

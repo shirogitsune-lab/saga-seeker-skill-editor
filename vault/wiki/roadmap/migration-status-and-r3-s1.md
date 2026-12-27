@@ -16,11 +16,17 @@ sources:
     resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/135d070"
   - id: commit-18c410a
     resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/18c410a276e1819d6c4476f374b084ab9fec6c32"
+  - id: commit-23c3c8b
+    resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/23c3c8bd4936407660d55c930866b755edd77a50"
+  - id: rust-product-ci-29
+    resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52038830706"
+  - id: rust-product-ci-30
+    resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52038837211"
 ---
 
-# R1-B 合格範囲・R2 審査・R3-S1 見積もりと移管台帳
+# R1-B 合格範囲・R2 審査・R3 合格と R4 移管台帳
 
-確認日: 2026-12-26（R3-S1 正式合格基点 SHA `d31748e3d74488603ecb9f7620480ed7c174eebc`、R3-S2 着手承認反映）。
+確認日: 2026-12-27（R3 正式合格基点 SHA `23c3c8bd4936407660d55c930866b755edd77a50`、R4-G1 着手承認・ローカル実装反映）。
 
 ## 1. 工程別の正式状態（事実と未承認の区別）
 
@@ -32,8 +38,9 @@ sources:
 | **R3-S2（全 9 区画・局所パッチ・319 件合成回帰）** | **正式合格済み**（2026-12-26 開発者決定、基点 `39490bc`） | Rust Product CI #15・#16 各 47 件成功（成果物 20 件 SHA 一致）、CI #98 Python 498×2 成功、AUD-72 保存後 Undo 制限を正式採用（ADR 0003 追記済み） |
 | **R3-S3（カタログ・画像処理）** | **正式合格済み**（2026-12-26 開発者決定、基点 `cfd9de3`） | Rust Product CI #21・#22 各 58 件成功（成果物 20 件 SHA 一致）、通常 CI #101 Python 498×2 成功、AUD-77 修正確認済み（案 A 維持） |
 | **R3-S4（AI Markdown v2・新規シート生成）** | **正式合格済み**（2026-12-27 開発者決定、基点 `8750dad`） | Rust Product CI #23・#24 各 63 件成功（成果物 22 件 SHA 一致）、CI #102 Python 498×2 成功、Rust R0 #29 4 ジョブ成功、AUD-76・78・79 確認済み |
-| **R3-S5（障害注入・2 世代復旧・HKCU 設定移行・変異試験・R3 総合）** | **正式合格保留・AUD-82 残件修正ローカル検証済み（独立再監査待ち）** | 基点 `5a80588` で AUD-81・AUD-83 確認済み。全 `Session` 編集可能区画復旧（AUD-82 残件）を修正後、ローカル 69 試験（必須 66＋doctest 3）および無変異 4/4 成功・変異 4/4 killed で検証済み（`docs/rust-migration/r3-s5-plan-and-matrix.md`）。R3 全体正式合格は保留 |
-| **R4〜R7（GUI 本実装〜公開）** | **未着手・未承認** | R4 GUI・複数ウィンドウ、素材再配布、`main` 統合、リリース公開はいずれも個別承認が必要 |
+| **R3-S5 / R3 全体** | **正式合格済み**（2026-12-27 開発者決定、基点 `23c3c8b`） | Rust Product CI #29・#30［PR マージ SHA `b5cae5e`］各 69 件合格・変異 4 件検出・成果物 24 件 SHA 一致、CI #105 Python 498×2 合格、AUD-82 全編集区画復旧確認済み（過去保留履歴: `a218bdb`・`5a80588`）。今後追加する編集 API は復旧接続・往復試験を各工程の完了条件とする |
+| **R4-G1（主窓・上部バー・6 タブ骨格・3 テーマ・背景・設定）** | **開発者着手承認済み・ローカル実装/検証済み（独立監査待ち）** | AUD-84・85・86・66 と合わせてローカル 73 試験＋変異 4/4 killed で検証済み（`docs/rust-migration/r4-g1-plan-and-matrix.md`）。実機目視 4 条件（ライト 100%・ダーク 150%・200%・HC）は未判定 |
+| **R4-G2〜R7（詳細 GUI・総合検証・配布・公開）** | **未着手・未承認** | R4-G2〜G5、R5 非公開実データ検証（未判定）、R6 配布・供給網最終確認（未判定）、素材再配布、`main` 統合、リリース公開はいずれも個別承認が必要 |
 
 ## 2. R3-S1 改訂見積もりと旧値の区別（AUD-46）
 
@@ -58,14 +65,14 @@ sources:
 
 ## 4. 開発者の個別承認が必要な項目（ゲート一覧）
 
-- **R3-S5（R3 全体）の正式合格および R4 以降への移行**
+- **R4-G1 の正式合格および R4-G2 以降への移行**
 - **設計変更・仕様変更および追加の主要依存導入**
 - **アプリアイコン原画（`assets/app_icon_v3.png`）の公開・再配布条件**
 - **非公開ボイスカタログ（U05）の取り扱い方針**
 - **承認済み範囲を超えるライセンス変更（ルート `LICENSE` の変更等）**
 - **GitHub 上の特権操作**: `main` へのコミット・push・マージ、force push・履歴改変、リモートブランチ削除、Draft PR #13 の Draft 解除・タイトル/本文変更、タグ・Release 作成、旧版配布物の変更・削除
 
-> 承認済み工程（R3-S5）内での通常実装・修正・試験・CI 保守・Vault 更新・`experimental/rust-gpui` への通常 commit/push・CI 起動確認までは 2026-12-26 付で継続承認済み（CI 完了待機・ログ/Artifacts 検証・独立監査は GPT 担当）。
+> 承認済み工程（R4-G1）内での通常実装・修正・試験・CI 保守・Vault 更新・`experimental/rust-gpui` への通常 commit/push・CI 起動確認までは 2026-12-26 付で継続承認済み（CI 完了待機・ログ/Artifacts 検証・独立監査は GPT 担当）。
 
 ## 関連ノート
 

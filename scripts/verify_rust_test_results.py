@@ -112,6 +112,12 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "aud_83_unreadable_recovery_slot_protection_and_limit",
     ),
     "S5-03": ("s5_03_settings_migration_hkcu_readonly_and_fallbacks",),
+    "R4-INIT": (
+        "aud_66_multi_session_save_dispatch_misdelivery_and_worker_loss",
+        "aud_85_same_store_instance_retry_after_unlock",
+        "aud_86_recovery_bounds_and_strict_string_decode",
+    ),
+    "R4-G1": ("shell::tests::r4_g1_shell_themes_tabs_settings_and_background",),
 }
 
 S1_GROUPS = ("S1-01", "S1-02", "S1-03", "S1-04", "S1-05", "S1-06", "S1-07")
@@ -134,6 +140,7 @@ S2_GROUPS = (
 S3_GROUPS = ("S3-01", "S3-03", "S3-04", "S3-05", "S3-06", "S3-07", "S3-08", "S3-09")
 S4_GROUPS = ("S4-01", "S4-02", "S4-03", "S4-04", "S4-05")
 S5_GROUPS = ("S5-01", "S5-02", "S5-03")
+R4_GROUPS = ("R4-INIT", "R4-G1")
 
 REQUIRED_COMPILE_FAIL_DOCTESTS = 3
 DOCTEST_COMPILE_FAIL_RE = re.compile(
@@ -212,11 +219,13 @@ def verify_test_log(text: str) -> tuple[dict, list[str]]:
     s3_req_names = sorted({n for g in S3_GROUPS for n in REQUIRED_TESTS[g]})
     s4_req_names = sorted({n for g in S4_GROUPS for n in REQUIRED_TESTS[g]})
     s5_req_names = sorted({n for g in S5_GROUPS for n in REQUIRED_TESTS[g]})
+    r4_req_names = sorted({n for g in R4_GROUPS for n in REQUIRED_TESTS[g]})
     s1_passed = sum(1 for n in s1_req_names if observed.get(n) == "ok")
     s2_passed = sum(1 for n in s2_req_names if observed.get(n) == "ok")
     s3_passed = sum(1 for n in s3_req_names if observed.get(n) == "ok")
     s4_passed = sum(1 for n in s4_req_names if observed.get(n) == "ok")
     s5_passed = sum(1 for n in s5_req_names if observed.get(n) == "ok")
+    r4_passed = sum(1 for n in r4_req_names if observed.get(n) == "ok")
 
     for req in required_all:
         if req not in observed:
@@ -256,6 +265,8 @@ def verify_test_log(text: str) -> tuple[dict, list[str]]:
         "s4_required_passed": s4_passed,
         "s5_required_total": len(s5_req_names),
         "s5_required_passed": s5_passed,
+        "r4_required_total": len(r4_req_names),
+        "r4_required_passed": r4_passed,
         "compile_fail_doctests_ok": compile_fail_ok,
         "missing_required": missing,
         "not_ok_required": not_ok,
@@ -357,6 +368,10 @@ def run_self_test() -> int:
         ("s5_02", "S5-02"),
         ("aud_82", "S5-02"),
         ("aud_83", "S5-02"),
+        ("aud_66", "R4-INIT"),
+        ("aud_85", "R4-INIT"),
+        ("aud_86", "R4-INIT"),
+        ("r4_g1", "R4-G1"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -365,7 +380,7 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (15/15 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (19/19 cases passed)")
     return 0
 
 

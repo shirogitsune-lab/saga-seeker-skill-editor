@@ -1,5 +1,5 @@
 ---
-title: "AUD-01〜85 全体台帳"
+title: "AUD-01〜86 全体台帳"
 type: concept
 status: active
 generated: 2026-12-26
@@ -15,9 +15,9 @@ sources:
     resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/135d070"
 ---
 
-# AUD-01〜85 全体台帳
+# AUD-01〜86 全体台帳
 
-確認日: 2026-12-27（R3-S5 第 2 回独立監査基点 SHA `5a80588a8d25336b54e3b7d3356b9379b78ed217` および AUD-82 残件修正・AUD-84/85 移管反映時点）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
+確認日: 2026-12-27（R3 正式合格基点 SHA `23c3c8bd4936407660d55c930866b755edd77a50` および R4 初期改善 AUD-84〜86・66 / R4-G1 実装反映時点）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
 
 ## 監査フェーズ別サマリー
 
@@ -41,8 +41,8 @@ sources:
 | `AUD-77`〜`79` | 画像パイプライン 256 MiB 段階別見積もり整合（AUD-77 確認済み・R3-S3 正式合格）、上流 `libwebp` 権利表示・PE/WebP 成果物化（AUD-78 確認済み）、`MemoryLimitExceeded` 型識別補強（AUD-79 確認済み） | `4ab82f6`・`cfd9de3`・`ff5c77b`・`c97d515`・`d6ab35e`・`8750dad` | 基点 `8750dad`（CI #23・#24 各 63 件成功・成果物 22 件 SHA 一致）で AUD-76・78・79 確認済み・**R3-S4 正式合格**（製品バイナリ配布前再確認を継続） | [AUD-77〜78 記録](AUD-77-78.md) |
 | `AUD-80` | 旧形式 Markdown 性格枠番号の `usize` 超過（`18446744073709551616`）を省略連番扱いせず `personality-slot-range` エラーで拒否 | `f3b2b77`・`markdown.rs`・`s4_markdown_and_new_sheet.rs` | **独立監査確認済み（`a218bdb`、CI #25・#26）** | `docs/rust-migration/r3-s5-plan-and-matrix.md` |
 | `AUD-81`・`83` | 変異試験のビルド入力隔離・無変異基準・厳格判定（AUD-81）、読取不能スロット保護と 16 MiB 上限明記（AUD-83） | `3e17107`・`5808c28`・`5a80588`・`run_r3_s5_mutation_audit.py`・`recovery.rs` | **独立監査確認済み（`5a80588`、CI #27・#28）**（旧 `a218bdb` 4/4 は引き続き合格根拠から除外） | `docs/rust-migration/r3-s5-plan-and-matrix.md` |
-| `AUD-82` | 復旧控えの `Session` 全編集可能区画（名前・プロフィール・能力値・スキル・性格・思い出）復旧・基準照合・原子的検証・子プロセス異常終了・AUD-38 | `5808c28`・`b40266b`・`session.rs`・`s5_recovery_settings_and_faults.rs` | 名前/プロフィール経路と破損分岐は確認済み（`5a80588`）。全編集区画復旧は **ローカル検証済み（独立再監査待ち）**。R3-S5・R3 全体正式合格は保留 | `docs/rust-migration/r3-s5-plan-and-matrix.md` |
-| `AUD-84`・`85` | 変異レポート `failure_summary` への検査箇所/識別子追加（AUD-84）、`RecoveryStore` 同一インスタンスでのロック解除後再試行回帰（AUD-85） | `docs/rust-migration/r3-s5-plan-and-matrix.md` | **R4 初期移管済み**（軽微改善） | `docs/rust-migration/r3-s5-plan-and-matrix.md` |
+| `AUD-82` | 復旧控えの `Session` 全編集可能区画（名前・プロフィール・能力値・スキル・性格・思い出）復旧・基準照合・原子的検証・子プロセス異常終了・AUD-38 | `5808c28`・`b40266b`・`23c3c8b`・`session.rs`・`s5_recovery_settings_and_faults.rs` | **独立監査確認済み・R3 正式合格（`23c3c8b`、CI #29・#30 各 69 件合格）**（過去保留履歴: `5a80588` 時点） | `docs/rust-migration/r3-s5-plan-and-matrix.md` |
+| `AUD-84`〜`86` | 変異レポート `failure_summary` ソース位置追加と絶対パス除去（AUD-84）、`RecoveryStore` 同一インスタンス再試行（AUD-85）、復旧件数事前検証・厳格文字列デコード（AUD-86）＋AUD-66 `SaveDispatcher` | `f98ab5e`・`run_r3_s5_mutation_audit.py`・`session.rs`・`dispatcher.rs`・`r4_initial_remediations.rs` | **ローカル検証済み（独立監査待ち）** | `docs/rust-migration/r4-g1-plan-and-matrix.md` |
 
 ## 公開根拠が残る初期監査（AUD-01〜33）の要点
 

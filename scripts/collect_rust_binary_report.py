@@ -82,6 +82,23 @@ def is_standard_windows_dll(dll: str) -> bool:
             "vcruntime140.dll",
             "vcruntime140_1.dll",
             "ucrtbase.dll",
+            # Standard Windows 11 inbox GUI / DirectX / DirectWrite / UIAutomation DLLs (GPUI Kit R4-G1)
+            "combase.dll",
+            "comctl32.dll",
+            "d3d11.dll",
+            "dcomp.dll",
+            "dwmapi.dll",
+            "dwrite.dll",
+            "dxgi.dll",
+            "gdi32.dll",
+            "gdiplus.dll",
+            "icuuc.dll",
+            "imm32.dll",
+            "ole32.dll",
+            "oleaut32.dll",
+            "shell32.dll",
+            "uiautomationcore.dll",
+            "winmm.dll",
         }
         or low.startswith("api-ms-win-")
     )

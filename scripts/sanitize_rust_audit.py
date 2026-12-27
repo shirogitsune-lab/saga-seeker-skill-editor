@@ -229,11 +229,26 @@ def parse_notice_crates(notices_text: str) -> set[tuple[str, str]]:
     return crates
 
 
+WORKSPACE_CRATE_NAMES = frozenset({"sheet-core", "sheet-app", "sheet-desktop"})
+TREE_CRATE_RE = re.compile(r"([A-Za-z0-9_-]+)\s+v([0-9][^\s(]*)")
+
+
+def parse_active_tree_crates(features_text: str) -> set[tuple[str, str]]:
+    """Extract active external (name, version) pairs from `cargo tree --locked -e features`."""
+    crates: set[tuple[str, str]] = set()
+    for name, version in TREE_CRATE_RE.findall(features_text):
+        if name not in WORKSPACE_CRATE_NAMES:
+            crates.add((name, version))
+    return crates
+
+
 def verify_sbom_union_matches_notices(
     sbom_external_crates: set[tuple[str, str]],
     notices_text: str,
+    *,
+    active_tree_crates: set[tuple[str, str]] | None = None,
 ) -> list[str]:
-    """Verify exact (name, version) set equality between the 3-SBOM union and notices.txt."""
+    """Verify exact (name, version) set equality between active crates, SBOM union, and notices.txt."""
     errors: list[str] = []
     if not notices_text.strip():
         return ["[notice-empty] notices.txt is empty"]
@@ -242,17 +257,36 @@ def verify_sbom_union_matches_notices(
     if not notice_crates:
         return ["[notice-empty] notices.txt contains no parseable '- <name> <version>' crate entries"]
 
-    missing_in_notice = sorted(sbom_external_crates - notice_crates)
-    extra_in_notice = sorted(notice_crates - sbom_external_crates)
-
-    for name, version in missing_in_notice:
-        errors.append(
-            f"[sbom-notice-missing] external crate {name} {version} in SBOM union is missing from notices.txt"
-        )
-    for name, version in extra_in_notice:
-        errors.append(
-            f"[sbom-notice-extra] crate {name} {version} in notices.txt is absent from SBOM union"
-        )
+    if active_tree_crates is not None:
+        # Active target dependencies from `cargo tree --locked --target x86_64-pc-windows-msvc`
+        # must match `notices.txt` 1-to-1 and be a subset of the CycloneDX SBOM union
+        # (cargo-cyclonedx 0.5.10 also lists inactive optional Cargo.lock crates).
+        missing_in_notice = sorted(active_tree_crates - notice_crates)
+        extra_in_notice = sorted(notice_crates - active_tree_crates)
+        missing_in_sbom = sorted(active_tree_crates - sbom_external_crates)
+        for name, version in missing_in_notice:
+            errors.append(
+                f"[sbom-notice-missing] active crate {name} {version} is missing from notices.txt"
+            )
+        for name, version in extra_in_notice:
+            errors.append(
+                f"[sbom-notice-extra] crate {name} {version} in notices.txt is absent from active target tree"
+            )
+        for name, version in missing_in_sbom:
+            errors.append(
+                f"[sbom-active-missing] active crate {name} {version} is missing from SBOM union"
+            )
+    else:
+        missing_in_notice = sorted(sbom_external_crates - notice_crates)
+        extra_in_notice = sorted(notice_crates - sbom_external_crates)
+        for name, version in missing_in_notice:
+            errors.append(
+                f"[sbom-notice-missing] external crate {name} {version} in SBOM union is missing from notices.txt"
+            )
+        for name, version in extra_in_notice:
+            errors.append(
+                f"[sbom-notice-extra] crate {name} {version} in notices.txt is absent from SBOM union"
+            )
 
     # AUD-78: When libwebp-sys is present in the SBOM union, notices.txt must also include
     # the upstream vendored libwebp copyright and BSD-3-Clause license text (not only the MIT wrapper).
@@ -317,8 +351,21 @@ def sanitize_directory(
             dst.write_text(sanitized_text, encoding="utf-8", newline="\n")
             written_files.append(dst)
 
+    features_raw = raw_dir / "features.txt"
+    parsed_tree = (
+        parse_active_tree_crates(read_text_auto(features_raw))
+        if features_raw.is_file()
+        else set()
+    )
+    active_tree_crates = parsed_tree if parsed_tree else None
     if notices_raw.is_file() and seen_sboms > 0:
-        errors.extend(verify_sbom_union_matches_notices(sbom_external_union, notices_text))
+        errors.extend(
+            verify_sbom_union_matches_notices(
+                sbom_external_union,
+                notices_text,
+                active_tree_crates=active_tree_crates,
+            )
+        )
 
     if errors:
         # Remove ALL partially written public outputs if any check failed
@@ -333,6 +380,9 @@ def sanitize_directory(
         "generated_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "sanitized": True,
         "external_crates_count": len(sbom_external_union),
+        "active_external_crates_count": (
+            len(active_tree_crates) if active_tree_crates is not None else len(sbom_external_union)
+        ),
         "files": [p.name for p in written_files],
     }
     meta_path = out_dir / "audit-metadata.json"

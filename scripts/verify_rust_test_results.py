@@ -128,6 +128,9 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "tests::aud_90_background_blur_and_real_window_verification",
         "g2_editor::tests::r4_g2_shared_session_compare_window_undo_redo_and_isolation",
         "g2_editor::tests::r4_g2_profile_status_readonly_ime_and_recovery_roundtrip",
+        "g2_editor::tests::aud_92_detached_compare_token_lifecycle_and_failure_rollback",
+        "g2_editor::tests::aud_93_ime_target_lock_and_cancel_commit_semantics",
+        "tests::aud_91_92_93_normal_startup_two_window_and_ime_integration",
     ),
 }
 
@@ -390,6 +393,9 @@ def run_self_test() -> int:
         ("aud_90", "R4-G2"),
         ("r4_g2_shared_session", "R4-G2"),
         ("r4_g2_profile_status", "R4-G2"),
+        ("aud_92_detached_compare", "R4-G2"),
+        ("aud_93_ime_target", "R4-G2"),
+        ("aud_91_92_93_normal_startup", "R4-G2"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -398,7 +404,7 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (26/26 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (29/29 cases passed)")
     return 0
 
 

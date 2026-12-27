@@ -44,8 +44,9 @@ sources:
 | `AUD-82` | 復旧控えの `Session` 全編集可能区画（名前・プロフィール・能力値・スキル・性格・思い出）復旧・基準照合・原子的検証・子プロセス異常終了・AUD-38 | `5808c28`・`b40266b`・`23c3c8b`・`session.rs`・`s5_recovery_settings_and_faults.rs` | **独立監査確認済み・R3 正式合格（`23c3c8b`、CI #29・#30 各 69 件合格）**（過去保留履歴: `5a80588` 時点） | `docs/rust-migration/r3-s5-plan-and-matrix.md` |
 | `AUD-84`〜`86` | 変異レポート `failure_summary` ソース位置追加と絶対パス除去（AUD-84）、`RecoveryStore` 同一インスタンス再試行（AUD-85）、復旧件数事前検証・厳格文字列デコード（AUD-86） | `f98ab5e`・`4bb977b`・`run_r3_s5_mutation_audit.py`・`session.rs`・`r4_initial_remediations.rs` | **独立監査確認済み（`4bb977b`、CI #31・#32 各 73 件合格）** | `docs/rust-migration/r4-g1-plan-and-matrix.md` |
 | `AUD-87`〜`88` | 起動時表示設定の主窓 `WindowOptions` 反映（AUD-87）、許諾済みローカル背景画像の実検出/描画と HC 強制非表示/復帰復元（AUD-88）＋AUD-66 取消要求誤配送回収 | `fde19f9`・`f3163e9`・`24692b7`・`dispatcher.rs`・`background.rs`・`main.rs` | **独立監査確認済み（`24692b7`、CI #33・#34 各 77 件合格）** | `docs/rust-migration/r4-g1-plan-and-matrix.md` |
-| `AUD-89` | `cargo audit` 保守終了警告 5 件（Windows 有効 `paste`・`ttf-parser` 優先、非 Windows 3 件）の依存元・更新可否追跡 | `docs/rust-migration/r4-g2-plan-and-matrix.md` | **R4-G2 追跡開始・R6 配布前再確認**（脆弱性 0 件・警告一括抑制なし） | `docs/rust-migration/r4-g2-plan-and-matrix.md` |
-| `AUD-90` | 背景画像の実ぼかし（`fast_blur`）・`BackgroundMode::Image` 実窓検証・G1 §3 訂正・キー＋アクション対照検査 | `9530105`・`3476010`・`background.rs`・`main.rs` | **ローカル検証済み（独立監査待ち）** | `docs/rust-migration/r4-g2-plan-and-matrix.md` |
+| `AUD-89` | `cargo audit` 保守終了警告 5 件（Windows 有効 `paste`・`ttf-parser` 優先、非 Windows 3 件）の依存元・更新可否追跡 | `docs/rust-migration/r4-g2-plan-and-matrix.md` | **独立監査確認済み（`1a8a455`、追跡開始・R6 配布前再確認）** | `docs/rust-migration/r4-g2-plan-and-matrix.md` |
+| `AUD-90` | 背景画像の実ぼかし（`fast_blur`）・`BackgroundMode::Image` 実窓検証・G1 §3 訂正・キー＋アクション対照検査 | `9530105`・`3476010`・`background.rs`・`main.rs` | **独立監査確認済み（`1a8a455`、CI #35・#36 各 80 件合格、目視は未判定）** | `docs/rust-migration/r4-g2-plan-and-matrix.md` |
+| `AUD-91`〜`93` | 通常起動「開く…」単独有効化・読込保護・全 7＋6 項目往復（AUD-91）、比較別窓トークン管理・実二窓フォーカス中 `Ctrl+Z`/`Ctrl+Y` 共有（AUD-92）、両窓共有 IME 変換対象ロックと取消・単一確定（AUD-93） | `shell.rs`・`g2_editor.rs`・`main.rs`・`verify_rust_test_results.py` | **修正済み・独立再監査待ち（ローカル 83 試験＋実二窓 GPUI 試験合格）** | `docs/rust-migration/r4-g2-plan-and-matrix.md` |
 
 ## 公開根拠が残る初期監査（AUD-01〜33）の要点
 

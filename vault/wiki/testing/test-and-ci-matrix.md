@@ -120,7 +120,7 @@ sources:
 |---|---|---|---|
 | `R4-INIT` | AUD-66 複数セッション配送・結果/取消要求誤配送回収・ワーカー異常終了、AUD-85 同一インスタンス再試行、AUD-86 確保前上限検証・厳格文字列デコード | `aud_66_multi_session_save_dispatch_misdelivery_and_worker_loss`, `aud_66_cancel_request_misdelivery_recovery_and_isolation`, `aud_85_same_store_instance_retry_after_unlock`, `aud_86_recovery_bounds_and_strict_string_decode` | **独立監査確認済み（`24692b7`）** |
 | `R4-G1` | GPUI 主窓・起動時表示反映（AUD-87）・背景画像描画と HC 強制非表示/復帰復元（AUD-88）・6 タブ固定順・キー＋アクション定義・3 テーマ・HKCU 読取移行と再起動保持 | `shell::tests::r4_g1_shell_themes_tabs_settings_and_background`, `tests::aud_87_startup_display_maps_to_window_options_and_persists`, `tests::aud_88_background_asset_detection_decode_hc_override_and_restore`, `tests::r4_g1_gpui_action_dispatch_and_focus_traversal` | **通過済み（`24692b7`）**（背景実窓記録は AUD-90 で訂正済み） |
-| `R4-G2` | AUD-90 実ぼかし背景・Tab 1 基本情報/アコーディオン/比較別窓 Undo 共有・Tab 2 能力値 6 項目・読取専用・IME ガード・復旧と再保存往復 | `tests::aud_90_background_blur_and_real_window_verification`, `g2_editor::tests::r4_g2_shared_session_compare_window_undo_redo_and_isolation`, `g2_editor::tests::r4_g2_profile_status_readonly_ime_and_recovery_roundtrip` | **ローカル自動＋実窓確認合格（独立監査待ち、物理 IME/マウス/Tab/4 条件目視は未判定）** |
+| `R4-G2` | AUD-90 実ぼかし背景・通常起動「開く…」接続（AUD-91）・比較別窓トークン管理と実二窓フォーカス中 `Ctrl+Z`/`Ctrl+Y` 共有（AUD-92）・両窓共有 IME 変換対象ロック（AUD-93）・Tab 1/2 全 7＋6 項目復旧往復 | `tests::aud_90_background_blur_and_real_window_verification`, `g2_editor::tests::r4_g2_shared_session_compare_window_undo_redo_and_isolation`, `g2_editor::tests::r4_g2_profile_status_readonly_ime_and_recovery_roundtrip`, `g2_editor::tests::aud_92_detached_compare_token_lifecycle_and_failure_rollback`, `g2_editor::tests::aud_93_ime_target_lock_and_cancel_commit_semantics`, `tests::aud_91_92_93_normal_startup_two_window_and_ime_integration` | **修正済み・独立再監査待ち（ローカル 83 試験＋実二窓確認合格、物理 IME/マウス/Tab/4 条件目視は未判定）** |
 
 ## 3. 直近の GitHub Actions 実行マトリクス
 
@@ -179,6 +179,9 @@ sources:
 | [Rust Product #33 (`52044380778`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52044380778) | `24692b7` | push | **成功** | 77/77 合格（必須 74＋doctest 3）、変異 4 件検出、成果物 26 件 SHA 一致（**R4-G1 通過・AUD-66/87/88 確認済み**） |
 | [Rust Product #34 (`52044385909`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52044385909) | `542a8dd`（PR マージ SHA） | pull_request | **成功** | 77/77 合格、成果物 26 件 SHA 一致、新規 4 試験欠落検出 8 ケース確認済み |
 | [CI #107 (`52044386065`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52044386065) | `24692b7` | pull_request | **成功** | Python 3.11・3.13 各 498 件合格・各 5 件対象外、Windows 配布ビルドスキップ（**R4-G1 通過**） |
+| [Rust Product #35 (`52091386961`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52091386961) | `1a8a455` | push | **成功**（AUD-91〜93 修正前） | 80/80 合格（必須 77＋doctest 3）、変異 4 件検出、成果物 26 件 SHA 一致（AUD-89/90 確認済み、AUD-91〜93 により R4-G2 保留） |
+| [Rust Product #36 (`52091390652`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52091390652) | `ed22f60`（PR マージ SHA） | pull_request | **成功**（AUD-91〜93 修正前） | 80/80 合格、成果物 26 件 SHA 一致、新規 3 試験欠落検出 6 ケース確認済み |
+| [CI #108 (`52091390703`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52091390703) | `1a8a455` | pull_request | **成功** | Python 3.11・3.13 各 498 件合格・各 5 件対象外、Windows 配布ビルドスキップ（AUD-91〜93 修正前） |
 
 ## 4. 性能測定系列（v1 / v2 / v3）の条件分離
 

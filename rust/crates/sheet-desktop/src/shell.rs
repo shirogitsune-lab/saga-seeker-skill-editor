@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 shirogitsune-lab
+
+//! Pure state model for the R4-G1 desktop shell (6-tab skeleton, 3 themes, background, settings).
+//!
+//! Kept independent of GPUI window handles so tab navigation, theme/background rules,
+//! settings migration/persistence, and disabled-control invariants are deterministically tested.
+
+use sheet_app::{
+    AppSettings, BackgroundMode, LegacyRegistryReader, SettingsStore, StartupDisplayMode, ThemeMode,
+};
+
+use crate::theme::{StatusTone, effective_background_enabled, next_theme};
+
+/// Exact fixed v2.3.0 6-tab display order (R2 §4.5).
+pub const V230_TABS: [&str; 6] = [
+    "基本情報",
+    "ステータス",
+    "スキル",
+    "性格キーワード",
+    "思い出",
+    "ボイス・追加アイコン",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TabId {
+    BasicInfo,
+    Status,
+    Skills,
+    Personalities,
+    Memories,
+    VoiceAndSubIcons,
+}
+
+impl TabId {
+    pub const ALL: [Self; 6] = [
+        Self::BasicInfo,
+        Self::Status,
+        Self::Skills,
+        Self::Personalities,
+        Self::Memories,
+        Self::VoiceAndSubIcons,
+    ];
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::BasicInfo => 0,
+            Self::Status => 1,
+            Self::Skills => 2,
+            Self::Personalities => 3,
+            Self::Memories => 4,
+            Self::VoiceAndSubIcons => 5,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        V230_TABS[self.index()]
+    }
+
+    pub const fn element_id(self) -> &'static str {
+        match self {
+            Self::BasicInfo => "tab-basic-info",
+            Self::Status => "tab-status",
+            Self::Skills => "tab-skills",
+            Self::Personalities => "tab-personalities",
+            Self::Memories => "tab-memories",
+            Self::VoiceAndSubIcons => "tab-voice-subicons",
+        }
+    }
+
+    pub const fn skeleton_summary(self) -> &'static str {
+        match self {
+            Self::BasicInfo => {
+                "Tab 1: 基本情報（名前・プロフィール7項目・比較別窓は R4-G2 で接続予定）"
+            }
+            Self::Status => "Tab 2: ステータス（能力値6項目は R4-G2 で接続予定）",
+            Self::Skills => {
+                "Tab 3: スキル（オリジナル編集・96件カタログ・2段階保護置換は R4-G3 で接続予定）"
+            }
+            Self::Personalities => {
+                "Tab 4: 性格キーワード（150件カタログ・検索・並替は R4-G3 で接続予定）"
+            }
+            Self::Memories => "Tab 5: 思い出（6枠表示境界・15件上限・並替は R4-G4 で接続予定）",
+            Self::VoiceAndSubIcons => {
+                "Tab 6: ボイス・追加アイコン（ボイス選択・追加アイコン8件は R4-G4 で接続予定）"
+            }
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        Self::ALL[(self.index() + 1) % Self::ALL.len()]
+    }
+
+    pub const fn prev(self) -> Self {
+        Self::ALL[(self.index() + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+}
+
+/// R4-G1 shell state (no file editing or save execution connected yet).
+#[derive(Debug, Clone)]
+pub struct G1ShellState {
+    settings: AppSettings,
+    active_tab: TabId,
+    settings_open: bool,
+    background_asset_available: bool,
+    status_tone: StatusTone,
+    status_message: String,
+    last_settings_error: Option<String>,
+}
+
+impl G1ShellState {
+    pub fn load(
+        store: &SettingsStore,
+        legacy_reader: &dyn LegacyRegistryReader,
+        background_asset_available: bool,
+    ) -> Self {
+        let settings = store.load_with_legacy_migration(legacy_reader);
+        Self {
+            settings,
+            active_tab: TabId::BasicInfo,
+            settings_open: false,
+            background_asset_available,
+            status_tone: StatusTone::Warning,
+            status_message: "R4-G1 シェル骨格（ファイル読込・編集・保存は後続 G2〜G5 で接続予定）"
+                .to_owned(),
+            last_settings_error: None,
+        }
+    }
+
+    pub const fn settings(&self) -> AppSettings {
+        self.settings
+    }
+
+    pub const fn active_tab(&self) -> TabId {
+        self.active_tab
+    }
+
+    pub const fn settings_open(&self) -> bool {
+        self.settings_open
+    }
+
+    pub const fn background_asset_available(&self) -> bool {
+        self.background_asset_available
+    }
+
+    pub const fn status_tone(&self) -> StatusTone {
+        self.status_tone
+    }
+
+    pub fn status_message(&self) -> &str {
+        &self.status_message
+    }
+
+    pub fn last_settings_error(&self) -> Option<&str> {
+        self.last_settings_error.as_deref()
+    }
+
+    /// Unconnected file/edit/save operations stay strictly disabled in R4-G1 and never report success.
+    pub const fn file_and_save_controls_enabled(&self) -> bool {
+        false
+    }
+
+    pub const fn effective_background_enabled(&self) -> bool {
+        effective_background_enabled(
+            self.settings.theme,
+            self.settings.basic_background,
+            self.background_asset_available,
+        )
+    }
+
+    pub fn select_tab(&mut self, tab: TabId) {
+        self.active_tab = tab;
+    }
+
+    pub fn next_tab(&mut self) {
+        self.active_tab = self.active_tab.next();
+    }
+
+    pub fn prev_tab(&mut self) {
+        self.active_tab = self.active_tab.prev();
+    }
+
+    pub fn toggle_settings_panel(&mut self) {
+        self.settings_open = !self.settings_open;
+    }
+
+    pub fn cycle_theme(&mut self, store: &SettingsStore) {
+        self.set_theme(next_theme(self.settings.theme), store);
+    }
+
+    pub fn set_theme(&mut self, theme: ThemeMode, store: &SettingsStore) {
+        self.settings.theme = theme;
+        self.persist_settings(store);
+    }
+
+    pub fn toggle_background(&mut self, store: &SettingsStore) {
+        self.settings.basic_background = match self.settings.basic_background {
+            BackgroundMode::None => BackgroundMode::Image,
+            BackgroundMode::Image => BackgroundMode::None,
+        };
+        self.persist_settings(store);
+    }
+
+    pub fn set_startup_display(&mut self, display: StartupDisplayMode, store: &SettingsStore) {
+        self.settings.startup_display = display;
+        self.persist_settings(store);
+    }
+
+    fn persist_settings(&mut self, store: &SettingsStore) {
+        match store.save_v3(&self.settings) {
+            Ok(()) => {
+                self.last_settings_error = None;
+            }
+            Err(e) => {
+                self.last_settings_error = Some(format!("設定の保存に失敗しました: {e}"));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::PathBuf;
+
+    struct MockLegacyReader {
+        values: BTreeMap<(&'static str, &'static str), String>,
+    }
+
+    impl LegacyRegistryReader for MockLegacyReader {
+        fn read_string(&self, section: &str, key: &str) -> Result<Option<String>, String> {
+            Ok(self.values.get(&(section, key)).cloned())
+        }
+    }
+
+    fn temp_settings_path(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("saga-seeker-r4g1-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir.join("settings-v3.ini")
+    }
+
+    #[test]
+    fn r4_g1_shell_themes_tabs_settings_and_background() {
+        // 1. Exact v2.3.0 6-tab order & names.
+        let labels: Vec<&str> = TabId::ALL.iter().map(|t| t.label()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "基本情報",
+                "ステータス",
+                "スキル",
+                "性格キーワード",
+                "思い出",
+                "ボイス・追加アイコン",
+            ]
+        );
+
+        // 2. Settings migration from read-only legacy HKCU & restart persistence.
+        let settings_path = temp_settings_path("shell");
+        let store = SettingsStore::new(&settings_path);
+        let mut legacy_vals = BTreeMap::new();
+        legacy_vals.insert(("appearance", "theme"), "dark".to_owned());
+        legacy_vals.insert(("appearance", "basic_background"), "image".to_owned());
+        legacy_vals.insert(("window", "startup_display"), "maximized".to_owned());
+        let legacy = MockLegacyReader {
+            values: legacy_vals,
+        };
+
+        // Background asset missing: must render cleanly without background image decoration.
+        let mut state = G1ShellState::load(&store, &legacy, false);
+        assert_eq!(state.settings().theme, ThemeMode::Dark);
+        assert_eq!(state.settings().basic_background, BackgroundMode::Image);
+        assert_eq!(
+            state.settings().startup_display,
+            StartupDisplayMode::Maximized
+        );
+        assert!(
+            !state.effective_background_enabled(),
+            "missing background asset must gracefully disable image decoration"
+        );
+        assert!(!state.file_and_save_controls_enabled());
+        assert_eq!(state.status_tone(), StatusTone::Warning);
+        assert_eq!(state.status_tone().badge_text(), "[読取専用]");
+
+        // 3. Keyboard tab navigation (next/prev wrap + direct selection).
+        assert_eq!(state.active_tab(), TabId::BasicInfo);
+        state.next_tab();
+        assert_eq!(state.active_tab(), TabId::Status);
+        state.prev_tab();
+        assert_eq!(state.active_tab(), TabId::BasicInfo);
+        state.prev_tab();
+        assert_eq!(state.active_tab(), TabId::VoiceAndSubIcons);
+        state.next_tab();
+        assert_eq!(state.active_tab(), TabId::BasicInfo);
+        state.select_tab(TabId::Memories);
+        assert_eq!(state.active_tab(), TabId::Memories);
+
+        // 4. Theme cycling & HighContrast forced background disable even if asset IS available.
+        let mut state_with_asset = G1ShellState::load(&store, &legacy, true);
+        assert!(state_with_asset.effective_background_enabled());
+        state_with_asset.cycle_theme(&store); // Dark -> HighContrast
+        assert_eq!(state_with_asset.settings().theme, ThemeMode::HighContrast);
+        assert!(
+            !state_with_asset.effective_background_enabled(),
+            "HighContrast must force background decoration off"
+        );
+        assert!(state_with_asset.last_settings_error().is_none());
+
+        // 5. Restart persistence: v3 saved HighContrast takes precedence over legacy Dark.
+        state_with_asset.set_startup_display(StartupDisplayMode::Windowed, &store);
+        let restarted = G1ShellState::load(&store, &legacy, true);
+        assert_eq!(restarted.settings().theme, ThemeMode::HighContrast);
+        assert_eq!(
+            restarted.settings().startup_display,
+            StartupDisplayMode::Windowed
+        );
+
+        let _ = fs::remove_dir_all(settings_path.parent().unwrap());
+    }
+}

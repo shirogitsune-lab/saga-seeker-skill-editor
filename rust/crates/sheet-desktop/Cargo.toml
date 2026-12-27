@@ -13,3 +13,4 @@ path = "src/main.rs"
 [dependencies]
 sheet-app.workspace = true
 sheet-core.workspace = true
+gpui-kit.workspace = true

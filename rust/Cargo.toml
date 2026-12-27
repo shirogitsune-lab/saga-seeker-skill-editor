@@ -21,3 +21,4 @@ sha2 = "0.10.8"
 windows-sys = { version = "0.59.0", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 webp = { version = "0.3", default-features = false }
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component"] }

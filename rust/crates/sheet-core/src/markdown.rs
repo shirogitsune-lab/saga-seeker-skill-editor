@@ -1101,14 +1101,22 @@ fn parse_legacy_personalities(
             continue;
         };
         let rest = rest.trim();
-        let (explicit_slot, name) = if let Some(after_waku) = rest.strip_prefix('枠')
+        enum ParsedSlot<'a> {
+            Omitted,
+            Explicit(usize),
+            OutOfRange(&'a str),
+        }
+        let (parsed_slot, name) = if let Some(after_waku) = rest.strip_prefix('枠')
             && let Some((digits, kw)) = split_colon_pair(after_waku)
             && !digits.is_empty()
             && digits.chars().all(|c| c.is_ascii_digit())
         {
-            (digits.parse::<usize>().ok(), kw)
+            match digits.parse::<usize>() {
+                Ok(n) => (ParsedSlot::Explicit(n), kw),
+                Err(_) => (ParsedSlot::OutOfRange(digits), kw),
+            }
         } else {
-            (None, rest)
+            (ParsedSlot::Omitted, rest)
         };
         if name.is_empty() || name == EMPTY_DISPLAY {
             continue;
@@ -1120,9 +1128,16 @@ fn parse_legacy_personalities(
             ));
             continue;
         };
-        let slot = match explicit_slot {
-            Some(s) => s,
-            None => {
+        let slot = match parsed_slot {
+            ParsedSlot::Explicit(s) => s,
+            ParsedSlot::OutOfRange(raw_digits) => {
+                issues.push(err_issue(
+                    "personality-slot-range",
+                    &format!("性格キーワードの枠番号は1～6です: {raw_digits}"),
+                ));
+                continue;
+            }
+            ParsedSlot::Omitted => {
                 let s = sequential_slot;
                 sequential_slot += 1;
                 s

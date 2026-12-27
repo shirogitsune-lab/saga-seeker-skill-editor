@@ -445,3 +445,130 @@ print("V230_S4_DIFF_EXACT_MATCH_OK")
         "Python v2.3.0 ({V230_COMMIT}) S4 diff failed:\nstdout={stdout}\nstderr={stderr}"
     );
 }
+
+#[test]
+fn aud_80_legacy_personality_slot_overflow_and_bounds() {
+    let catalog = bundled_personality_catalog().expect("catalog");
+    let kws: Vec<&str> = catalog
+        .all()
+        .iter()
+        .take(6)
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(kws.len(), 6);
+
+    // 1. Huge slot exceeding u64/usize max (18446744073709551616) MUST be rejected as personality-slot-range!
+    let huge_md = format!(
+        "{V1_MARKER}\n## キャラクター名\n巨大枠\n## 性格キーワード\n- 枠18446744073709551616: {}\n",
+        kws[0]
+    );
+    // Without legacy consent -> ConsentRequired
+    assert!(matches!(
+        parse_character_markdown(huge_md.as_bytes(), &catalog, false),
+        Err(CoreError::ConsentRequired(_))
+    ));
+    let plan_huge =
+        parse_character_markdown(huge_md.as_bytes(), &catalog, true).expect("parse huge slot");
+    assert!(
+        !plan_huge.can_create(),
+        "huge explicit slot 18446744073709551616 must forbid creation, got: {plan_huge:?}"
+    );
+    assert!(
+        plan_huge
+            .issues
+            .iter()
+            .any(|i| i.code == "personality-slot-range" && i.is_error()),
+        "expected personality-slot-range error, got: {:?}",
+        plan_huge.issues
+    );
+    assert!(
+        create_sheet_html_from_markdown_plan(
+            &plan_huge,
+            DEFAULT_MINIMAL_WEBP_ICON,
+            &NewSheetInputs {
+                character_id: "12345678-1234-4234-8234-123456789abc_2026-12-27".to_owned(),
+                exported_at: "2026-12-27T00:00:00.0000000Z".to_owned(),
+            },
+        )
+        .is_err()
+    );
+
+    // 2. Compare huge slot behavior directly against isolated Python v2.3.0 (27b38bf9).
+    let v230_src = export_python_v230_tree("aud80");
+    let work_dir = v230_src.parent().unwrap().to_path_buf();
+    let huge_path = work_dir.join("huge.md");
+    fs::write(&huge_path, huge_md.as_bytes()).unwrap();
+    let py_check = r#"
+import pathlib, sys
+src_dir = pathlib.Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(src_dir))
+from saga_seeker_skill_editor.core.personality_catalog import load_personality_catalog
+from saga_seeker_skill_editor.core.markdown_interchange import parse_character_markdown
+raw = pathlib.Path(sys.argv[2]).read_bytes()
+plan = parse_character_markdown(raw, catalog=load_personality_catalog(), allow_legacy=True)
+assert not plan.can_create
+assert any(i.code == "personality-slot-range" and i.severity == "error" for i in plan.issues)
+print("V230_AUD80_OK")
+"#;
+    let out = Command::new("python")
+        .args([
+            "-c",
+            py_check,
+            v230_src.to_str().unwrap(),
+            huge_path.to_str().unwrap(),
+        ])
+        .env("PYTHONUTF8", "1")
+        .output()
+        .expect("run python v2.3.0 aud80 check");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let _ = fs::remove_dir_all(&work_dir);
+    assert!(
+        out.status.success() && stdout.contains("V230_AUD80_OK"),
+        "Python v2.3.0 AUD-80 check failed:\nstdout={stdout}\nstderr={stderr}"
+    );
+
+    // 3. Omitted slot numbers -> sequential 1..2 (valid).
+    let omitted_md = format!(
+        "{V1_MARKER}\n## キャラクター名\n省略\n## 性格キーワード\n- {}\n- {}\n",
+        kws[0], kws[1]
+    );
+    let plan_omitted = parse_character_markdown(omitted_md.as_bytes(), &catalog, true).unwrap();
+    assert!(plan_omitted.can_create());
+    assert_eq!(plan_omitted.personalities.len(), 2);
+
+    // 4. Explicit slot 1 (valid) and explicit slots 1..6 (valid).
+    let slot1_md = format!(
+        "{V1_MARKER}\n## キャラクター名\n枠1\n## 性格キーワード\n- 枠1: {}\n",
+        kws[0]
+    );
+    let plan_1 = parse_character_markdown(slot1_md.as_bytes(), &catalog, true).unwrap();
+    assert!(plan_1.can_create());
+    assert_eq!(plan_1.personalities.len(), 1);
+
+    let slot6_md = format!(
+        "{V1_MARKER}\n## キャラクター名\n枠6\n## 性格キーワード\n- 枠1: {}\n- 枠2: {}\n- 枠3: {}\n- 枠4: {}\n- 枠5: {}\n- 枠6: {}\n",
+        kws[0], kws[1], kws[2], kws[3], kws[4], kws[5]
+    );
+    let plan_6 = parse_character_markdown(slot6_md.as_bytes(), &catalog, true).unwrap();
+    assert!(plan_6.can_create());
+    assert_eq!(plan_6.personalities.len(), 6);
+
+    // 5. Out-of-range slots 0 and 7 -> personality-slot-range error.
+    for bad_slot in ["0", "7"] {
+        let bad_md = format!(
+            "{V1_MARKER}\n## キャラクター名\n範囲外\n## 性格キーワード\n- 枠{bad_slot}: {}\n",
+            kws[0]
+        );
+        let plan_bad = parse_character_markdown(bad_md.as_bytes(), &catalog, true).unwrap();
+        assert!(!plan_bad.can_create(), "slot {bad_slot} must fail");
+        assert!(
+            plan_bad
+                .issues
+                .iter()
+                .any(|i| i.code == "personality-slot-range" && i.is_error()),
+            "slot {bad_slot} expected personality-slot-range, got {:?}",
+            plan_bad.issues
+        );
+    }
+}

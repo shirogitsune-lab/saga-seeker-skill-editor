@@ -717,9 +717,17 @@ impl Session {
             }
         }
 
+        let baseline = self.verified_baseline.sheet();
         let skills_count: usize = take(&mut kv, "skills.count")?
             .parse()
             .map_err(|_| AppError::Io("invalid skills.count in recovery draft".to_owned()))?;
+        // AUD-86: Validate count against baseline & remaining payload lines BEFORE allocation.
+        if skills_count != baseline.skills().len() || skills_count > kv.len() {
+            return Err(AppError::Core(CoreError::InvalidEdit(format!(
+                "recovery skills.count ({skills_count}) exceeds allowed/baseline count ({})",
+                baseline.skills().len()
+            ))));
+        }
         let mut parsed_skills: Vec<(SkillSnapshot, bool)> = Vec::with_capacity(skills_count);
         for idx in 0..skills_count {
             let id = decode_recovery_opt_str(take(&mut kv, &format!("skill.{idx}.id"))?)?;
@@ -743,6 +751,12 @@ impl Session {
             take(&mut kv, "personalities.count")?.parse().map_err(|_| {
                 AppError::Io("invalid personalities.count in recovery draft".to_owned())
             })?;
+        // AUD-86: Validate against spec limit (max 6 personality keywords) BEFORE allocation.
+        if personalities_count > 6 || personalities_count > kv.len() {
+            return Err(AppError::Core(CoreError::InvalidEdit(format!(
+                "recovery personalities.count ({personalities_count}) exceeds maximum 6"
+            ))));
+        }
         let mut parsed_personalities: Vec<PersonalityKeywordRecord> =
             Vec::with_capacity(personalities_count);
         for idx in 0..personalities_count {
@@ -768,6 +782,13 @@ impl Session {
         let memories_count: usize = take(&mut kv, "memories.count")?
             .parse()
             .map_err(|_| AppError::Io("invalid memories.count in recovery draft".to_owned()))?;
+        // AUD-86: Validate against baseline & remaining payload lines BEFORE allocation.
+        if memories_count != baseline.memories().len() || memories_count > kv.len() {
+            return Err(AppError::Core(CoreError::InvalidEdit(format!(
+                "recovery memories.count ({memories_count}) exceeds allowed/baseline count ({})",
+                baseline.memories().len()
+            ))));
+        }
         let mut parsed_memories: Vec<MemoryRecord> = Vec::with_capacity(memories_count);
         for idx in 0..memories_count {
             let is_placeholder =
@@ -786,6 +807,12 @@ impl Session {
             let tags_count: usize = take(&mut kv, &format!("memory.{idx}.tags.count"))?
                 .parse()
                 .map_err(|_| AppError::Io(format!("invalid memory.{idx}.tags.count")))?;
+            // AUD-86: Bound tags_count by actual remaining payload keys BEFORE allocation.
+            if tags_count > kv.len() {
+                return Err(AppError::Core(CoreError::InvalidEdit(format!(
+                    "recovery memory.{idx}.tags.count ({tags_count}) exceeds payload entries"
+                ))));
+            }
             let mut tags = Vec::with_capacity(tags_count);
             for t_idx in 0..tags_count {
                 let tag = decode_recovery_json_string(take(
@@ -814,7 +841,6 @@ impl Session {
 
         // 3. Stage full CharacterSheetDraft and SemanticState against VerifiedBaseline;
         //    validate everything before mutating live Session state.
-        let baseline = self.verified_baseline.sheet();
         let mut draft = CharacterSheetDraft::new();
         let mut staged_semantic = snapshot_semantic(baseline);
 
@@ -1274,6 +1300,38 @@ impl Session {
             return Err(SaveFailure::MismatchedSaveRequest);
         }
         self.in_flight_request = None;
+        Ok(())
+    }
+
+    /// Recovers session `in_flight_request` state when an async save worker disconnects or panics
+    /// before delivering a [`SaveResult`] (AUD-66).
+    ///
+    /// - When `may_have_published` is `true` (e.g. worker panicked after starting `execute_save`),
+    ///   latches `ProcessSaveGate` to `SaveUncertain`, retains `recovery_retained = true`, and
+    ///   preserves draft/Undo/`VerifiedBaseline`.
+    /// - When `may_have_published` is `false` (strictly pre-publish channel drop), releases
+    ///   `in_flight_request` while preserving draft/Undo/`VerifiedBaseline` and `Available` state.
+    pub fn abort_in_flight_on_worker_loss(
+        &mut self,
+        request_id: SaveRequestId,
+        may_have_published: bool,
+        cause: impl Into<String>,
+        preserved_paths: Vec<PathBuf>,
+    ) -> Result<(), SaveFailure> {
+        if self.in_flight_request != Some(request_id) {
+            return Err(SaveFailure::MismatchedSaveRequest);
+        }
+        self.in_flight_request = None;
+        self.recovery_retained = true;
+        if may_have_published {
+            let reason = cause.into();
+            self.gate
+                .latch_uncertain(reason.clone(), preserved_paths.clone());
+            return Err(SaveFailure::Uncertain {
+                cause: reason,
+                preserved_paths,
+            });
+        }
         Ok(())
     }
 
@@ -2098,6 +2156,12 @@ fn decode_recovery_json_string(raw: &str) -> Result<String, AppError> {
     let mut out = String::with_capacity(inner.len());
     let mut chars = inner.chars();
     while let Some(ch) = chars.next() {
+        // AUD-86: Reject unescaped quotes and unescaped ASCII control characters.
+        if ch == '"' || (ch as u32) < 0x20 {
+            return Err(AppError::Io(
+                "unescaped quote or control character in recovery string".to_owned(),
+            ));
+        }
         if ch != '\\' {
             out.push(ch);
             continue;
@@ -2113,6 +2177,12 @@ fn decode_recovery_json_string(raw: &str) -> Result<String, AppError> {
             Some('f') => out.push('\x0c'),
             Some('u') => {
                 let hex: String = chars.by_ref().take(4).collect();
+                // AUD-86: Require exactly 4 ASCII hex digits (reject short \u escapes).
+                if hex.len() != 4 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(AppError::Io(
+                        "short or malformed recovery unicode escape".to_owned(),
+                    ));
+                }
                 let code = u32::from_str_radix(&hex, 16)
                     .map_err(|_| AppError::Io("invalid recovery unicode escape".to_owned()))?;
                 let c = char::from_u32(code)

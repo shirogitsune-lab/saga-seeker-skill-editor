@@ -179,21 +179,30 @@ def classify_cargo_test_run(
 
     if target_state == "FAILED" and returncode != 0 and executed == 1:
         panic_reason = "assertion failed"
+        panic_loc = ""
         lines_list = combined.splitlines()
         for idx, line in enumerate(lines_list):
             if "panicked at " in line:
+                raw_loc = line.split("panicked at ", 1)[1].strip().rstrip(":")
+                raw_loc = raw_loc.replace("\\", "/")
+                if "crates/" in raw_loc:
+                    raw_loc = "crates/" + raw_loc.split("crates/", 1)[1]
+                else:
+                    raw_loc = anonymize_summary(raw_loc)
+                panic_loc = raw_loc
                 next_msg = lines_list[idx + 1].strip() if idx + 1 < len(lines_list) else ""
                 if next_msg:
                     panic_reason = anonymize_summary(next_msg)
-                    break
+                break
             if "assertion" in line.lower() and "failed" in line.lower():
                 panic_reason = anonymize_summary(line)
                 break
+        summary = f"{panic_loc}: {panic_reason}" if panic_loc else panic_reason
         return {
             "build_ok": True,
             "executed_count": executed,
             "status": "killed",
-            "failure_summary": panic_reason,
+            "failure_summary": summary,
         }
 
     return {
@@ -298,11 +307,34 @@ def run_self_test() -> int:
         "",
         "s5_01_windows_junction_identity_and_save_fault_matrix",
     )
-    if r_kill["status"] != "killed" or not r_kill["build_ok"] or r_kill["executed_count"] != 1:
+    if (
+        r_kill["status"] != "killed"
+        or not r_kill["build_ok"]
+        or r_kill["executed_count"] != 1
+        or "crates/sheet-app/tests/s5.rs:75:5" not in r_kill["failure_summary"]
+    ):
         print(f"SELF_TEST_FAILED(killed misclassified): {r_kill}", file=sys.stderr)
         return 1
 
-    print("MUTATION_AUDIT_SELFTEST_OK (5/5 cases passed)")
+    # 6. AUD-84: Absolute local path in panic location MUST be stripped to repo-relative `crates/...`
+    r_abs = classify_cargo_test_run(
+        101,
+        "running 1 test\nthread 's5_02_two_generation_recovery_and_t_safe_07b' panicked at C:\\Users\\alice\\repo\\rust\\crates\\sheet-app\\tests\\s5_recovery_settings_and_faults.rs:176:5:\nassertion `left == right` failed\ntest s5_02_two_generation_recovery_and_t_safe_07b ... FAILED\ntest result: FAILED. 0 passed; 1 failed; 0 ignored;\n",
+        "",
+        "s5_02_two_generation_recovery_and_t_safe_07b",
+    )
+    if (
+        r_abs["status"] != "killed"
+        or "alice" in r_abs["failure_summary"]
+        or "C:" in r_abs["failure_summary"]
+        or not r_abs["failure_summary"].startswith(
+            "crates/sheet-app/tests/s5_recovery_settings_and_faults.rs:176:5:"
+        )
+    ):
+        print(f"SELF_TEST_FAILED(AUD-84 path sanitization failed): {r_abs}", file=sys.stderr)
+        return 1
+
+    print("MUTATION_AUDIT_SELFTEST_OK (6/6 cases passed)")
     return 0
 
 

@@ -6,6 +6,7 @@
 //!
 //! Memory profile: allocation-conscious; Win32 FFI is isolated under `platform::windows`.
 
+mod dispatcher;
 mod identity;
 mod ops;
 pub(crate) mod platform;
@@ -18,6 +19,7 @@ use std::path::PathBuf;
 use sheet_core::CoreError;
 use thiserror::Error;
 
+pub use crate::dispatcher::{SaveDispatchDelivery, SaveDispatcher};
 pub use crate::identity::{
     FileIdentity, InitialOriginalPin, SaveDestination, Sha256Digest, TargetProbe, TargetSnapshot,
 };

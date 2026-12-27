@@ -30,7 +30,7 @@
   - `tests::r4_g1_gpui_action_dispatch_and_focus_traversal`（`shell_keybindings()` 9 件の全キー解析検証）
 - **ローカル Windows 11 実窓実行確認（`SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1`）**:
   - 再現コマンド: `rust/` で `$env:SAGA_SEEKER_RUN_REAL_GPUI_WINDOW = '1'; cargo test -p sheet-desktop --locked tests::r4_g1_gpui_action_dispatch_and_focus_traversal -- --exact --nocapture`
-  - 期待値と実測: 実 GPUI ウィンドウで `Windowed → Maximized → Windowed` の `window.is_maximized()` 遷移 `[false, true, false]`、実キー配送（`ctrl-tab`, `ctrl-shift-tab`, `alt-3`, `alt-6`, `alt-1`, `ctrl-,`, `ctrl-,`）によるタブ・設定パネル遷移、合成 WebP 背景付き描画を確認（0.37 秒で合格）。
+  - 期待値と実測（`24692b7` 時点の訂正・AUD-90）: `24692b7` 時点の実窓試験は `Windowed → Maximized → Windowed` の `window.is_maximized()` 遷移 `[false, true, false]` と実キー配送を確認したが、設定が既定 `BackgroundMode::None` のままだったため当時の「合成 WebP 背景付き描画を確認」という記述は裏付けを欠いていた（**AUD-90 により訂正**）。背景画像の実際のぼかし処理と `BackgroundMode::Image` を明示した実窓確認（`Light=true, Dark=true, HC=false, Light=true`）は R4-G2（[r4-g2-plan-and-matrix.md](r4-g2-plan-and-matrix.md)）で再実装・検証した。なお CI の通常経路が検査するのはキー定義と対応アクション名の検証であり、実窓の描画やフォーカス巡回はローカル実測と区別する。
 - **未実施・未判定（R4 全体合格前に実機目視確認が必要）**:
   - 実日本語 IME（変換・候補位置・再変換）、クリックおよび `Tab` 巡回での視覚的フォーカス枠・無効ボタン除外の目視確認、およびライト 100%・ダーク 150%・200%・高コントラストでの実機表示目視確認は自動実行範囲外のため **未判定**。
 

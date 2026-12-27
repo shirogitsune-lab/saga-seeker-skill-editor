@@ -124,6 +124,11 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "tests::aud_88_background_asset_detection_decode_hc_override_and_restore",
         "tests::r4_g1_gpui_action_dispatch_and_focus_traversal",
     ),
+    "R4-G2": (
+        "tests::aud_90_background_blur_and_real_window_verification",
+        "g2_editor::tests::r4_g2_shared_session_compare_window_undo_redo_and_isolation",
+        "g2_editor::tests::r4_g2_profile_status_readonly_ime_and_recovery_roundtrip",
+    ),
 }
 
 S1_GROUPS = ("S1-01", "S1-02", "S1-03", "S1-04", "S1-05", "S1-06", "S1-07")
@@ -146,7 +151,7 @@ S2_GROUPS = (
 S3_GROUPS = ("S3-01", "S3-03", "S3-04", "S3-05", "S3-06", "S3-07", "S3-08", "S3-09")
 S4_GROUPS = ("S4-01", "S4-02", "S4-03", "S4-04", "S4-05")
 S5_GROUPS = ("S5-01", "S5-02", "S5-03")
-R4_GROUPS = ("R4-INIT", "R4-G1")
+R4_GROUPS = ("R4-INIT", "R4-G1", "R4-G2")
 
 REQUIRED_COMPILE_FAIL_DOCTESTS = 3
 DOCTEST_COMPILE_FAIL_RE = re.compile(
@@ -382,6 +387,9 @@ def run_self_test() -> int:
         ("aud_87", "R4-G1"),
         ("aud_88", "R4-G1"),
         ("r4_g1_gpui_action", "R4-G1"),
+        ("aud_90", "R4-G2"),
+        ("r4_g2_shared_session", "R4-G2"),
+        ("r4_g2_profile_status", "R4-G2"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -390,7 +398,7 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (23/23 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (26/26 cases passed)")
     return 0
 
 

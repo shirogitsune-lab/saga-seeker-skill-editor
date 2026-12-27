@@ -108,6 +108,7 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
     "S5-01": ("s5_01_windows_junction_identity_and_save_fault_matrix",),
     "S5-02": (
         "s5_02_two_generation_recovery_and_t_safe_07b",
+        "aud_82_full_session_edit_recovery_and_baseline_validation",
         "aud_83_unreadable_recovery_slot_protection_and_limit",
     ),
     "S5-03": ("s5_03_settings_migration_hkcu_readonly_and_fallbacks",),
@@ -354,6 +355,7 @@ def run_self_test() -> int:
         ("s4_04", "S4-04"),
         ("aud_80", "S4-02"),
         ("s5_02", "S5-02"),
+        ("aud_82", "S5-02"),
         ("aud_83", "S5-02"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
@@ -363,7 +365,7 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (14/14 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (15/15 cases passed)")
     return 0
 
 

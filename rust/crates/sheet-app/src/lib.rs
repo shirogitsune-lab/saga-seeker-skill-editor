@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use sheet_core::CoreError;
 use thiserror::Error;
 
-pub use crate::dispatcher::{SaveDispatchDelivery, SaveDispatcher};
+pub use crate::dispatcher::{SaveCancelDelivery, SaveDispatchDelivery, SaveDispatcher};
 pub use crate::identity::{
     FileIdentity, InitialOriginalPin, SaveDestination, Sha256Digest, TargetProbe, TargetSnapshot,
 };

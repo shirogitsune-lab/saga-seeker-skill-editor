@@ -25,6 +25,26 @@ pub enum SaveDispatchDelivery {
     RejectedUnknown(SaveResult),
 }
 
+/// Outcome of attempting to cancel a registered [`SaveRequest`] on a target [`Session`] (AUD-66).
+///
+/// Always returns ownership of `SaveRequest` on mismatch or unknown registration so a misdelivered
+/// cancellation can be re-routed to the true issuing session without leaving `in_flight_request`
+/// or `pending` stuck.
+#[derive(Debug)]
+pub enum SaveCancelDelivery {
+    /// Request matched the registered `(session_id, request_id)` and was cancelled on `target_session`.
+    Cancelled(Result<(), SaveFailure>),
+    /// Request belonged to a different registered session; ownership of `request` is returned intact
+    /// so the caller can re-deliver it to `expected_session_id` without disturbing either session.
+    Misdelivered {
+        expected_session_id: SessionId,
+        request: SaveRequest,
+    },
+    /// Request was not tracked in `pending` (or its `session_id` mismatched the registry);
+    /// ownership of `request` is returned intact without modifying `target_session`.
+    RejectedUnknown(SaveRequest),
+}
+
 /// Tracks active dispatched save requests across multiple [`Session`] instances (AUD-66).
 ///
 /// Enforces all 6 AUD-66 invariants:
@@ -95,28 +115,29 @@ impl SaveDispatcher {
         SaveDispatchDelivery::Applied(outcome)
     }
 
-    /// Cancels a registered request that was never executed on a worker, returning ownership to
-    /// the issuing session.
+    /// Cancels a registered request that was never executed on a worker, returning ownership of
+    /// `request` intact on misdelivery or unknown registration so the caller can recover cleanly
+    /// without cloning `SaveRequest` or leaving `in_flight_request` stuck (AUD-66).
     pub fn cancel_registered(
         &mut self,
         target_session: &mut Session,
         request: SaveRequest,
-    ) -> Result<(), SaveFailure> {
+    ) -> SaveCancelDelivery {
         let req_id = request.request_id();
         let Some(&(expected_session_id, _)) = self.pending.get(&req_id) else {
-            return Err(SaveFailure::PrePublishAborted(
-                "save request is not registered in dispatcher".to_owned(),
-            ));
+            return SaveCancelDelivery::RejectedUnknown(request);
         };
-        if target_session.session_id() != expected_session_id
-            || request.session_id() != expected_session_id
-        {
-            return Err(SaveFailure::PrePublishAborted(
-                "cancel target session does not match registered request owner".to_owned(),
-            ));
+        if request.session_id() != expected_session_id {
+            return SaveCancelDelivery::RejectedUnknown(request);
+        }
+        if target_session.session_id() != expected_session_id {
+            return SaveCancelDelivery::Misdelivered {
+                expected_session_id,
+                request,
+            };
         }
         self.pending.remove(&req_id);
-        target_session.cancel_save(request)
+        SaveCancelDelivery::Cancelled(target_session.cancel_save(request))
     }
 
     /// Handles worker channel disconnect or worker panic for a registered `request_id` (AUD-66).

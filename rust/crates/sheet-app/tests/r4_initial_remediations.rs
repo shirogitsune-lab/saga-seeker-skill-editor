@@ -11,9 +11,9 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
 use sheet_app::{
-    AppError, ProcessSaveGate, RecoverySlot, RecoveryStore, SaveCapability, SaveDestination,
-    SaveDispatchDelivery, SaveDispatcher, SaveFailure, SaveOutcome, Session, Sha256Digest,
-    WindowsSaveOps, encode_checkpoint, execute_save, parse_and_verify_checkpoint,
+    AppError, ProcessSaveGate, RecoverySlot, RecoveryStore, SaveCancelDelivery, SaveCapability,
+    SaveDestination, SaveDispatchDelivery, SaveDispatcher, SaveFailure, SaveOutcome, Session,
+    Sha256Digest, WindowsSaveOps, encode_checkpoint, execute_save, parse_and_verify_checkpoint,
 };
 use sheet_core::{
     DEFAULT_MINIMAL_WEBP_ICON, NewSheetInputs, ProfileField, StatusField, StatusRank,
@@ -318,6 +318,121 @@ fn aud_66_multi_session_save_dispatch_misdelivery_and_worker_loss() {
     assert!(!sess_a.can_start_save());
     assert!(!sess_b.can_start_save());
     assert!(sess_a.recovery_retained());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn aud_66_cancel_request_misdelivery_recovery_and_isolation() {
+    let dir = temp_dir("aud66-cancel-misdelivery");
+    let ops = WindowsSaveOps;
+
+    let html_a =
+        Session::create_blank_sheet_html(DEFAULT_MINIMAL_WEBP_ICON, &default_inputs("aud66-ca"))
+            .unwrap();
+    let html_b =
+        Session::create_blank_sheet_html(DEFAULT_MINIMAL_WEBP_ICON, &default_inputs("aud66-cb"))
+            .unwrap();
+    let orig_a = dir.join("orig_a.html");
+    let orig_b = dir.join("orig_b.html");
+    fs::write(&orig_a, &html_a).unwrap();
+    fs::write(&orig_b, &html_b).unwrap();
+
+    let gate = ProcessSaveGate::new();
+    let mut sess_a = Session::open_file(&orig_a, gate.clone(), &ops).unwrap();
+    let mut sess_b = Session::open_file(&orig_b, gate.clone(), &ops).unwrap();
+    sess_a.edit_name("取消対象A編集").unwrap();
+    sess_b.edit_name("継続保存B編集").unwrap();
+
+    let mut dispatcher = SaveDispatcher::new();
+    let cancel_dest_a = dir.join("cancelled_a.html");
+    let save_dest_b = dir.join("saved_b.html");
+
+    let req_a = sess_a
+        .begin_save(&cancel_dest_a, SaveDestination::New)
+        .unwrap();
+    let req_b = sess_b
+        .begin_save(&save_dest_b, SaveDestination::New)
+        .unwrap();
+    dispatcher.register_dispatch(&req_a).unwrap();
+    dispatcher.register_dispatch(&req_b).unwrap();
+    assert_eq!(dispatcher.pending_count(), 2);
+
+    // 1. Misdeliver A's cancel request to B -> MUST return Misdelivered with unconsumed req_a
+    //    AND keep BOTH sessions' legitimate in-flight requests intact!
+    let recovered_req_a = match dispatcher.cancel_registered(&mut sess_b, req_a) {
+        SaveCancelDelivery::Misdelivered {
+            expected_session_id,
+            request,
+        } => {
+            assert_eq!(expected_session_id, sess_a.session_id());
+            request
+        }
+        other => panic!("expected Misdelivered for A's cancel request sent to B, got {other:?}"),
+    };
+    assert!(sess_a.in_flight_request_id().is_some());
+    assert!(sess_b.in_flight_request_id().is_some());
+    assert_eq!(dispatcher.pending_count(), 2);
+
+    // 2. Re-deliver recovered req_a to true owner sess_a -> Cancelled cleanly!
+    match dispatcher.cancel_registered(&mut sess_a, recovered_req_a) {
+        SaveCancelDelivery::Cancelled(Ok(())) => {}
+        other => panic!("expected Cancelled(Ok(())) on true owner sess_a, got {other:?}"),
+    }
+    assert!(sess_a.in_flight_request_id().is_none());
+    assert!(sess_a.can_start_save());
+    assert!(sess_a.dirty());
+    assert_eq!(sess_a.name_value(), Some("取消対象A編集"));
+    assert!(
+        !cancel_dest_a.exists(),
+        "cancelled destination file must NOT be created"
+    );
+    assert_eq!(dispatcher.pending_count(), 1);
+
+    // 3. Unregistered cancel request MUST return RejectedUnknown WITH ownership preserved!
+    let unreg_dest = dir.join("unregistered_a.html");
+    let unreg_req = sess_a
+        .begin_save(&unreg_dest, SaveDestination::New)
+        .unwrap();
+    let returned_unreg = match dispatcher.cancel_registered(&mut sess_a, unreg_req) {
+        SaveCancelDelivery::RejectedUnknown(req) => req,
+        other => panic!("expected RejectedUnknown with ownership preserved, got {other:?}"),
+    };
+    // Because ownership was preserved, sess_a can still cancel it directly and remain healthy!
+    sess_a.cancel_save(returned_unreg).unwrap();
+    assert!(sess_a.in_flight_request_id().is_none());
+    assert!(!unreg_dest.exists());
+
+    // 4. Verify A can now start & complete a new save, AND B's original save completes cleanly.
+    let retry_dest_a = dir.join("retried_a.html");
+    let retry_req_a = sess_a
+        .begin_save(&retry_dest_a, SaveDestination::New)
+        .unwrap();
+    dispatcher.register_dispatch(&retry_req_a).unwrap();
+    let gen_a = sess_a.generation();
+    let res_a = execute_save(retry_req_a, |_| gen_a, &ops);
+    match dispatcher.deliver_result(&mut sess_a, res_a) {
+        SaveDispatchDelivery::Applied(Ok(SaveOutcome::Saved { dest, .. })) => {
+            assert_eq!(dest, retry_dest_a);
+        }
+        other => panic!("expected retried save for sess_a to succeed, got {other:?}"),
+    }
+
+    let gen_b = sess_b.generation();
+    let res_b = execute_save(req_b, |_| gen_b, &ops);
+    match dispatcher.deliver_result(&mut sess_b, res_b) {
+        SaveDispatchDelivery::Applied(Ok(SaveOutcome::Saved { dest, .. })) => {
+            assert_eq!(dest, save_dest_b);
+        }
+        other => panic!("expected original save for sess_b to succeed, got {other:?}"),
+    }
+
+    assert_eq!(dispatcher.pending_count(), 0);
+    assert!(!sess_a.dirty());
+    assert!(!sess_b.dirty());
+    assert!(retry_dest_a.exists());
+    assert!(save_dest_b.exists());
+    assert!(!cancel_dest_a.exists());
 
     let _ = fs::remove_dir_all(&dir);
 }

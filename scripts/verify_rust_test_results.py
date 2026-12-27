@@ -106,7 +106,10 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
     "S4-04": ("s4_04_differential_comparison_markdown_and_new_sheet_against_v230",),
     "S4-05": ("s4_05_session_unsaved_markdown_export_preview_failure_and_save_new_sheet",),
     "S5-01": ("s5_01_windows_junction_identity_and_save_fault_matrix",),
-    "S5-02": ("s5_02_two_generation_recovery_and_t_safe_07b",),
+    "S5-02": (
+        "s5_02_two_generation_recovery_and_t_safe_07b",
+        "aud_83_unreadable_recovery_slot_protection_and_limit",
+    ),
     "S5-03": ("s5_03_settings_migration_hkcu_readonly_and_fallbacks",),
 }
 
@@ -351,6 +354,7 @@ def run_self_test() -> int:
         ("s4_04", "S4-04"),
         ("aud_80", "S4-02"),
         ("s5_02", "S5-02"),
+        ("aud_83", "S5-02"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -359,7 +363,7 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (13/13 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (14/14 cases passed)")
     return 0
 
 

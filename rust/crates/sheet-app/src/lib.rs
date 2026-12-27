@@ -25,8 +25,9 @@ pub use crate::identity::{
 pub use crate::ops::WindowsSaveOps;
 pub use crate::ops::{SaveOps, SaveStage};
 pub use crate::recovery::{
-    MAX_RECOVERY_PAYLOAD_BYTES, RecoveredCheckpoint, RecoverySlot, RecoveryStore,
-    encode_checkpoint, parse_and_verify_checkpoint,
+    MAX_RECOVERY_PAYLOAD_BYTES, RecoveredCheckpoint, RecoveryCorruption, RecoveryScanReport,
+    RecoverySlot, RecoveryStore, SlotState, encode_checkpoint, parse_and_verify_checkpoint,
+    parse_and_verify_checkpoint_detailed,
 };
 pub use crate::session::{
     ERROR_UNABLE_TO_MOVE_REPLACEMENT, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2,
@@ -69,6 +70,11 @@ pub enum AppError {
 
     #[error("could not allocate an unused backup filename in destination directory")]
     BackupAllocationFailed,
+
+    #[error(
+        "recovery slot {slot:?} is unreadable ({reason}); refusing to overwrite unverified generation"
+    )]
+    RecoverySlotUnreadable { slot: RecoverySlot, reason: String },
 }
 
 /// Structured failure outcomes of [`Session::save_as`].

@@ -510,6 +510,122 @@ impl Session {
         )?)
     }
 
+    /// Serializes current unsaved draft fields (`name` and 7 `profile` fields) and writes
+    /// the next alternating recovery generation into `store` (AUD-38 / AUD-82).
+    pub fn save_recovery_checkpoint(
+        &mut self,
+        store: &mut crate::RecoveryStore,
+    ) -> Result<crate::RecoveredCheckpoint, AppError> {
+        let mut lines = vec!["SSSE-DRAFT-1".to_owned()];
+        if let Some(name) = self.name_value() {
+            let escaped =
+                String::from_utf8(sheet_core::encode_script_safe_json_string(name)).expect("utf-8");
+            lines.push(format!("name={escaped}"));
+        }
+        for field in ProfileField::ALL {
+            if let Some(val) = self.profile_value(field) {
+                let escaped = String::from_utf8(sheet_core::encode_script_safe_json_string(val))
+                    .expect("utf-8");
+                lines.push(format!("profile.{}={escaped}", field.json_key()));
+            }
+        }
+        let payload = lines.join("\n");
+        let cp = store.write_next_generation(&payload)?;
+        self.recovery_retained = true;
+        Ok(cp)
+    }
+
+    /// Applies a verified [`RecoveredCheckpoint`] to this session without deleting the
+    /// checkpoint file and while keeping `VerifiedBaseline` unchanged and `dirty` /
+    /// `recovery_retained` active (AUD-38 / AUD-82).
+    pub fn apply_recovered_checkpoint(
+        &mut self,
+        cp: &crate::RecoveredCheckpoint,
+    ) -> Result<(), AppError> {
+        let mut lines = cp.payload.split('\n');
+        if lines.next() != Some("SSSE-DRAFT-1") {
+            return Err(AppError::Io(
+                "unsupported recovery draft payload header".to_owned(),
+            ));
+        }
+        for line in lines {
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(raw_json) = line.strip_prefix("name=") {
+                let val = decode_recovery_json_string(raw_json)?;
+                if self.name_value() != Some(val.as_str()) {
+                    self.edit_name(val)?;
+                }
+            } else if let Some(rest) = line.strip_prefix("profile.")
+                && let Some((key, raw_json)) = rest.split_once('=')
+                && let Some(field) = ProfileField::ALL.into_iter().find(|f| f.json_key() == key)
+            {
+                let val = decode_recovery_json_string(raw_json)?;
+                if self.profile_value(field) != Some(val.as_str()) {
+                    self.edit_profile_field(field, val)?;
+                }
+            }
+        }
+        self.recovery_retained = true;
+        Ok(())
+    }
+
+    /// Reconciles `store` after a save attempt according to AUD-38:
+    /// discards checkpoints ONLY on verified Stage 8 completion with no pending post-publish edits;
+    /// retains checkpoints on save failure, `SaveUncertain`, or delayed/stale save results.
+    pub fn reconcile_recovery_after_save(
+        &mut self,
+        store: &mut crate::RecoveryStore,
+        outcome: &Result<SaveOutcome, SaveFailure>,
+    ) -> Result<(), AppError> {
+        match outcome {
+            Ok(
+                SaveOutcome::Saved { .. }
+                | SaveOutcome::ExternalUpdateDetected { .. }
+                | SaveOutcome::SavedWithBackupDeleteWarning { .. },
+            ) if !self.dirty() && !self.recovery_retained => {
+                store.discard_all()?;
+            }
+            _ => {
+                self.recovery_retained = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Explicitly discards unsaved edits back to `VerifiedBaseline` and deletes recovery checkpoints
+    /// (AUD-38 condition 3).
+    pub fn discard_changes_and_recovery(
+        &mut self,
+        store: &mut crate::RecoveryStore,
+    ) -> Result<(), AppError> {
+        self.current = EditSnapshot {
+            semantic: snapshot_semantic(&self.verified_baseline.sheet),
+            baseline_sha: self.verified_baseline.sha256,
+            draft: CharacterSheetDraft::new(),
+        };
+        self.stale_published_state = None;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.recovery_retained = false;
+        self.generation = self.generation.next();
+        store.discard_all()
+    }
+
+    /// Discards recovery checkpoints on clean close ONLY when all fields match `VerifiedBaseline`
+    /// (`!dirty`) and `SaveCapability::Available` holds (AUD-38 condition 4).
+    pub fn finish_clean_close_recovery(
+        &mut self,
+        store: &mut crate::RecoveryStore,
+    ) -> Result<(), AppError> {
+        if !self.dirty() && self.save_capability() == SaveCapability::Available {
+            self.recovery_retained = false;
+            store.discard_all()?;
+        }
+        Ok(())
+    }
+
     fn commit_edit(&mut self, next: EditSnapshot) {
         self.undo_stack.push(self.current.clone());
         self.redo_stack.clear();
@@ -1509,6 +1625,42 @@ fn rebuild_draft(
         }
     }
     Ok(draft)
+}
+
+fn decode_recovery_json_string(raw: &str) -> Result<String, AppError> {
+    let bytes = raw.as_bytes();
+    if bytes.len() < 2 || bytes[0] != b'"' || bytes[bytes.len() - 1] != b'"' {
+        return Err(AppError::Io("invalid recovery string token".to_owned()));
+    }
+    let inner = &raw[1..raw.len() - 1];
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('"') => out.push('"'),
+            Some('\\') => out.push('\\'),
+            Some('/') => out.push('/'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('b') => out.push('\x08'),
+            Some('f') => out.push('\x0c'),
+            Some('u') => {
+                let hex: String = chars.by_ref().take(4).collect();
+                let code = u32::from_str_radix(&hex, 16)
+                    .map_err(|_| AppError::Io("invalid recovery unicode escape".to_owned()))?;
+                let c = char::from_u32(code)
+                    .ok_or_else(|| AppError::Io("invalid recovery unicode scalar".to_owned()))?;
+                out.push(c);
+            }
+            _ => return Err(AppError::Io("invalid recovery escape sequence".to_owned())),
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

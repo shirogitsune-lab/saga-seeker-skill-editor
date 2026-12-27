@@ -113,6 +113,7 @@ impl ThemePalette {
 /// - Always `false` in `HighContrast` (R2 §4.5: opaque surfaces, no background decoration).
 /// - Always `false` when `pref == BackgroundMode::None`.
 /// - Always `false` when no approved background image asset is available (falls back cleanly to `canvas_bg`).
+#[cfg(test)]
 pub const fn effective_background_enabled(
     theme: ThemeMode,
     pref: BackgroundMode,

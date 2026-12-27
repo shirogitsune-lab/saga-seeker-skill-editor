@@ -10,7 +10,9 @@ use sheet_app::{
     AppSettings, BackgroundMode, LegacyRegistryReader, SettingsStore, StartupDisplayMode, ThemeMode,
 };
 
-use crate::theme::{StatusTone, effective_background_enabled, next_theme};
+#[cfg(test)]
+use crate::theme::effective_background_enabled;
+use crate::theme::{StatusTone, next_theme};
 
 /// Exact fixed v2.3.0 6-tab display order (R2 §4.5).
 pub const V230_TABS: [&str; 6] = [
@@ -151,6 +153,7 @@ impl G1ShellState {
         &self.status_message
     }
 
+    #[cfg(test)]
     pub fn last_settings_error(&self) -> Option<&str> {
         self.last_settings_error.as_deref()
     }
@@ -160,6 +163,7 @@ impl G1ShellState {
         false
     }
 
+    #[cfg(test)]
     pub const fn effective_background_enabled(&self) -> bool {
         effective_background_enabled(
             self.settings.theme,

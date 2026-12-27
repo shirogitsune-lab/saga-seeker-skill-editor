@@ -519,3 +519,412 @@ fn s5_03_settings_migration_hkcu_readonly_and_fallbacks() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+fn aud82_rich_synthetic_html() -> Vec<u8> {
+    concat!(
+        "<!DOCTYPE html>\r\n<html lang=\"ja\">\n<body>\r\n",
+        "<h1 id=\"name-value\">原本A名前</h1>\r\n",
+        "<img id=\"icon-value\" src=\"data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=\">\n",
+        "<section id=\"detail\">\r\n",
+        "  <div class=\"tab-content\" data-tab-key=\"Basic Settings\">基本A</div>\n",
+        "  <div class=\"tab-content\" data-tab-key=\"Appearance\">黒髪</div>\r\n",
+        "  <div class=\"tab-content\" data-tab-key=\"Personality\">冷静</div>\n",
+        "  <div class=\"tab-content\" data-tab-key=\"Speaking Style\">丁寧</div>\r\n",
+        "  <div class=\"tab-content\" data-tab-key=\"Background\">旅人</div>\n",
+        "  <div class=\"tab-content\" data-tab-key=\"Special Skills &amp; Role\">探索</div>\r\n",
+        "  <div class=\"tab-content\" data-tab-key=\"Other Traits\">（未入力）</div>\n",
+        "</section>\r\n",
+        "<ul id=\"abilities-value\">\n",
+        "  <li><span class=\"ability-label\" data-i18n-key=\"Strength\">筋力</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">D</span></li>\r\n",
+        "  <li><span class=\"ability-label\" data-i18n-key=\"Endurance\">耐久力</span><ul class=\"parameter-block\"><li class=\"active\"></li><li></li><li></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">E</span></li>\n",
+        "  <li><span class=\"ability-label\" data-i18n-key=\"Intelligence\">知力</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">C</span></li>\r\n",
+        "  <li><span class=\"ability-label\" data-i18n-key=\"Willpower\">精神力</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li></li><li></li></ul><span class=\"parameter-rank\">B</span></li>\n",
+        "  <li><span class=\"ability-label\" data-i18n-key=\"Agility\">素早さ</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li></li></ul><span class=\"parameter-rank\">A</span></li>\r\n",
+        "  <li><span class=\"ability-label\" data-i18n-key=\"Luck\">運</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li></ul><span class=\"parameter-rank\">S</span></li>\n",
+        "</ul>\r\n",
+        "<ul id=\"skills-value\">",
+        "<li data-skill-id=\"sk1\" data-skill-name=\"剣技\" data-skill-type=\"\" data-skill-description=\"基本斬撃\">剣技</li>",
+        "<li data-skill-id=\"\" data-skill-name=\"空ID技\" data-skill-type=\"\" data-skill-description=\"修復対象\">空ID技</li>",
+        "<li data-skill-id=\"def1\" data-skill-name=\"規定技\" data-skill-type=\"攻撃\" data-skill-description=\"保護対象\">規定技</li>",
+        "<li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li>",
+        "</ul>\n",
+        "<ul id=\"personality-value\"><li>慎重</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li></ul>\r\n",
+        "<ul id=\"memories-value\">",
+        "<li data-memory-id=\"m0\" data-memory-title=\"記憶0\" data-memory-summary=\"s0\" data-memory-location=\"l0\" data-memory-intent=\"i0\" data-memory-outcome=\"o0\" data-memory-tags=\"[&quot;t0&quot;]\">記憶0</li>",
+        "<li data-memory-id=\"m1\" data-memory-title=\"記憶1\" data-memory-summary=\"s1\" data-memory-location=\"l1\" data-memory-intent=\"i1\" data-memory-outcome=\"o1\" data-memory-tags=\"[&quot;t1&quot;]\">記憶1</li>",
+        "<li data-memory-id=\"m2\" data-memory-title=\"記憶2\" data-memory-summary=\"s2\" data-memory-location=\"l2\" data-memory-intent=\"i2\" data-memory-outcome=\"o2\" data-memory-tags=\"[&quot;t2&quot;]\">記憶2</li>",
+        "<li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li>",
+        "</ul>\n",
+        "<script id=\"character-sheet-data\" type=\"application/json\">\r\n",
+        "{\"formatVersion\":\"1.0.0\",\"exportedAt\":\"2026-12-27T00:00:00Z\",\"data\":{",
+        "\"name\":\"原本A名前\",",
+        "\"profile\":{\"basicSettings\":\"基本A\",\"appearance\":\"黒髪\",\"personality\":\"冷静\",\"speechStyle\":\"丁寧\",\"background\":\"旅人\",\"talentsAndRole\":\"探索\",\"otherFeatures\":\"\"},",
+        "\"status\":{\"strength\":\"D\",\"endurance\":\"E\",\"intelligence\":\"C\",\"mentalStrength\":\"B\",\"agility\":\"A\",\"luck\":\"S\",\"charm\":\"E\"},",
+        "\"icon\":{\"mime\":\"image/webp\",\"dataUri\":\"data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=\"},",
+        "\"skills\":[",
+        "{\"id\":\"sk1\",\"name\":\"剣技\",\"type\":\"\",\"key\":\"\",\"description\":\"基本斬撃\"},",
+        "{\"id\":\"\",\"name\":\"空ID技\",\"type\":\"\",\"key\":\"\",\"description\":\"修復対象\"},",
+        "{\"id\":\"def1\",\"name\":\"規定技\",\"type\":\"攻撃\",\"key\":\"def_slash\",\"description\":\"保護対象\"}",
+        "],",
+        "\"personalities\":[{\"id\":1,\"name\":\"慎重\",\"type\":\"長所\",\"karma\":\"+1\"}],",
+        "\"memories\":[",
+        "{\"id\":\"m0\",\"title\":\"記憶0\",\"summary\":\"s0\",\"location\":\"l0\",\"intent\":\"i0\",\"outcome\":\"o0\",\"tags\":[\"t0\"],\"isPlaceholder\":false},",
+        "{\"id\":\"m1\",\"title\":\"記憶1\",\"summary\":\"s1\",\"location\":\"l1\",\"intent\":\"i1\",\"outcome\":\"o1\",\"tags\":[\"t1\"],\"isPlaceholder\":false},",
+        "{\"id\":\"m2\",\"title\":\"記憶2\",\"summary\":\"s2\",\"location\":\"l2\",\"intent\":\"i2\",\"outcome\":\"o2\",\"tags\":[\"t2\"],\"isPlaceholder\":false}",
+        "]",
+        "}}\r\n</script>\r\n</body>\n</html>\r\n"
+    )
+    .as_bytes()
+    .to_vec()
+}
+
+#[test]
+fn aud_82_full_session_edit_recovery_and_baseline_validation() {
+    use sheet_core::{
+        MemoryField, PersonalityKeywordRecord, SkillKind, StatusField, StatusRank,
+        load_character_sheet,
+    };
+
+    // Child-process branch for non-name/non-profile immediate crash after recovery (T-SAFE-07b Cond 1).
+    if let (Ok(sheet_env), Ok(rec_env)) = (
+        std::env::var("SAGA_SEEKER_AUD82_CRASH_SHEET"),
+        std::env::var("SAGA_SEEKER_AUD82_CRASH_REC_DIR"),
+    ) {
+        let ops = WindowsSaveOps;
+        let store = RecoveryStore::open(&rec_env).expect("child open recovery store");
+        let latest = store.scan_latest_valid().expect("child scan latest");
+        let mut sess =
+            Session::open_file(&sheet_env, ProcessSaveGate::new(), &ops).expect("child open sheet");
+        sess.apply_recovered_checkpoint(&latest)
+            .expect("child apply checkpoint");
+        assert!(sess.dirty());
+        assert!(sess.recovery_retained());
+        assert_eq!(sess.name_value(), Some("原本A名前"));
+        assert_eq!(sess.status_rank(StatusField::Strength), Some(StatusRank::S));
+        std::process::exit(73);
+    }
+
+    let dir = temp_dir("aud82-full-recovery");
+    let sheet_dir = dir.join("sheet");
+    fs::create_dir_all(&sheet_dir).unwrap();
+    let ops = WindowsSaveOps;
+
+    let orig_html = aud82_rich_synthetic_html();
+    let orig_path = sheet_dir.join("orig.html");
+    fs::write(&orig_path, &orig_html).unwrap();
+    let orig_sha = Sha256Digest::of(&orig_html);
+
+    // 1. Individual edits across EVERY Session editing API (without changing name/profile for non-name/profile cases).
+    // (a) Name only
+    {
+        let rec_dir = dir.join("rec-name");
+        let mut s = Session::open_file(&orig_path, ProcessSaveGate::new(), &ops).unwrap();
+        s.edit_name("名前単独変更").unwrap();
+        let mut store = RecoveryStore::open(&rec_dir).unwrap();
+        let cp = s.save_recovery_checkpoint(&mut store).unwrap();
+        let mut r = Session::open_file(&orig_path, ProcessSaveGate::new(), &ops).unwrap();
+        r.apply_recovered_checkpoint(&cp).unwrap();
+        assert_eq!(r.name_value(), Some("名前単独変更"));
+        assert!(r.dirty());
+        assert!(r.recovery_retained());
+    }
+
+    // (b) Profile field only
+    {
+        let rec_dir = dir.join("rec-profile");
+        let mut s = Session::open_file(&orig_path, ProcessSaveGate::new(), &ops).unwrap();
+        s.edit_profile_field(ProfileField::Appearance, "銀髪に更新")
+            .unwrap();
+        let mut store = RecoveryStore::open(&rec_dir).unwrap();
+        let cp = s.save_recovery_checkpoint(&mut store).unwrap();
+        let mut r = Session::open_file(&orig_path, ProcessSaveGate::new(), &ops).unwrap();
+        r.apply_recovered_checkpoint(&cp).unwrap();
+        assert_eq!(r.name_value(), Some("原本A名前"));
+        assert_eq!(
+            r.profile_value(ProfileField::Appearance),
+            Some("銀髪に更新")
+        );
+        assert!(r.dirty());
+        assert!(r.recovery_retained());
+    }
+
+    // (c) Status rank ONLY + clean-close retention + real child-process crash (exit 73) + restart recovery
+    {
+        let rec_dir = dir.join("rec-status");
+        let mut s = Session::open_file(&orig_path, ProcessSaveGate::new(), &ops).unwrap();
+        s.edit_status_rank(StatusField::Strength, StatusRank::S)
+            .unwrap();
+        let mut store = RecoveryStore::open(&rec_dir).unwrap();
+        let cp = s.save_recovery_checkpoint(&mut store).unwrap();
+
+        let mut r = Session::open_file(&orig_path, ProcessSaveGate::new(), &ops).unwrap();
+        r.apply_recovered_checkpoint(&cp).unwrap();
+        assert_eq!(r.name_value(), Some("原本A名前"));
+        assert_eq!(r.profile_value(ProfileField::BasicSettings), Some("基本A"));
+        assert_eq!(r.status_rank(StatusField::Strength), Some(StatusRank::S));
+        assert!(r.dirty());
+        assert!(r.recovery_retained());
+        assert_eq!(r.verified_baseline().sha256(), orig_sha);
+        assert_eq!(Sha256Digest::of(&fs::read(&orig_path).unwrap()), orig_sha);
+
+        // Clean close must NOT delete sole checkpoint while unsaved status edit is active.
+        let mut store_close = RecoveryStore::open(&rec_dir).unwrap();
+        r.finish_clean_close_recovery(&mut store_close).unwrap();
+        assert!(store_close.slot_path(cp.slot).exists());
+
+        // Real isolated child process recovers status-only checkpoint and exits immediately (73).
+        let exe = std::env::current_exe().expect("current test exe");
+        let child_status = Command::new(exe)
+            .args([
+                "aud_82_full_session_edit_recovery_and_baseline_validation",
+                "--exact",
+                "--nocapture",
+            ])
+            .env("SAGA_SEEKER_AUD82_CRASH_SHEET", &orig_path)
+            .env("SAGA_SEEKER_AUD82_CRASH_REC_DIR", &rec_dir)
+            .status()
+            .expect("spawn status-only crash child");
+        assert_eq!(child_status.code(), Some(73));
+
+        // Restart again after child crash and recover identical status-only edit.
+        let reopened_store = RecoveryStore::open(&rec_dir).unwrap();
+        let after_crash = reopened_store.scan_latest_valid().unwrap();
+        let mut r2 = Session::open_file(&orig_path, ProcessSaveGate::new(), &ops).unwrap();
+        r2.apply_recovered_checkpoint(&after_crash).unwrap();
+        assert_eq!(r2.status_rank(StatusField::Strength), Some(StatusRank::S));
+        assert!(r2.dirty());
+        assert!(r2.recovery_retained());
+    }
+
+    // (d) Original skill name & description only
+    {
+        let rec_dir = dir.join("rec-skill");
+        let mut s = Session::open_file(&orig_path, ProcessSaveGate::new(), &ops).unwrap();
+        s.edit_original_skill(0, "改・剣技", "強化斬撃", false)
+            .unwrap();
+        let mut store = RecoveryStore::open(&rec_dir).unwrap();
+        let cp = s.save_recovery_checkpoint(&mut store).unwrap();
+        let mut r = Session::open_file(&orig_path, ProcessSaveGate::new(), &ops).unwrap();
+        r.apply_recovered_checkpoint(&cp).unwrap();
+        assert_eq!(r.skills()[0].id.as_deref(), Some("sk1"));
+        assert_eq!(r.skills()[0].name.as_deref(), Some("改・剣技"));
+        assert_eq!(r.skills()[0].description.as_deref(), Some("強化斬撃"));
+        assert!(r.dirty());
+    }
+
+    // (e) Original skill with confirmed ID repair only
+    {
+        let rec_dir = dir.join("rec-skill-repair");
+        let mut s = Session::open_file(&orig_path, ProcessSaveGate::new(), &ops).unwrap();
+        s.edit_original_skill(1, "修復済み技", "ID修復説明", true)
+            .unwrap();
+        let expected_id = s.skills()[1].id.clone();
+        assert_eq!(expected_id.as_deref(), Some("sk2"));
+        assert_eq!(s.skills()[1].kind, SkillKind::Original);
+
+        let mut store = RecoveryStore::open(&rec_dir).unwrap();
+        let cp = s.save_recovery_checkpoint(&mut store).unwrap();
+        let mut r = Session::open_file(&orig_path, ProcessSaveGate::new(), &ops).unwrap();
+        r.apply_recovered_checkpoint(&cp).unwrap();
+        assert_eq!(r.skills()[1].id, expected_id);
+        assert_eq!(r.skills()[1].kind, SkillKind::Original);
+        assert_eq!(r.skills()[1].name.as_deref(), Some("修復済み技"));
+        assert_eq!(r.skills()[1].description.as_deref(), Some("ID修復説明"));
+        assert!(r.dirty());
+    }
+
+    // (f) Personality keywords only
+    {
+        let rec_dir = dir.join("rec-personalities");
+        let mut s = Session::open_file(&orig_path, ProcessSaveGate::new(), &ops).unwrap();
+        let new_p = vec![
+            PersonalityKeywordRecord {
+                id: 1,
+                name: "慎重".to_owned(),
+                keyword_type: "長所".to_owned(),
+                karma: "+1".to_owned(),
+            },
+            PersonalityKeywordRecord {
+                id: 2,
+                name: "勇敢".to_owned(),
+                keyword_type: "長所".to_owned(),
+                karma: "+1".to_owned(),
+            },
+        ];
+        s.set_personalities(new_p.clone()).unwrap();
+        let mut store = RecoveryStore::open(&rec_dir).unwrap();
+        let cp = s.save_recovery_checkpoint(&mut store).unwrap();
+        let mut r = Session::open_file(&orig_path, ProcessSaveGate::new(), &ops).unwrap();
+        r.apply_recovered_checkpoint(&cp).unwrap();
+        assert_eq!(r.personalities(), new_p.as_slice());
+        assert!(r.dirty());
+    }
+
+    // (g) Memory body edit + memory reorder only
+    {
+        let rec_dir = dir.join("rec-memories");
+        let mut s = Session::open_file(&orig_path, ProcessSaveGate::new(), &ops).unwrap();
+        s.edit_memory_field(2, MemoryField::Title, "記憶2・改")
+            .unwrap();
+        s.edit_memory_field(2, MemoryField::Summary, "要約2・改")
+            .unwrap();
+        s.move_memory(2, 0).unwrap();
+        let mut store = RecoveryStore::open(&rec_dir).unwrap();
+        let cp = s.save_recovery_checkpoint(&mut store).unwrap();
+        let mut r = Session::open_file(&orig_path, ProcessSaveGate::new(), &ops).unwrap();
+        r.apply_recovered_checkpoint(&cp).unwrap();
+        let ids: Vec<&str> = r.memories().iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["m2", "m0", "m1"]);
+        assert_eq!(r.memories()[0].title, "記憶2・改");
+        assert_eq!(r.memories()[0].summary, "要約2・改");
+        assert!(r.dirty());
+    }
+
+    // 2. Combined multi-section edit -> recover -> save_as -> reload -> HTML & JSON match!
+    {
+        let rec_dir = dir.join("rec-combined");
+        let mut s = Session::open_file(&orig_path, ProcessSaveGate::new(), &ops).unwrap();
+        s.edit_name("複合復旧キャラ").unwrap();
+        s.edit_profile_field(ProfileField::Background, "複合背景")
+            .unwrap();
+        s.edit_status_rank(StatusField::Intelligence, StatusRank::S)
+            .unwrap();
+        s.edit_original_skill(0, "複合剣技", "複合説明", false)
+            .unwrap();
+        s.edit_original_skill(1, "複合修復技", "修復後説明", true)
+            .unwrap();
+        s.set_personalities(vec![
+            PersonalityKeywordRecord {
+                id: 10,
+                name: "誠実".to_owned(),
+                keyword_type: "長所".to_owned(),
+                karma: "+1".to_owned(),
+            },
+            PersonalityKeywordRecord {
+                id: 11,
+                name: "頑固".to_owned(),
+                keyword_type: "短所".to_owned(),
+                karma: "-1".to_owned(),
+            },
+        ])
+        .unwrap();
+        s.edit_memory_field(1, MemoryField::Outcome, "複合結末")
+            .unwrap();
+        s.move_memory(1, 0).unwrap();
+
+        let mut store = RecoveryStore::open(&rec_dir).unwrap();
+        let cp = s.save_recovery_checkpoint(&mut store).unwrap();
+
+        let mut r = Session::open_file(&orig_path, ProcessSaveGate::new(), &ops).unwrap();
+        r.apply_recovered_checkpoint(&cp).unwrap();
+        assert!(r.dirty());
+        assert!(r.recovery_retained());
+        assert_eq!(r.name_value(), Some("複合復旧キャラ"));
+        assert_eq!(r.profile_value(ProfileField::Background), Some("複合背景"));
+        assert_eq!(
+            r.status_rank(StatusField::Intelligence),
+            Some(StatusRank::S)
+        );
+        assert_eq!(r.skills()[0].name.as_deref(), Some("複合剣技"));
+        assert_eq!(r.skills()[1].id.as_deref(), Some("sk2"));
+        assert_eq!(r.skills()[1].kind, SkillKind::Original);
+        assert_eq!(r.personalities().len(), 2);
+        assert_eq!(r.personalities()[0].name, "誠実");
+        assert_eq!(r.memories()[0].id, "m1");
+        assert_eq!(r.memories()[0].outcome, "複合結末");
+
+        // Save recovered state to new destination and verify reloaded HTML & JSON match.
+        let saved_path = sheet_dir.join("recovered-saved.html");
+        let outcome = r.save_as(&saved_path, &SaveDestination::New, &ops);
+        assert!(outcome.is_ok(), "save recovered state failed: {outcome:?}");
+        r.reconcile_recovery_after_save(&mut store, &outcome)
+            .unwrap();
+        assert!(!r.dirty());
+        assert!(!r.recovery_retained());
+        assert!(store.scan_latest_valid().is_none());
+
+        let saved_bytes = fs::read(&saved_path).unwrap();
+        let reloaded = load_character_sheet(saved_bytes.clone()).unwrap();
+        assert_eq!(reloaded.name_value(), Some("複合復旧キャラ"));
+        assert_eq!(
+            reloaded.profile_value(ProfileField::Background),
+            Some("複合背景")
+        );
+        assert_eq!(
+            reloaded.status_rank(StatusField::Intelligence),
+            Some(StatusRank::S)
+        );
+        assert_eq!(reloaded.skills()[0].name.as_deref(), Some("複合剣技"));
+        assert_eq!(reloaded.skills()[1].id.as_deref(), Some("sk2"));
+        assert_eq!(reloaded.personalities().len(), 2);
+        assert_eq!(reloaded.personalities()[1].keyword.name, "頑固");
+        assert_eq!(reloaded.memories()[0].record.id, "m1");
+        assert_eq!(reloaded.memories()[0].record.outcome, "複合結末");
+        let saved_text = String::from_utf8_lossy(&saved_bytes);
+        assert!(saved_text.contains("data-skill-id=\"sk2\""));
+        assert!(saved_text.contains("data-memory-outcome=\"複合結末\""));
+        assert_eq!(Sha256Digest::of(&fs::read(&orig_path).unwrap()), orig_sha);
+    }
+
+    // 3. Baseline mismatch (different / externally updated original), legacy SSSE-DRAFT-1 rejection,
+    //    and atomic rejection on mid-payload invalid field (preserving live state & valid checkpoint).
+    {
+        let rec_dir = dir.join("rec-validation");
+        let mut s = Session::open_file(&orig_path, ProcessSaveGate::new(), &ops).unwrap();
+        s.edit_status_rank(StatusField::Luck, StatusRank::E)
+            .unwrap();
+        let mut store = RecoveryStore::open(&rec_dir).unwrap();
+        let cp = s.save_recovery_checkpoint(&mut store).unwrap();
+
+        // (a) Different sheet / externally updated original MUST be rejected without mutating Session.
+        let other_path = sheet_dir.join("other.html");
+        let other_html =
+            Session::create_blank_sheet_html(DEFAULT_MINIMAL_WEBP_ICON, &default_inputs()).unwrap();
+        fs::write(&other_path, &other_html).unwrap();
+        let mut other_sess = Session::open_file(&other_path, ProcessSaveGate::new(), &ops).unwrap();
+        let gen_before = other_sess.generation();
+        assert!(other_sess.apply_recovered_checkpoint(&cp).is_err());
+        assert!(!other_sess.dirty());
+        assert!(!other_sess.recovery_retained());
+        assert_eq!(other_sess.generation(), gen_before);
+        assert!(store.slot_path(cp.slot).exists());
+
+        // (b) Legacy SSSE-DRAFT-1 lacks baseline_sha256 -> explicitly rejected without mutating Session.
+        let legacy_cp = sheet_app::RecoveredCheckpoint {
+            slot: RecoverySlot::Slot0,
+            generation: 1,
+            payload: "SSSE-DRAFT-1\nname=\"旧形式\"".to_owned(),
+            sha256: Sha256Digest::of(
+                b"SSSE-DRAFT-1\nname=\"\xe6\x97\xa7\xe5\xbd\xa2\xe5\xbc\x8f\"",
+            ),
+        };
+        let mut target = Session::open_file(&orig_path, ProcessSaveGate::new(), &ops).unwrap();
+        let gen_t = target.generation();
+        assert!(target.apply_recovered_checkpoint(&legacy_cp).is_err());
+        assert_eq!(target.name_value(), Some("原本A名前"));
+        assert!(!target.dirty());
+        assert_eq!(target.generation(), gen_t);
+
+        // (c) Partially corrupt SSSE-DRAFT-2 (valid baseline + valid name edit, then invalid status rank):
+        //     MUST fail atomically without applying the earlier name edit!
+        let bad_payload = cp
+            .payload
+            .replace("name=\"原本A名前\"", "name=\"途中変更\"")
+            .replace("status.luck=E", "status.luck=INVALID_RANK");
+        let bad_cp = sheet_app::RecoveredCheckpoint {
+            slot: cp.slot,
+            generation: cp.generation,
+            sha256: Sha256Digest::of(bad_payload.as_bytes()),
+            payload: bad_payload,
+        };
+        assert!(target.apply_recovered_checkpoint(&bad_cp).is_err());
+        assert_eq!(target.name_value(), Some("原本A名前"));
+        assert_eq!(target.status_rank(StatusField::Luck), Some(StatusRank::S));
+        assert!(!target.dirty());
+        assert!(!target.recovery_retained());
+        assert_eq!(target.generation(), gen_t);
+        assert!(store.slot_path(cp.slot).exists());
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

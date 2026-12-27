@@ -510,62 +510,467 @@ impl Session {
         )?)
     }
 
-    /// Serializes current unsaved draft fields (`name` and 7 `profile` fields) and writes
-    /// the next alternating recovery generation into `store` (AUD-38 / AUD-82).
+    /// Serializes all `Session`-editable draft state (`name`, 7 `profile` fields, 6 `status`
+    /// ranks, `skills` including confirmed ID repairs, `personalities`, and `memories` including
+    /// order and tags) pinned to `VerifiedBaseline`'s SHA-256 (`SSSE-DRAFT-2`), and writes the
+    /// next alternating recovery generation into `store` (AUD-38 / AUD-82).
+    ///
+    /// Note: Sections without `Session` editing APIs (`icon`, `subIcons`, `voiceId`, skill
+    /// reorder, and protected default-skill replacement) are outside current `Session` recovery
+    /// scope and remain unchanged from `VerifiedBaseline`.
     pub fn save_recovery_checkpoint(
         &mut self,
         store: &mut crate::RecoveryStore,
     ) -> Result<crate::RecoveredCheckpoint, AppError> {
-        let mut lines = vec!["SSSE-DRAFT-1".to_owned()];
-        if let Some(name) = self.name_value() {
-            let escaped =
-                String::from_utf8(sheet_core::encode_script_safe_json_string(name)).expect("utf-8");
-            lines.push(format!("name={escaped}"));
-        }
+        let baseline = self.verified_baseline.sheet();
+        let mut lines = vec![
+            "SSSE-DRAFT-2".to_owned(),
+            format!("baseline_sha256={}", self.verified_baseline.sha256.to_hex()),
+            format!(
+                "name={}",
+                encode_recovery_opt_str(self.current.semantic.name.as_deref())
+            ),
+        ];
         for field in ProfileField::ALL {
-            if let Some(val) = self.profile_value(field) {
-                let escaped = String::from_utf8(sheet_core::encode_script_safe_json_string(val))
-                    .expect("utf-8");
-                lines.push(format!("profile.{}={escaped}", field.json_key()));
+            if let Some(val) = self.current.semantic.profile.get(&field) {
+                lines.push(format!(
+                    "profile.{}={}",
+                    field.json_key(),
+                    encode_recovery_str(val)
+                ));
             }
         }
+        for field in StatusField::ALL {
+            if let Some(rank) = self.current.semantic.status.get(&field) {
+                lines.push(format!("status.{}={}", field.json_key(), rank.as_str()));
+            }
+        }
+
+        let base_skills = baseline.skills();
+        lines.push(format!(
+            "skills.count={}",
+            self.current.semantic.skills.len()
+        ));
+        for (idx, skill) in self.current.semantic.skills.iter().enumerate() {
+            let repaired = base_skills
+                .get(idx)
+                .is_some_and(|b| b.classification.needs_id_repair)
+                && skill.kind == SkillKind::Original;
+            lines.push(format!(
+                "skill.{idx}.id={}",
+                encode_recovery_opt_str(skill.id.as_deref())
+            ));
+            lines.push(format!(
+                "skill.{idx}.kind={}",
+                skill_kind_to_str(skill.kind)
+            ));
+            lines.push(format!(
+                "skill.{idx}.name={}",
+                encode_recovery_opt_str(skill.name.as_deref())
+            ));
+            lines.push(format!(
+                "skill.{idx}.description={}",
+                encode_recovery_opt_str(skill.description.as_deref())
+            ));
+            lines.push(format!("skill.{idx}.repaired={repaired}"));
+        }
+
+        lines.push(format!(
+            "personalities.count={}",
+            self.current.semantic.personalities.len()
+        ));
+        for (idx, p) in self.current.semantic.personalities.iter().enumerate() {
+            lines.push(format!("personality.{idx}.id={}", p.id));
+            lines.push(format!(
+                "personality.{idx}.name={}",
+                encode_recovery_str(&p.name)
+            ));
+            lines.push(format!(
+                "personality.{idx}.keyword_type={}",
+                encode_recovery_str(&p.keyword_type)
+            ));
+            lines.push(format!(
+                "personality.{idx}.karma={}",
+                encode_recovery_str(&p.karma)
+            ));
+        }
+
+        lines.push(format!(
+            "memories.count={}",
+            self.current.semantic.memories.len()
+        ));
+        for (idx, m) in self.current.semantic.memories.iter().enumerate() {
+            lines.push(format!("memory.{idx}.placeholder={}", m.is_placeholder));
+            lines.push(format!("memory.{idx}.id={}", encode_recovery_str(&m.id)));
+            lines.push(format!(
+                "memory.{idx}.title={}",
+                encode_recovery_str(&m.title)
+            ));
+            lines.push(format!(
+                "memory.{idx}.summary={}",
+                encode_recovery_str(&m.summary)
+            ));
+            lines.push(format!(
+                "memory.{idx}.location={}",
+                encode_recovery_str(&m.location)
+            ));
+            lines.push(format!(
+                "memory.{idx}.intent={}",
+                encode_recovery_str(&m.intent)
+            ));
+            lines.push(format!(
+                "memory.{idx}.outcome={}",
+                encode_recovery_str(&m.outcome)
+            ));
+            lines.push(format!("memory.{idx}.tags.count={}", m.tags.len()));
+            for (t_idx, tag) in m.tags.iter().enumerate() {
+                lines.push(format!(
+                    "memory.{idx}.tag.{t_idx}={}",
+                    encode_recovery_str(tag)
+                ));
+            }
+        }
+
         let payload = lines.join("\n");
         let cp = store.write_next_generation(&payload)?;
         self.recovery_retained = true;
         Ok(cp)
     }
 
-    /// Applies a verified [`RecoveredCheckpoint`] to this session without deleting the
-    /// checkpoint file and while keeping `VerifiedBaseline` unchanged and `dirty` /
-    /// `recovery_retained` active (AUD-38 / AUD-82).
+    /// Atomically validates and applies a verified [`RecoveredCheckpoint`] (`SSSE-DRAFT-2`) to
+    /// this session without deleting the checkpoint file, keeping `VerifiedBaseline` unchanged.
+    ///
+    /// Rejects legacy `SSSE-DRAFT-1` (lacks `baseline_sha256` and only recorded `name`/`profile`),
+    /// baseline SHA-256 mismatches (different sheet or externally updated original), unknown/corrupt
+    /// fields, and invalid edits BEFORE mutating any live session state (AUD-38 / AUD-82).
     pub fn apply_recovered_checkpoint(
         &mut self,
         cp: &crate::RecoveredCheckpoint,
     ) -> Result<(), AppError> {
         let mut lines = cp.payload.split('\n');
-        if lines.next() != Some("SSSE-DRAFT-1") {
-            return Err(AppError::Io(
-                "unsupported recovery draft payload header".to_owned(),
-            ));
+        match lines.next() {
+            Some("SSSE-DRAFT-2") => {}
+            Some("SSSE-DRAFT-1") => {
+                return Err(AppError::Io(
+                    "legacy SSSE-DRAFT-1 recovery payload lacks baseline_sha256 and only recorded name/profile; refusing unverified partial recovery".to_owned(),
+                ));
+            }
+            _ => {
+                return Err(AppError::Io(
+                    "unsupported recovery draft payload header".to_owned(),
+                ));
+            }
         }
+
+        let mut kv: BTreeMap<&str, &str> = BTreeMap::new();
         for line in lines {
             if line.is_empty() {
                 continue;
             }
-            if let Some(raw_json) = line.strip_prefix("name=") {
-                let val = decode_recovery_json_string(raw_json)?;
-                if self.name_value() != Some(val.as_str()) {
-                    self.edit_name(val)?;
-                }
-            } else if let Some(rest) = line.strip_prefix("profile.")
-                && let Some((key, raw_json)) = rest.split_once('=')
-                && let Some(field) = ProfileField::ALL.into_iter().find(|f| f.json_key() == key)
-            {
-                let val = decode_recovery_json_string(raw_json)?;
-                if self.profile_value(field) != Some(val.as_str()) {
-                    self.edit_profile_field(field, val)?;
+            let (k, v) = line
+                .split_once('=')
+                .ok_or_else(|| AppError::Io(format!("malformed recovery draft line: {line}")))?;
+            if kv.insert(k, v).is_some() {
+                return Err(AppError::Io(format!("duplicate recovery draft key: {k}")));
+            }
+        }
+
+        fn take<'a>(map: &mut BTreeMap<&str, &'a str>, key: &str) -> Result<&'a str, AppError> {
+            map.remove(key)
+                .ok_or_else(|| AppError::Io(format!("missing recovery draft key: {key}")))
+        }
+
+        // 1. Verify baseline SHA-256 pin before accepting any field.
+        let baseline_hex = take(&mut kv, "baseline_sha256")?;
+        if baseline_hex.len() != 64 || !baseline_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(AppError::Io(
+                "invalid baseline_sha256 in recovery draft".to_owned(),
+            ));
+        }
+        let expected_hex = self.verified_baseline.sha256.to_hex();
+        if !baseline_hex.eq_ignore_ascii_case(&expected_hex) {
+            return Err(AppError::Io(
+                "recovery checkpoint baseline_sha256 does not match current sheet baseline"
+                    .to_owned(),
+            ));
+        }
+
+        // 2. Parse all fields strictly into staged structures.
+        let parsed_name = decode_recovery_opt_str(take(&mut kv, "name")?)?;
+
+        let mut parsed_profile: BTreeMap<ProfileField, String> = BTreeMap::new();
+        for field in ProfileField::ALL {
+            let key = format!("profile.{}", field.json_key());
+            if let Some(raw) = kv.remove(key.as_str()) {
+                parsed_profile.insert(field, decode_recovery_json_string(raw)?);
+            }
+        }
+
+        let mut parsed_status: BTreeMap<StatusField, StatusRank> = BTreeMap::new();
+        for field in StatusField::ALL {
+            let key = format!("status.{}", field.json_key());
+            if let Some(raw) = kv.remove(key.as_str()) {
+                let rank = StatusRank::parse(raw).ok_or_else(|| {
+                    AppError::Io(format!("invalid status rank '{raw}' for {key}"))
+                })?;
+                parsed_status.insert(field, rank);
+            }
+        }
+
+        let skills_count: usize = take(&mut kv, "skills.count")?
+            .parse()
+            .map_err(|_| AppError::Io("invalid skills.count in recovery draft".to_owned()))?;
+        let mut parsed_skills: Vec<(SkillSnapshot, bool)> = Vec::with_capacity(skills_count);
+        for idx in 0..skills_count {
+            let id = decode_recovery_opt_str(take(&mut kv, &format!("skill.{idx}.id"))?)?;
+            let kind = parse_skill_kind(take(&mut kv, &format!("skill.{idx}.kind"))?)?;
+            let name = decode_recovery_opt_str(take(&mut kv, &format!("skill.{idx}.name"))?)?;
+            let description =
+                decode_recovery_opt_str(take(&mut kv, &format!("skill.{idx}.description"))?)?;
+            let repaired = parse_recovery_bool(take(&mut kv, &format!("skill.{idx}.repaired"))?)?;
+            parsed_skills.push((
+                SkillSnapshot {
+                    id,
+                    name,
+                    description,
+                    kind,
+                },
+                repaired,
+            ));
+        }
+
+        let personalities_count: usize =
+            take(&mut kv, "personalities.count")?.parse().map_err(|_| {
+                AppError::Io("invalid personalities.count in recovery draft".to_owned())
+            })?;
+        let mut parsed_personalities: Vec<PersonalityKeywordRecord> =
+            Vec::with_capacity(personalities_count);
+        for idx in 0..personalities_count {
+            let id: i64 = take(&mut kv, &format!("personality.{idx}.id"))?
+                .parse()
+                .map_err(|_| AppError::Io(format!("invalid personality.{idx}.id")))?;
+            let name =
+                decode_recovery_json_string(take(&mut kv, &format!("personality.{idx}.name"))?)?;
+            let keyword_type = decode_recovery_json_string(take(
+                &mut kv,
+                &format!("personality.{idx}.keyword_type"),
+            )?)?;
+            let karma =
+                decode_recovery_json_string(take(&mut kv, &format!("personality.{idx}.karma"))?)?;
+            parsed_personalities.push(PersonalityKeywordRecord {
+                id,
+                name,
+                keyword_type,
+                karma,
+            });
+        }
+
+        let memories_count: usize = take(&mut kv, "memories.count")?
+            .parse()
+            .map_err(|_| AppError::Io("invalid memories.count in recovery draft".to_owned()))?;
+        let mut parsed_memories: Vec<MemoryRecord> = Vec::with_capacity(memories_count);
+        for idx in 0..memories_count {
+            let is_placeholder =
+                parse_recovery_bool(take(&mut kv, &format!("memory.{idx}.placeholder"))?)?;
+            let id = decode_recovery_json_string(take(&mut kv, &format!("memory.{idx}.id"))?)?;
+            let title =
+                decode_recovery_json_string(take(&mut kv, &format!("memory.{idx}.title"))?)?;
+            let summary =
+                decode_recovery_json_string(take(&mut kv, &format!("memory.{idx}.summary"))?)?;
+            let location =
+                decode_recovery_json_string(take(&mut kv, &format!("memory.{idx}.location"))?)?;
+            let intent =
+                decode_recovery_json_string(take(&mut kv, &format!("memory.{idx}.intent"))?)?;
+            let outcome =
+                decode_recovery_json_string(take(&mut kv, &format!("memory.{idx}.outcome"))?)?;
+            let tags_count: usize = take(&mut kv, &format!("memory.{idx}.tags.count"))?
+                .parse()
+                .map_err(|_| AppError::Io(format!("invalid memory.{idx}.tags.count")))?;
+            let mut tags = Vec::with_capacity(tags_count);
+            for t_idx in 0..tags_count {
+                let tag = decode_recovery_json_string(take(
+                    &mut kv,
+                    &format!("memory.{idx}.tag.{t_idx}"),
+                )?)?;
+                tags.push(tag);
+            }
+            parsed_memories.push(MemoryRecord {
+                id,
+                title,
+                summary,
+                location,
+                intent,
+                outcome,
+                tags,
+                is_placeholder,
+            });
+        }
+
+        if let Some((unknown_key, _)) = kv.into_iter().next() {
+            return Err(AppError::Io(format!(
+                "unknown or out-of-range recovery draft key: {unknown_key}"
+            )));
+        }
+
+        // 3. Stage full CharacterSheetDraft and SemanticState against VerifiedBaseline;
+        //    validate everything before mutating live Session state.
+        let baseline = self.verified_baseline.sheet();
+        let mut draft = CharacterSheetDraft::new();
+        let mut staged_semantic = snapshot_semantic(baseline);
+
+        if parsed_name != staged_semantic.name {
+            let Some(new_name) = parsed_name else {
+                return Err(AppError::Core(CoreError::InvalidEdit(
+                    "cannot clear required name field during recovery".to_owned(),
+                )));
+            };
+            draft.set_name(baseline, new_name.clone())?;
+            staged_semantic.name = Some(new_name);
+        }
+
+        for (field, val) in &parsed_profile {
+            if staged_semantic.profile.get(field) != Some(val) {
+                draft.set_profile_field(baseline, *field, val.clone())?;
+                staged_semantic.profile.insert(*field, val.clone());
+            }
+        }
+
+        for (field, rank) in &parsed_status {
+            if staged_semantic.status.get(field) != Some(rank) {
+                draft.set_status_rank(baseline, *field, *rank)?;
+                staged_semantic.status.insert(*field, *rank);
+            }
+        }
+
+        let base_skills = baseline.skills();
+        if parsed_skills.len() != base_skills.len() {
+            return Err(AppError::Core(CoreError::InvalidEdit(
+                "recovery skill count does not match baseline".to_owned(),
+            )));
+        }
+        // Apply repaired skill slots in ascending numeric skN order so multi-slot ID repairs
+        // reproduce the exact allocated IDs deterministically.
+        let mut skill_indices: Vec<usize> = (0..parsed_skills.len()).collect();
+        skill_indices.sort_by_key(|&idx| {
+            let (ref snap, repaired) = parsed_skills[idx];
+            let sk_num = snap
+                .id
+                .as_deref()
+                .and_then(|s| s.strip_prefix("sk"))
+                .and_then(|n| n.parse::<u64>().ok())
+                .unwrap_or(u64::MAX);
+            (!repaired, sk_num, idx)
+        });
+        for idx in skill_indices {
+            let (ref target, repaired) = parsed_skills[idx];
+            let base = &base_skills[idx];
+            let changed = base.id != target.id
+                || base.classification.kind != target.kind
+                || base.name != target.name
+                || base.description != target.description;
+            if !changed {
+                continue;
+            }
+            let name_str = target.name.as_deref().ok_or_else(|| {
+                AppError::Core(CoreError::InvalidEdit(format!(
+                    "recovered skill {idx} is missing name"
+                )))
+            })?;
+            let desc_str = target.description.as_deref().ok_or_else(|| {
+                AppError::Core(CoreError::InvalidEdit(format!(
+                    "recovered skill {idx} is missing description"
+                )))
+            })?;
+            draft.edit_original_skill(baseline, idx, name_str, desc_str, repaired)?;
+            let eff_id = draft.effective_skill_id(baseline, idx).map(str::to_owned);
+            let eff_kind = draft.effective_skill_kind(baseline, idx);
+            if eff_id != target.id || eff_kind != Some(target.kind) {
+                return Err(AppError::Core(CoreError::InvalidEdit(format!(
+                    "recovered skill {idx} effective id/kind mismatch (expected {:?}/{:?}, got {:?}/{:?})",
+                    target.id, target.kind, eff_id, eff_kind
+                ))));
+            }
+            if let Some(slot) = staged_semantic.skills.get_mut(idx) {
+                slot.id = eff_id;
+                slot.kind = target.kind;
+                slot.name = Some(name_str.to_owned());
+                slot.description = Some(desc_str.to_owned());
+            }
+        }
+
+        if parsed_personalities != staged_semantic.personalities {
+            draft.set_personalities(baseline, parsed_personalities.clone())?;
+            staged_semantic.personalities = parsed_personalities;
+        }
+
+        if parsed_memories != staged_semantic.memories {
+            let mut working = staged_semantic.memories.clone();
+            if working.len() != parsed_memories.len() {
+                return Err(AppError::Core(CoreError::InvalidEdit(
+                    "recovery memory count does not match baseline".to_owned(),
+                )));
+            }
+            for (pos, target) in parsed_memories.iter().enumerate() {
+                let src_pos = (pos..working.len())
+                    .find(|&i| {
+                        if target.is_placeholder {
+                            working[i].is_placeholder
+                        } else {
+                            !working[i].is_placeholder && working[i].id == target.id
+                        }
+                    })
+                    .ok_or_else(|| {
+                        AppError::Core(CoreError::InvalidEdit(format!(
+                            "cannot locate recovered memory '{}' in baseline",
+                            target.id
+                        )))
+                    })?;
+                if src_pos != pos {
+                    draft.move_memory(baseline, src_pos, pos)?;
+                    let item = working.remove(src_pos);
+                    working.insert(pos, item);
                 }
             }
+            const ALL_MEM_FIELDS: [MemoryField; 5] = [
+                MemoryField::Title,
+                MemoryField::Summary,
+                MemoryField::Location,
+                MemoryField::Intent,
+                MemoryField::Outcome,
+            ];
+            for (pos, target) in parsed_memories.iter().enumerate() {
+                if !working[pos].is_placeholder && !target.is_placeholder {
+                    for field in ALL_MEM_FIELDS {
+                        if working[pos].field_value(field) != target.field_value(field) {
+                            draft.set_memory_field(
+                                baseline,
+                                pos,
+                                field,
+                                target.field_value(field).to_owned(),
+                            )?;
+                        }
+                    }
+                    if working[pos].tags != target.tags {
+                        draft.set_memory_tags(baseline, pos, target.tags.clone())?;
+                    }
+                }
+            }
+            staged_semantic.memories = parsed_memories;
+        }
+
+        // Verify the staged draft renders cleanly before committing.
+        if draft != CharacterSheetDraft::new() {
+            let _ = render_and_verify(baseline, &draft)?;
+        }
+
+        // 4. Commit atomically.
+        let next = EditSnapshot {
+            semantic: staged_semantic,
+            baseline_sha: self.verified_baseline.sha256,
+            draft,
+        };
+        if next.semantic != self.current.semantic {
+            self.commit_edit(next);
         }
         self.recovery_retained = true;
         Ok(())
@@ -1065,12 +1470,21 @@ where
             )));
         }
     };
-    if Sha256Digest::of(&temp_bytes) != rendered_sha || load_character_sheet(temp_bytes).is_err() {
+    if Sha256Digest::of(&temp_bytes) != rendered_sha {
         let _ = ops.remove_file(&temp_path);
         return Err(SaveFailure::PrePublishAborted(
             "temp file reload verification failed".to_owned(),
         ));
     }
+    let expected_sheet = match load_character_sheet(temp_bytes) {
+        Ok(s) => s,
+        Err(_) => {
+            let _ = ops.remove_file(&temp_path);
+            return Err(SaveFailure::PrePublishAborted(
+                "temp file reload verification failed".to_owned(),
+            ));
+        }
+    };
 
     // Stage 7: Final pre-publish re-check (shared gate, real SessionGeneration, original pin, destination state).
     ops.on_stage(SaveStage::BeforePublish);
@@ -1209,7 +1623,7 @@ where
         }
     };
     if !diagnostics_match_expected(
-        request.baseline_sheet.diagnostic_baseline(),
+        expected_sheet.diagnostic_baseline(),
         reloaded_sheet.diagnostic_baseline(),
     ) {
         return Err(enter_uncertain(
@@ -1625,6 +2039,54 @@ fn rebuild_draft(
         }
     }
     Ok(draft)
+}
+
+fn encode_recovery_str(s: &str) -> String {
+    String::from_utf8(sheet_core::encode_script_safe_json_string(s)).expect("utf-8")
+}
+
+fn encode_recovery_opt_str(s: Option<&str>) -> String {
+    match s {
+        Some(v) => encode_recovery_str(v),
+        None => "null".to_owned(),
+    }
+}
+
+fn decode_recovery_opt_str(raw: &str) -> Result<Option<String>, AppError> {
+    if raw == "null" {
+        Ok(None)
+    } else {
+        decode_recovery_json_string(raw).map(Some)
+    }
+}
+
+fn skill_kind_to_str(kind: SkillKind) -> &'static str {
+    match kind {
+        SkillKind::Unknown => "Unknown",
+        SkillKind::EmptySlot => "EmptySlot",
+        SkillKind::Default => "Default",
+        SkillKind::Original => "Original",
+        SkillKind::OriginalNeedsIdRepair => "OriginalNeedsIdRepair",
+    }
+}
+
+fn parse_skill_kind(raw: &str) -> Result<SkillKind, AppError> {
+    match raw {
+        "Unknown" => Ok(SkillKind::Unknown),
+        "EmptySlot" => Ok(SkillKind::EmptySlot),
+        "Default" => Ok(SkillKind::Default),
+        "Original" => Ok(SkillKind::Original),
+        "OriginalNeedsIdRepair" => Ok(SkillKind::OriginalNeedsIdRepair),
+        _ => Err(AppError::Io(format!("invalid skill kind: {raw}"))),
+    }
+}
+
+fn parse_recovery_bool(raw: &str) -> Result<bool, AppError> {
+    match raw {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(AppError::Io(format!("invalid recovery bool: {raw}"))),
+    }
 }
 
 fn decode_recovery_json_string(raw: &str) -> Result<String, AppError> {

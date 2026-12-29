@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self';">
+  <title>Saga &amp; Seeker Character Sheet Editor Web (GPUI Kit Plan 1 試作)</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #eaf1f8;
+      font-family: system-ui, "Yu Gothic UI", "Meiryo", sans-serif;
+    }
+    #ssse-web-bar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 32px;
+      z-index: 9999;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 12px;
+      background: #18212b;
+      color: #e6edf3;
+      font-size: 12px;
+      box-sizing: border-box;
+    }
+    #ssse-web-bar button {
+      margin-left: 8px;
+      padding: 2px 8px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    canvas {
+      position: fixed !important;
+      top: 32px !important;
+      left: 0 !important;
+      width: 100vw !important;
+      height: calc(100vh - 32px) !important;
+    }
+  </style>
+</head>
+<body>
+  <div id="ssse-web-bar">
+    <span id="ssse-web-status">Saga &amp; Seeker キャラクターシートエディタ Web（GPUI Kit Wasm 試作／起動中…）</span>
+    <div>
+      <input id="html-file-input" type="file" accept=".html,.htm" style="display:none">
+      <button id="btn-web-open" type="button">HTMLを開く…</button>
+      <button id="btn-web-download" type="button">別名ダウンロード</button>
+      <button id="btn-web-clear-rec" type="button">ブラウザ控えを消去</button>
+    </div>
+  </div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

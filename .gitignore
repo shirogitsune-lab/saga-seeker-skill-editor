@@ -23,6 +23,7 @@ work/
 # Local/private Saga & Seeker sheets
 *.html
 !docs/user-guide/index.html
+!experiments/wasm-gpui/web/index.html
 tests/private_fixtures/*
 !tests/private_fixtures/.gitkeep
 # Local catalog awaiting the U05 redistribution decision

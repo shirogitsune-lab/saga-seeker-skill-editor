@@ -422,8 +422,8 @@ jobs:
             git diff --exit-code -- Cargo.lock
           } finally { Pop-Location }
 
-          $pubDir = New-Item -Force -ItemType Directory -Path 'work/wasm-public-audit'
-          Copy-Item 'work/wasm-verify/fixture_manifest.json' (Join-Path $pubDir.FullName 'fixture_manifest.json') -Force
+          $rawDir = New-Item -Force -ItemType Directory -Path 'work/wasm-raw-audit'
+          Copy-Item 'work/wasm-verify/fixture_manifest.json' (Join-Path $rawDir.FullName 'fixture_manifest.json') -Force
 
       - name: Run Chromium and Firefox Wasm verifications independently (AUD-99 / AUD-100)
         id: wasm-browsers
@@ -432,17 +432,18 @@ jobs:
         run: |
           $ErrorActionPreference = 'Continue'
           $PSNativeCommandUseErrorActionPreference = $false
-          $pubDir = 'work/wasm-public-audit'
-          node experiments/wasm-gpui/verify_browsers.mjs --commit-sha "${{ github.sha }}" --env-label "github-actions-windows-2025" --out-json "$pubDir/browser-audit-report.json"
+          $rawDir = 'work/wasm-raw-audit'
+          New-Item -Force -ItemType Directory -Path $rawDir | Out-Null
+          node experiments/wasm-gpui/verify_browsers.mjs --commit-sha "${{ github.sha }}" --env-label "github-actions-windows-2025" --out-json "$rawDir/browser-audit-report.json"
           $chromExit = $LASTEXITCODE
-          node experiments/wasm-gpui/verify_firefox.mjs --commit-sha "${{ github.sha }}" --env-label "github-actions-windows-2025" --out-json "$pubDir/firefox-audit-report.json"
+          node experiments/wasm-gpui/verify_firefox.mjs --commit-sha "${{ github.sha }}" --env-label "github-actions-windows-2025" --out-json "$rawDir/firefox-audit-report.json"
           $ffExit = $LASTEXITCODE
           "CHROMIUM_EXIT=$chromExit" >> $env:GITHUB_ENV
           "FIREFOX_EXIT=$ffExit" >> $env:GITHUB_ENV
           Write-Output "Captured browser exits: chromium=$chromExit firefox=$ffExit"
           # Do not abort before packaging/upload; final failure is strictly enforced by wasm-enforce!
 
-      - name: Run Wasm packager self-test and 8-case negative suite (AUD-100)
+      - name: Run Wasm packager self-test and negative suite (AUD-100 / AUD-102 / AUD-103)
         id: wasm-neg-tests
         if: steps.wasm-build.outcome == 'success'
         shell: pwsh
@@ -452,7 +453,7 @@ jobs:
           python scripts/package_wasm_audit.py --self-test
           python scripts/test_wasm_audit_negative.py
 
-      - name: Package anonymized Wasm audit evidence regardless of browser failure (AUD-100)
+      - name: Package anonymized Wasm audit evidence regardless of browser failure (AUD-100 / AUD-102 / AUD-103)
         id: wasm-package
         if: always()
         shell: pwsh
@@ -464,6 +465,7 @@ jobs:
           $chromExitVal = if ($env:CHROMIUM_EXIT) { $env:CHROMIUM_EXIT } else { '-1' }
           $ffExitVal = if ($env:FIREFOX_EXIT) { $env:FIREFOX_EXIT } else { '-1' }
           python scripts/package_wasm_audit.py `
+            --raw-dir work/wasm-raw-audit `
             --pub-dir work/wasm-public-audit `
             --commit-sha "${{ github.sha }}" `
             --env-label "github-actions-windows-2025" `
@@ -535,4 +537,4 @@ jobs:
           if ($env:OUTCOME_NEG -ne 'success') { throw "Wasm negative suite failed ($env:OUTCOME_NEG)" }
           if ($env:OUTCOME_PKG -ne 'success') { throw "Wasm evidence packaging failed ($env:OUTCOME_PKG)" }
           if ($env:OUTCOME_UPLOAD -ne 'success') { throw "Wasm evidence upload failed ($env:OUTCOME_UPLOAD)" }
-          python scripts/package_wasm_audit.py --enforce --pub-dir work/wasm-public-audit
+          python scripts/package_wasm_audit.py --enforce --pub-dir work/wasm-public-audit --commit-sha "${{ github.sha }}" --env-label "github-actions-windows-2025"

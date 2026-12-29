@@ -1899,22 +1899,22 @@ impl Render for MainWindow {
         };
         let subtitle = if self.workspace.is_some() {
             if self.web_bridge.is_some() {
-                "Web 試作（端末内完結・外部送信なし：基本情報・読み仮名・比較・ステータス編集／別名ダウンロード可）"
+                "Web 試作（端末内完結・外部送信なし：Tab 1〜2 編集・別名ダウンロード可／Tab 3〜6 は未接続）"
             } else {
-                "R4-G2（読込済み：基本情報・読み仮名・比較別窓・ステータス編集可／保存は R4-G5 で接続予定）"
+                "読込済み（Tab 1〜2 編集可／Tab 3〜6・保存・新規作成・Markdown 入出力は未接続）"
             }
         } else if self.web_bridge.is_some() {
-            "Web 試作（未読込：「開く…」からローカル HTML シートを選択してください／外部送信なし）"
+            "Web 試作（未読込：「開く…」からローカル HTML シートを選択／外部送信なし・Tab 3〜6 は未接続）"
         } else {
-            "R4-G2（未読込：「開く…」から HTML シートを選択してください）"
+            "未読込（「開く…」から HTML シートを選択してください／Tab 3〜6・保存・新規作成は未接続）"
         };
         let bottom_status = if let Some(notice) = &self.web_download_notice {
             notice.as_str()
         } else if self.workspace.is_some() {
             if self.web_bridge.is_some() {
-                "シート読込済み（編集はブラウザ内完結。「別名で保存…」で別ファイルとしてダウンロードできます）"
+                "シート読込済み（Tab 1〜2 編集はブラウザ内完結。「別名で保存…」で別ファイルとしてダウンロード可。Tab 3〜6 は未接続）"
             } else {
-                "シート読込済み（基本情報・読み仮名・比較別窓・ステータスを編集可能。保存・新規作成は R4-G5 で接続予定）"
+                "シート読込済み（Tab 1〜2 のみ編集可。Tab 3〜6・保存・新規作成・Markdown 入出力は未接続）"
             }
         } else {
             self.state.status_message()
@@ -2046,7 +2046,7 @@ impl Render for MainWindow {
                     .when(is_active, |d| d.border_2().border_color(pal.accent))
                     .child(
                         Button::new(tab.element_id())
-                            .label(tab.label())
+                            .label(tab.tab_bar_label())
                             .when(is_active, |b| b.primary())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !this.is_any_input_composing(cx) {
@@ -2149,9 +2149,29 @@ impl Render for MainWindow {
             .bg(pal.card_bg)
             .child(
                 div()
-                    .text_lg()
-                    .font_bold()
-                    .child(Label::new(active_tab.label())),
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_bold()
+                            .child(Label::new(active_tab.label())),
+                    )
+                    .when(!active_tab.is_connected(), |d| {
+                        d.child(
+                            div()
+                                .px_2()
+                                .py_0p5()
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(pal.status_warning)
+                                .text_sm()
+                                .text_color(pal.status_warning)
+                                .child(Label::new("[未接続・編集不可]")),
+                        )
+                    }),
             )
             .children(banner_err.map(|msg| {
                 div()

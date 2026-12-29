@@ -70,21 +70,40 @@ impl TabId {
         }
     }
 
+    pub const fn is_connected(self) -> bool {
+        matches!(self, Self::BasicInfo | Self::Status)
+    }
+
+    pub const fn tab_bar_label(self) -> &'static str {
+        match self {
+            Self::BasicInfo => "基本情報",
+            Self::Status => "ステータス",
+            Self::Skills => "スキル（未接続）",
+            Self::Personalities => "性格キーワード（未接続）",
+            Self::Memories => "思い出（未接続）",
+            Self::VoiceAndSubIcons => "ボイス・追加アイコン（未接続）",
+        }
+    }
+
     pub const fn skeleton_summary(self) -> &'static str {
         match self {
             Self::BasicInfo => {
-                "Tab 1: 基本情報（名前・プロフィール7項目・比較別窓は R4-G2 で接続予定）"
+                "Tab 1: 基本情報（未読込。「開く…」から HTML シートを選択すると名前・読み仮名・プロフィール 7 項目・比較表示を編集できます）"
             }
-            Self::Status => "Tab 2: ステータス（能力値6項目は R4-G2 で接続予定）",
+            Self::Status => {
+                "Tab 2: ステータス（未読込。「開く…」から HTML シートを選択すると能力値 6 項目を編集できます）"
+            }
             Self::Skills => {
-                "Tab 3: スキル（オリジナル編集・96件カタログ・2段階保護置換は R4-G3 で接続予定）"
+                "Tab 3: スキル — 未接続（参照枠のみ・編集不可）。現在このタブの内容表示および編集には対応していません（R4-G3 本格実装で接続予定）。"
             }
             Self::Personalities => {
-                "Tab 4: 性格キーワード（150件カタログ・検索・並替は R4-G3 で接続予定）"
+                "Tab 4: 性格キーワード — 未接続（参照枠のみ・編集不可）。現在このタブの内容表示および編集には対応していません（R4-G3 本格実装で接続予定）。"
             }
-            Self::Memories => "Tab 5: 思い出（6枠表示境界・15件上限・並替は R4-G4 で接続予定）",
+            Self::Memories => {
+                "Tab 5: 思い出 — 未接続（参照枠のみ・編集不可）。現在このタブの内容表示および編集には対応していません（R4-G4 で接続予定）。"
+            }
             Self::VoiceAndSubIcons => {
-                "Tab 6: ボイス・追加アイコン（ボイス選択・追加アイコン8件は R4-G4 で接続予定）"
+                "Tab 6: ボイス・追加アイコン — 未接続（参照枠のみ・編集不可）。現在このタブの内容表示および編集には対応していません（R4-G4 で接続予定）。"
             }
         }
     }
@@ -127,7 +146,7 @@ impl G1ShellState {
             settings_open: false,
             background_asset_available,
             status_tone: StatusTone::Warning,
-            status_message: "未読込（「開く…」から HTML シートを選択できます。新規作成・保存・Markdown 入出力は R4-G5 で接続予定）"
+            status_message: "未読込（「開く…」から HTML シートを選択できます。Tab 3〜6 および新規作成・保存・Markdown 入出力は未接続です）"
                 .to_owned(),
             last_settings_error: None,
         }
@@ -334,5 +353,37 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(settings_path.parent().unwrap());
+    }
+
+    #[test]
+    fn r4_g3_init_unconnected_tab_labels_and_copy_consistency() {
+        // Canonical v2.3.0 tab names remain untouched.
+        let labels: Vec<&str> = TabId::ALL.iter().map(|t| t.label()).collect();
+        assert_eq!(labels, V230_TABS);
+
+        // Only Tab 1 and Tab 2 are connected; Tab 3..6 are clearly marked unconnected.
+        for tab in [TabId::BasicInfo, TabId::Status] {
+            assert!(tab.is_connected());
+            assert_eq!(tab.tab_bar_label(), tab.label());
+            assert!(!tab.skeleton_summary().contains("R4-G2 で接続予定"));
+            assert!(tab.skeleton_summary().contains("未読込"));
+        }
+        for tab in [
+            TabId::Skills,
+            TabId::Personalities,
+            TabId::Memories,
+            TabId::VoiceAndSubIcons,
+        ] {
+            assert!(!tab.is_connected());
+            assert!(tab.tab_bar_label().contains("未接続"));
+            assert!(tab.skeleton_summary().contains("未接続"));
+            assert!(tab.skeleton_summary().contains("編集不可"));
+        }
+
+        let state = G1ShellState::from_settings(AppSettings::default(), false);
+        assert!(state.open_html_enabled());
+        assert!(!state.file_and_save_controls_enabled());
+        assert!(state.status_message().contains("Tab 3〜6"));
+        assert!(state.status_message().contains("未接続"));
     }
 }

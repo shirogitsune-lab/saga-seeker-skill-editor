@@ -147,6 +147,7 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "g2_editor::tests::aud_94_compare_window_lifecycle_stale_events_and_rapid_toggle",
         "g2_editor::tests::aud_95_main_close_guard_ime_unsaved_and_reentrancy",
         "tests::aud_94_95_real_window_compare_lifecycle_and_ime_close_guard",
+        "shell::tests::r4_g3_init_unconnected_tab_labels_and_copy_consistency",
     ),
 }
 
@@ -424,6 +425,7 @@ def run_self_test() -> int:
         ("aud_94_compare_window_lifecycle", "R4-G3-INIT"),
         ("aud_95_main_close_guard", "R4-G3-INIT"),
         ("aud_94_95_real_window_compare", "R4-G3-INIT"),
+        ("r4_g3_init_unconnected_tab", "R4-G3-INIT"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -432,7 +434,7 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (41/41 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (42/42 cases passed)")
     return 0
 
 

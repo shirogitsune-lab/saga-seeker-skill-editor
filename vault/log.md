@@ -1,5 +1,10 @@
 ## 2026-12-29
 
+- **r4-g3a-reaudit-9ec34eb-verdicts** | 基点 `9ec34ebe28e94825ddf77b419e0e5c1c78c3e4e4`（PR 検証用 SHA `e3b4562a36cb72c34c06a6bc6254944022a23427`）に対する独立再監査結果の確定記録（`AUD-106`・`107` 部分合格、`R4-G3a` 正式合格保留、`AUD-108`〜`112`・`PERF-CI-01` 新規登録）
+  - **対象 CI**: [Rust Product push #51 `52527259518`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52527259518)（Wasm `15m21s`）・[PR #52 `52527267244`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52527267244)（Wasm `16m53s`）・[Python CI #116 `52527267155`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52527267155)。
+  - **確認結果**: CI 全件成功（Rust 105/105・必須 102/102・自己試験 51/51・変異 4/4・0 脆弱性/5 警告・`cargo deny`/Vault 合格、Python 3.11/3.13 各 498 件成功・配布スキップ、Rust R0 自動起動なし、ZIP 6/6・内部 SHA-256 34/34 一致、JUnit XML 正常、G3a 追加必須 9 試験欠落検出 18/18、Wasm Chrome 17/17 `1,575/1,591 ms`・Edge 17/17 `1,027/1,220 ms`・Firefox 16/16 `4,301/4,460 ms`・API `7,817 B`/UI `7,613 B` 一致）。
+  - **判定・残件**: `AUD-106`・`107` 部分合格、`R4-G3a` 正式合格保留、`G3b` 保留維持、`AUD-94`/`95` 従来判定維持（実窓手動・物理 IME・代表 4 条件 `未判定`）。静的コードレビュー指摘 `AUD-108`〜`112` および性能検討 `PERF-CI-01` を新規登録。
+
 - **r4-g3a-aud106-107-local-impl-and-verify** | `R4-G3a` 本格実装（`AUD-106` `sheet-core` 可変長スキル Draft・`AUD-107` `sheet-app` Session コマンド/pending/可変長 Undo/Redo/後方互換 `SSSE-DRAFT-2` 復旧・`AUD-94`/`95` 軽微補強・`R4-G3A` 必須試験登録）および正本・計画・Vault 同期
   - **変更理由**: 基点 `c385f9e` の独立監査で `AUD-94`・`AUD-95` がコード／CI 自動試験範囲で合格し、`AUD-106`・`AUD-107` が新規登録されたため、承認済み `R4-G3a` の範囲を TDD で実装・検証した。
   - **主なコミット**: `69f3962`（`AUD-106` `sheet-core`）、`7f46cf1`（`AUD-107` `sheet-app`）、`10ea70f`（`R4-G3A` 必須試験 9 件登録＋`AUD-94`/`95` 出力明示・`QuitApp` IME 配送試験）、および `cargo fmt`/Clippy 修正・本同期コミット。

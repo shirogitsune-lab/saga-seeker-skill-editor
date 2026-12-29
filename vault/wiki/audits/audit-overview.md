@@ -1,5 +1,5 @@
 ---
-title: "AUD-01〜107 全体台帳"
+title: "AUD-01〜112 全体台帳"
 type: concept
 status: active
 generated: 2026-12-26
@@ -15,9 +15,9 @@ sources:
     resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/135d070"
 ---
 
-# AUD-01〜107 全体台帳
+# AUD-01〜112 全体台帳
 
-確認日: 2026-12-29（R4-G2 正式合格基点 SHA `022bb0781b7a36fca910a61f9331eb4ca7b3f45a`・最新独立監査基点 `c385f9e7404c9b636e256c549e00fc116f95e32d`・`AUD-94`/`95` コード・CI 自動試験範囲合格・`AUD-106`/`107` 新規登録時点）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
+確認日: 2026-12-29（R4-G2 正式合格基点 SHA `022bb0781b7a36fca910a61f9331eb4ca7b3f45a`・最新独立監査基点 `9ec34ebe28e94825ddf77b419e0e5c1c78c3e4e4`・`AUD-106`/`107` 部分合格・`AUD-108`〜`112`・`PERF-CI-01` 新規登録時点）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
 
 ## 監査フェーズ別サマリー
 
@@ -59,8 +59,14 @@ sources:
 | `AUD-103` | クリーン `--raw-dir`→`--pub-dir` 分離、正常 5 点/ビルド失敗 4 点許可集合、`SHA256SUMS.txt` 完全性（空・欠落・重複・不正・自己ハッシュ・一覧外・絶対パス・親参照・下位フォルダ・シンボリックリンク拒否・再計算）、公開前禁止情報検査と漏えい時非配置 | `e8c6f10`・`cc9529c`、`scripts/{package_wasm_audit.py,test_wasm_audit_negative.py}`・`.github/workflows/rust-product.yml` | **当初要求範囲で独立監査合格（`cc9529c`、CI #45 `52505461904` / #46 `52505470997`）**（自己試験 `13/13`［Windows 権限制約で symlink は模擬］・CLI `8/8`・WF 検査 `1/1`） | `docs/rust-migration/v3-wasm-plan-and-report.md` |
 | `AUD-104` | 既存否定試験 Case 7 の回帰（旧 `work/wasm-verify/browser-audit-report.json` 依存と合成 Chromium＋実 `fixture_manifest.json` 混在・Firefox SHA/env 不一致）を自己完結型合成試験へ改修＋同一生成元統合試験・混在/不一致拒否追加 | `0ee6788`・`46c66fc`、`scripts/test_wasm_audit_negative.py` | **独立監査合格（`46c66fc`、CI #47 `52513321078` / #48 `52513326650`）**（`baseline=8/8, aud104_reg=3/3`、クリーン相当・不正旧レポート残存環境で独立実行確認済み） | `docs/rust-migration/v3-wasm-plan-and-report.md` |
 | `AUD-105` | `enforce_audit()` の `wasm-verification-summary.json` と再検証結果の型厳密照合（`requiredBrowsers`・`requiredCheckCountsByBrowser`・ブラウザ別 `browser`/`overallStatus`/`checksPassed`/`checkCounts`/`exitCode`/`integrityErrors`/`outputComparison`/`uiInputComparison`、`bool` と `int` を分離） | `0ee6788`・`46c66fc`、`scripts/{package_wasm_audit.py,test_wasm_audit_negative.py}` | **独立監査合格（`46c66fc`、CI #47 `52513321078` / #48 `52513326650`）**（自己試験 `aud105=14/14`・CLI 否定試験 `aud105_cli=14/14`、実 Artifact 改変既知 4 ケース拒否を独立確認済み） | `docs/rust-migration/v3-wasm-plan-and-report.md` |
-| `AUD-106` | スキル編集基盤の不足（高・R4-G3a）: `sheet-core` `CharacterSheetDraft` が既存 `Original`/`OriginalNeedsIdRepair` 編集と固定長並替に限定され、デフォルト適用・空枠編集・末尾未使用枠追加・連続追加・中間/末尾削除・可変長並替・保護置換・ID 修復が未対応 | `69f3962`、`rust/crates/sheet-core/src/{sheet.rs,patch.rs}`・`rust/crates/sheet-core/tests/g3a_skills_draft.rs` | **ローカル修正・ローカル検証済み（独立再監査待ち）**（全 10 操作＋否定 12 条件合格） | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
-| `AUD-107` | 復旧・Undo/Redo の件数固定制約（高・R4-G3a）: `sheet-app` `Session` の復旧適用・`rebuild_draft` が `baseline` と同一件数・同一 ID/分類・`edit_original_skill()` 再適用を前提としており、可変長編集と pending カタログ管理が未対応 | `7f46cf1`、`rust/crates/sheet-app/src/{session.rs,session_skills.rs,lib.rs}`・`rust/crates/sheet-app/tests/g3a_session_skills_and_recovery.rs` | **ローカル修正・ローカル検証済み（独立再監査待ち）**（全コマンド・pending・可変長 Undo/Redo・`AUD-72` 維持・後方互換 `SSSE-DRAFT-2` 13 経路復旧往復＋破損否定試験合格） | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-106` | スキル編集基盤の不足（高・R4-G3a）: `sheet-core` `CharacterSheetDraft` が既存 `Original`/`OriginalNeedsIdRepair` 編集と固定長並替に限定され、デフォルト適用・空枠編集・末尾未使用枠追加・連続追加・中間/末尾削除・可変長並替・保護置換・ID 修復が未対応 | `69f3962`・`9ec34eb`、`rust/crates/sheet-core/src/{sheet.rs,patch.rs}`・`rust/crates/sheet-core/tests/g3a_skills_draft.rs` | **部分合格（`9ec34eb`、CI #51/#52 成功・残件 `AUD-111`/`112` 新規登録）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-107` | 復旧・Undo/Redo の件数固定制約（高・R4-G3a）: `sheet-app` `Session` の復旧適用・`rebuild_draft` が `baseline` と同一件数・同一 ID/分類・`edit_original_skill()` 再適用を前提としており、可変長編集と pending カタログ管理が未対応 | `7f46cf1`・`9ec34eb`、`rust/crates/sheet-app/src/{session.rs,session_skills.rs,lib.rs}`・`rust/crates/sheet-app/tests/g3a_session_skills_and_recovery.rs` | **部分合格（`9ec34eb`、CI #51/#52 成功・残件 `AUD-108`〜`110` 新規登録）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-108` | 読取専用スキル区画と他区画の復旧（高・R4-G3a）: `replay_skills_into_draft()` 末尾が恒等順列でも `draft.reorder_skills()` を呼び、読取専用スキル区画がある場合に他区画復旧まで拒否する可能性 | `9ec34eb` 静的コードレビュー、`rust/crates/sheet-app/src/session_skills.rs` | **新規登録・再現／対応中** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-109` | pending 確定後・複合操作の復旧不整合（高・R4-G3a）: `confirm_pending_default_skill()` の `ReplaceDefault` 変換、中間削除→`edit_empty_skill()` の先行操作欠落、既保存 `Default` への同一項目 pending 再選択 | `9ec34eb` 静的コードレビュー、`rust/crates/sheet-app/src/{session.rs,session_skills.rs}` | **新規登録・再現／対応中** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-110` | 保存後 Undo/Redo と復旧メタデータ（高・R4-G3a）: `rebuild_draft()` が新 `VerifiedBaseline` に整合した `skill_meta` を再構築せず旧メタデータを残す問題 | `9ec34eb` 静的コードレビュー、`rust/crates/sheet-app/src/{session.rs,session_skills.rs}` | **新規登録・再現／対応中** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-111` | 未編集空き枠のバイト保持（中・R4-G3a）: 可変長スキル HTML 再構築が未編集の未使用枠 `<li>` まで `<li>&nbsp;</li>` へ正規化する問題 | `9ec34eb` 静的コードレビュー、`rust/crates/sheet-core/src/sheet.rs` | **新規登録・再現／対応中** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-112` | 拒否時の Draft 不変性（中・R4-G3a）: `reorder_skills()` 等が入力検証前に `ensure_skill_items()` を呼び、失敗時にも `has_changes()` が `true` になり得る問題 | `9ec34eb` 静的コードレビュー、`rust/crates/sheet-core/src/sheet.rs` | **新規登録・再現／対応中** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `PERF-CI-01` | Wasm CI 実行時間改善（性能検討）: PR #52 Wasm Job `16m53s` / push #51 `15m21s`。既存 `actions/cache` による安全なコンパイル済み依存キャッシュと工程別計測を追加検討 | `9ec34eb` 独立監査（CI #51/#52）、`.github/workflows/rust-product.yml` | **新規登録・調査／対応中** | `docs/rust-migration/v3-wasm-plan-and-report.md` |
 
 ## 公開根拠が残る初期監査（AUD-01〜33）の要点
 

@@ -1,5 +1,5 @@
 ---
-title: "AUD-01〜103 全体台帳"
+title: "AUD-01〜105 全体台帳"
 type: concept
 status: active
 generated: 2026-12-26
@@ -15,9 +15,9 @@ sources:
     resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/135d070"
 ---
 
-# AUD-01〜103 全体台帳
+# AUD-01〜105 全体台帳
 
-確認日: 2026-12-29（R4-G2 正式合格基点 SHA `022bb0781b7a36fca910a61f9331eb4ca7b3f45a`・確定監査基点 `1effddafae85ac7aa2f106d6bb31a69808db4d15`・`AUD-102`/`103` ローカル改修反映時点）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
+確認日: 2026-12-29（R4-G2 正式合格基点 SHA `022bb0781b7a36fca910a61f9331eb4ca7b3f45a`・確定監査基点 `cc9529c6170396fa592f2306f5eca6dcc6c76002`・`AUD-104`/`105` ローカル改修反映時点）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
 
 ## 監査フェーズ別サマリー
 
@@ -53,10 +53,12 @@ sources:
 | `AUD-97` | Wasm 試験の厳格非ゼロ終了化（欠落・不一致・1 バイト差）、Chrome/Edge 実画面入力（`uiInputMode`）とテスト API（`apiMode`）分離、Firefox 個別検証、非公開 Wasm CI ビルド/検証 | `346fbff`・`0a50747`・`74e2b6c`・`1effdda`、`rust/crates/sheet-app/examples/generate_wasm_fixture.rs`・`experiments/wasm-gpui/{verify_browsers.mjs,verify_firefox.mjs,src/lib.rs,web/app.js}`・`.github/workflows/rust-product.yml` | **独立監査合格（`1effdda`、CI `52470818212`/`52470827454`）**（`6f883c3` での Firefox 失敗履歴を解消。物理 IME・標準プロファイル実機合格には広げない） | `docs/rust-migration/v3-wasm-plan-and-report.md` |
 | `AUD-98` | `AUD-94`・`AUD-95` 移管記録の誤記訂正（原典の 2 件へ戻し、表示文言・未接続タブ表記を別件分離） | `6f883c3`、`docs/rust-migration/{r4-g2-plan-and-matrix.md,v3-wasm-plan-and-report.md,README.md}`・`docs/HANDOFF.md`・`vault/` | **正式合格済み・維持（`6f883c3`・`1effdda`）** | `docs/rust-migration/r4-g2-plan-and-matrix.md` |
 | `AUD-99` | Firefox CI 起動タイムアウト原因調査、段階別起動テレメトリ・有界 WebGPU/WebGL2 事前プローブ、一時プロファイル `user.js` ソフト WebGL 設定、4 状態判定（`PASS`/`FAIL`/`BLOCKED`/`SKIPPED`）、`unwrapBidiEval`、必須ブラウザ化（`--allow-missing-browser` 廃止） | `0a50747`、`experiments/wasm-gpui/{src/lib.rs,web/app.js,verify_firefox.mjs,verify_browsers.mjs}` | **独立監査合格（`1effdda`、Chrome 17/17・Edge 17/17・Firefox 16/16 両実行合格）**（`6f883c3` 18 件失敗の根本原因は未確定） | `docs/rust-migration/v3-wasm-plan-and-report.md` |
-| `AUD-100` | Wasm ブラウザ独立実行・直後終了コード保持、`scripts/package_wasm_audit.py`（代替 JSON・禁止文字列検査・`SHA256SUMS.txt`・`--enforce`）、`if: always()` Artifact 保全、`scripts/test_wasm_audit_negative.py`（8 ケース否定試験＋ワークフロー検査） | `74e2b6c`、`scripts/{package_wasm_audit.py,test_wasm_audit_negative.py}`・`.github/workflows/rust-product.yml` | **前回要求範囲合格（`1effdda`）**（自己試験 5/5・否定試験 8/8、実失敗 run での upload は未観測）。完全性強化は `AUD-102`・`103` で継続 | `docs/rust-migration/v3-wasm-plan-and-report.md` |
-| `AUD-101` | `.github/workflows/rust-r0.yml` の `on: workflow_dispatch:` 限定化、`experiments/{iced,egui,slint,gpui}` と各 `Cargo.lock` の無変更保持 | `74e2b6c`、`.github/workflows/rust-r0.yml` | **独立監査合格（`1effdda`、自動起動なし）**（既定ブランチ未反映のため手動起動未確認） | `docs/rust-migration/v3-wasm-plan-and-report.md` |
-| `AUD-102` | 必須試験 ID 集合（Chrome 17・Edge 17・Firefox 16）、件数/重複/型/未知状態/`checkCounts`/`checksPassed`/`overallStatus` 照合、`schemaVersion`/`executionEnvironment`/呼び出し元期待 `commitSha`、API/UI 出力一致矛盾（`fixture_manifest.json` 照合） | `scripts/{package_wasm_audit.py,test_wasm_audit_negative.py}`・`.github/workflows/rust-product.yml` | **修正済み・ローカル検証済み（独立再監査待ち）**（自己試験 `aud102=16/16`・CLI 否定試験 `8/8`・ID 同期検査 `1/1` 合格） | `docs/rust-migration/v3-wasm-plan-and-report.md` |
-| `AUD-103` | クリーン `--raw-dir`→`--pub-dir` 分離、正常 5 点/ビルド失敗 4 点許可集合、`SHA256SUMS.txt` 完全性（空・欠落・重複・不正・自己ハッシュ・一覧外・絶対パス・親参照・下位フォルダ・シンボリックリンク拒否・再計算）、公開前禁止情報検査と漏えい時非配置 | `scripts/{package_wasm_audit.py,test_wasm_audit_negative.py}`・`.github/workflows/rust-product.yml` | **修正済み・ローカル検証済み（独立再監査待ち）**（自己試験 `aud103=13/13`［Windows 権限制約で symlink は模擬］・CLI 否定試験 `8/8`・WF 検査 `1/1` 合格） | `docs/rust-migration/v3-wasm-plan-and-report.md` |
+| `AUD-100` | Wasm ブラウザ独立実行・直後終了コード保持、`scripts/package_wasm_audit.py`（代替 JSON・禁止文字列検査・`SHA256SUMS.txt`・`--enforce`）、`if: always()` Artifact 保全、`scripts/test_wasm_audit_negative.py`（8 ケース否定試験＋ワークフロー検査） | `74e2b6c`、`scripts/{package_wasm_audit.py,test_wasm_audit_negative.py}`・`.github/workflows/rust-product.yml` | **前回要求範囲合格・維持（`1effdda`・`cc9529c`）**（`cc9529c` で実際の否定試験 Case 7 失敗時の Artifact 保存・失敗伝播を確認。ブラウザ本試験失敗時の実 CI 検証とは区別） | `docs/rust-migration/v3-wasm-plan-and-report.md` |
+| `AUD-101` | `.github/workflows/rust-r0.yml` の `on: workflow_dispatch:` 限定化、`experiments/{iced,egui,slint,gpui}` と各 `Cargo.lock` の無変更保持 | `74e2b6c`、`.github/workflows/rust-r0.yml` | **独立監査合格・維持（`1effdda`・`cc9529c`、自動起動なし）**（既定ブランチ未反映のため手動起動未確認） | `docs/rust-migration/v3-wasm-plan-and-report.md` |
+| `AUD-102` | 必須試験 ID 集合（Chrome 17・Edge 17・Firefox 16）、件数/重複/型/未知状態/`checkCounts`/`checksPassed`/`overallStatus` 照合、`schemaVersion`/`executionEnvironment`/呼び出し元期待 `commitSha`、API/UI 出力一致矛盾（`fixture_manifest.json` 照合） | `e8c6f10`・`cc9529c`、`scripts/{package_wasm_audit.py,test_wasm_audit_negative.py}`・`.github/workflows/rust-product.yml` | **当初要求範囲で独立監査合格（`cc9529c`、CI #45 `52505461904` / #46 `52505470997`）**（自己試験 `16/16`・CLI `8/8`・ID 同期 `1/1`） | `docs/rust-migration/v3-wasm-plan-and-report.md` |
+| `AUD-103` | クリーン `--raw-dir`→`--pub-dir` 分離、正常 5 点/ビルド失敗 4 点許可集合、`SHA256SUMS.txt` 完全性（空・欠落・重複・不正・自己ハッシュ・一覧外・絶対パス・親参照・下位フォルダ・シンボリックリンク拒否・再計算）、公開前禁止情報検査と漏えい時非配置 | `e8c6f10`・`cc9529c`、`scripts/{package_wasm_audit.py,test_wasm_audit_negative.py}`・`.github/workflows/rust-product.yml` | **当初要求範囲で独立監査合格（`cc9529c`、CI #45 `52505461904` / #46 `52505470997`）**（自己試験 `13/13`［Windows 権限制約で symlink は模擬］・CLI `8/8`・WF 検査 `1/1`） | `docs/rust-migration/v3-wasm-plan-and-report.md` |
+| `AUD-104` | 既存否定試験 Case 7 の回帰（旧 `work/wasm-verify/browser-audit-report.json` 依存と合成 Chromium＋実 `fixture_manifest.json` 混在・Firefox SHA/env 不一致）を自己完結型合成試験へ改修＋同一生成元統合試験・混在/不一致拒否追加 | `scripts/test_wasm_audit_negative.py` | **修正済み・ローカル検証済み（独立再監査待ち）**（既存残存・クリーン相当とも `baseline=8/8, aud104_reg=3/3` 合格） | `docs/rust-migration/v3-wasm-plan-and-report.md` |
+| `AUD-105` | `enforce_audit()` の `wasm-verification-summary.json` と再検証結果の型厳密照合（`requiredBrowsers`・`requiredCheckCountsByBrowser`・ブラウザ別 `browser`/`overallStatus`/`checksPassed`/`checkCounts`/`exitCode`/`integrityErrors`/`outputComparison`/`uiInputComparison`、`bool` と `int` を分離） | `scripts/{package_wasm_audit.py,test_wasm_audit_negative.py}` | **修正済み・ローカル検証済み（独立再監査待ち）**（自己試験 `aud105=14/14`・CLI 否定試験 `aud105_cli=14/14` 合格） | `docs/rust-migration/v3-wasm-plan-and-report.md` |
 
 ## 公開根拠が残る初期監査（AUD-01〜33）の要点
 

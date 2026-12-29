@@ -55,6 +55,6 @@ try {
 - Slint 1.19.1の対象9パッケージに限り[Royalty-free 2.0](https://docs.rs/crate/slint/1.19.1/source/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md)をデスクトップ試作用に選んだ。配布時はAboutSlintまたは公開ページのバッジ等の条件を満たす必要がある。単体再配布、API公開の制約がある。cargo-aboutが本文を検出しなかったため、同梱原文のハッシュを照合し補完した。製品採用には再審査が必要。
 - CargoだけではRust標準ライブラリ、CRT、動的ロード、フォント、シェーダー、生成コード、アイコン、同梱データの実際の配布範囲を確定できない。R6ではファイルと埋め込み資材ごとに由来、版、ハッシュ、使用条件、著作権、通知先を照合し、不明なら同梱しない。[既存通知](../THIRD_PARTY_NOTICES.md)を維持し、ゲーム由来データに本体のMITを適用しない。ボイス一覧は非公開のままにする。
 
-## 2026-12-29 追記（AUD-101: R0 手動実行限定化）
+## 2026-12-29 追記（AUD-101・基点 `1effdda` 独立監査合格）
 
-`experiments/{iced,egui,slint,gpui}` および各 `Cargo.lock` は GUI 候補選定時の歴史的比較検証として保管し、削除・移動しない。通常の製品開発における継続的な依存更新対象から外し、`.github/workflows/rust-r0.yml` は `workflow_dispatch` のみへ限定した（製品版 `rust/`、`experiments/wasm-gpui/`、`rust-product.yml`、既存 Python CI は自動実行を維持）。既定ブランチ（`main`）上に `rust-r0.yml` は未配置のため、**`workflow_dispatch` 限定化済み。既定ブランチ未反映のため手動起動未確認**。
+`experiments/{iced,egui,slint,gpui}` および各 `Cargo.lock` は GUI 候補選定時の歴史的比較検証として保管し、削除・移動しない。通常の製品開発における継続的な依存更新対象から外し、`.github/workflows/rust-r0.yml` は `workflow_dispatch` のみへ限定した（製品版 `rust/`、`experiments/wasm-gpui/`、`rust-product.yml`、既存 Python CI は自動実行を維持）。基点 `1effdda` の独立監査（[Rust Product push `52470818212`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52470818212)・[PR `52470827454`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52470827454)）で `AUD-101`（自動起動なし）合格および `cargo audit` 脆弱性 0 件・非保守警告 5 件を確認済み。既定ブランチ（`main`）上に `rust-r0.yml` は未配置のため、手動起動は引き続き未確認である。

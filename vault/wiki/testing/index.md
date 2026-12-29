@@ -4,7 +4,7 @@
 
 ## ノート一覧
 
-- [試験ID・再現手順・CI対象SHAマトリクス](test-and-ci-matrix.md) — Python 公開試験・R1-B 試験・R3-S1 試験 ID（すべて未実施）・CI 実行履歴（#25/#26/#27/#87）・性能測定 v1〜v3 の区別
+- [試験ID・再現手順・CI対象SHAマトリクス](test-and-ci-matrix.md) — Python 公開試験・R1-B 試験・R3〜R4-G2 試験 ID・Wasm 試作検証と AUD-102/103 否定試験・CI 実行履歴・性能測定 v1〜v3 の区別
 
 ## 関連分野
 

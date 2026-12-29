@@ -47,7 +47,7 @@ GUI コードを二重保守せずに済む **案 1（GPUI Kit 共通 GUI の Wa
   - `AUD-89`（R6 配布前再確認）: `cargo audit` 保守終了警告 5 件（Windows 有効 `paste`・`ttf-parser` 優先、非 Windows 3 件）。
 - `AUD-96`（**正式合格**）: `e146d35` 時点の `Rust R0 #30`（`gpui`・`egui`・`slint`）および `Rust Product #39・#40` で、`RUSTSEC-2026-0724`（`zbus v5.19.0` および `gpui` の `zbus v6.6.0`）により `cargo audit` が終了コード 1 を返した。`3744fca` で該当 `zbus` のみ最小パッチ更新（`5.19.0 -> 5.19.1`、`gpui` のみ `6.6.0 -> 6.9.0`）し、`scripts/check_cargo_audit.py`（自己試験 5/5）を新設して `rust-product.yml` で終了コードを保持する構成へ修正した。基点 `6f883c3` の独立再監査（[Rust Product push `52462212185`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52462212185) / [PR `52462219413`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52462219413)、[Rust R0 `52462212163`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52462212163)、[Python CI `52462219423`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52462219423)）で脆弱性 0 件・unmaintained 警告 5 件が確認され、**正式合格**が確定した。
   - `AUD-98`（**正式合格**）: `e146d35` で誤って `AUD-94`・`AUD-95` を当てていた記録を原典どおり訂正し、基点 `6f883c3` の独立再監査で**正式合格**が確定した。
-  - `AUD-97`（部分合格・継続対応）と `AUD-99`〜`101`（修正済み・独立再監査待ち）: 基点 `6f883c3` の両 CI で Windows 製品・Vault（Rust 92/92、必須 89/89、R4 必須 23/23、変異 4/4、製品 Artifact 13/13 SHA-256 一致）、R0 全 4 候補、Python 3.11・3.13 各 498 件、Wasm Chrome/Edge は合格した一方、Wasm Firefox が 25 秒起動タイムアウトで 18 件失敗し、両実行で Wasm 監査 Artifact が未保存となった。原因調査と修正内容は第 4.3 節（ローカルと CI の比較）・第 4.5 節（AUD-99〜101）に記録する。
+  - `AUD-97`（**独立監査合格**）・`AUD-99`（**独立監査合格**）・`AUD-100`（**前回要求範囲合格**）・`AUD-101`（**独立監査合格**）: 基点 `6f883c3` で Firefox が 25 秒起動タイムアウト（18 件失敗には起動失敗後の連鎖を含み、根本原因は一意に確定していない）となり Wasm Artifact が未保存だった問題に対し、`0a50747`・`74e2b6c`・`1effdda` で改修を実施した。基点 `1effdda` の独立再監査（[Rust Product push `52470818212`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52470818212)・[PR `52470827454`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52470827454)［検証 SHA `e4b0acc714361fef71cd5da6e6323be7a141641c`］・[Python CI `52470827476`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52470827476)）で両 Rust 実行各 92/92（必須 89/89・変異 4/4・`cargo audit` 0 脆弱性/5 警告）、製品 ZIP 各 13 件・Wasm ZIP 各 4 件（計 34 件）の SHA-256 一致、Python 3.11・3.13 各 498 件成功、Wasm Chrome 17/17（`1,637 / 1,168 ms`）・Edge 17/17（`765 / 658 ms`）・Firefox 16/16（`2,943 / 2,626 ms`、一時プロファイル＋ソフトウェア WebGL 設定、待機上限 25 秒）が確認された（ただし物理 IME や標準プロファイルの実機合格には広げない）。後続の独立否定試験で発行された `AUD-102`・`AUD-103` は第 4.6 節に記録する。
   - 物理日本語 IME、マウス/Tab 目視、代表 4 表示条件の画面目視は引き続き未判定とする。
 
 ---
@@ -117,7 +117,7 @@ GUI コードを二重保守せずに済む **案 1（GPUI Kit 共通 GUI の Wa
 | 到達段階 | 結果 | 確認した事実 |
 |---|---|---|
 | 1. コンパイル | **達成** | `rust/`（`--no-default-features`）および `experiments/wasm-gpui` が `wasm32-unknown-unknown` で release ビルド完遂 |
-| 2. ブラウザ起動 | **達成（ローカル）／Firefox CI 未解決確認待ち** | ローカル Windows 11 x64 では Chrome 159・Edge 159（WebGPU）・Firefox 162（`requested=WebGl`, `selected=Gl`）で GPUI Kit `<canvas>` が起動・描画。基点 `6f883c3` の GitHub Actions 両実行では Chrome/Edge 成功・Firefox 25 秒起動タイムアウト失敗（AUD-99 で計測・事前プローブ・ソフト WebGL 設定・4 状態判定を修正、CI 再実行後の独立監査待ち） |
+| 2. ブラウザ起動 | **達成（`1effdda` CI 含む）／実機標準プロファイル未判定** | ローカル Windows 11 x64（Chrome 159・Edge 159・Firefox 162）に加え、基点 `1effdda` の GitHub Actions（`windows-2025`）両実行（push `52470818212`・PR `52470827454`）で Chrome 17/17（`1,637 / 1,168 ms`）・Edge 17/17（`765 / 658 ms`）・Firefox 16/16（`2,943 / 2,626 ms`、一時プロファイル＋ソフトウェア WebGL 設定）の起動・描画を確認。過去の `6f883c3` での Firefox 18 件失敗は起動失敗後の連鎖を含み、根本原因は一意に確定していない。物理 IME や標準プロファイルの実機合格には広げない |
 | 3. 共通 GUI の操作 | **達成** | **画面入力経路（`uiInputMode`）**: Chrome/Edge で GPUI 画面の `読み仮名（任意）` 入力欄へ実テキスト入力（`かな入力テスト`）し、出力 HTML が Windows 期待値と全 7,613 B 完全一致・再読込一致。<br>**テスト用 API 経路（`apiMode`）**: 3 ブラウザで名前・読み仮名・プロフィール・能力値編集、インライン 3 ペイン比較切替（`InlineThreePane`↔`Hidden`）、Undo/Redo、読取専用保護、不正 HTML 拒否を確認 |
 | 4. 編集と再読込 | **達成** | 3 ブラウザすべてで出力 HTML の再読込、XSS 非実行、SVG 拒否、PNG→512×512 RGBA→Canvas WebP q=0.90 を個別に検証。`NR-08` 出力は Windows 期待値と **全 7,817 B 完全一致**（SHA-256 `A5DE60C1DD655762B1025B4050AE8B576D870A1FE92067F8C977D37C7EC9472C`） |
 | 5. GitHub Pages 配信条件 | **達成（ローカル）／CI 証跡保存強化済み** | サブパス `/saga-seeker-skill-editor/`、COOP/COEP なし、厳格 CSP 下で起動し、ローカル単一オリジン（ヘッドレス）の観測範囲で編集・出力・再読込中の外部通信 0 件・サーバー送信 0 件を確認。非公開 CI（`rust-product.yml`）の Wasm 検証は AUD-100 で失敗時も匿名化証跡を保存する構成へ改修済み（独立再監査待ち） |
@@ -138,16 +138,17 @@ GUI コードを二重保守せずに済む **案 1（GPUI Kit 共通 GUI の Wa
 | 画像処理（PNG→512×512 RGBA Wasm / WebP q90 Canvas・SVG 拒否） | **個別合格**（`39 ms` / `34 ms`、`1,934 B` `RIFF..WEBP`・SVG 拒否） | **個別合格**（`45 ms` / `32 ms`、`1,934 B` `RIFF..WEBP`・SVG 拒否） | **個別合格**（`41 ms` / `37 ms`、`1,472 B` `RIFF..WEBP`・SVG 拒否） |
 | 編集中のサーバー送信・外部通信（ローカル観測範囲） | `0 件` / `0 件` | `0 件` / `0 件` | サーバー送信 `0 件` |
 
-#### Firefox ローカル実測と基点 `6f883c3` GitHub Actions 結果の対比
+#### Firefox ローカル実測・基点 `6f883c3`（失敗履歴）・基点 `1effdda`（独立監査合格）の対比
 
-ローカルの成功結果と GitHub Actions 上の失敗結果は別環境の事実として区別する。
+ローカルの成功結果と各 GitHub Actions 実行の結果を別環境の事実として区別する。API `7,817 B`・画面入力 `7,613 B` は現行の合成 fixture における実測値であり、将来の固定仕様ではない。
 
-| 項目 | ローカル Windows 11 x64（AUD-99 改修後） | 基点 `6f883c3` GitHub Actions（`windows-2025`） |
-|---|---|---|
-| 対象実行 | ローカル `task-2755`（`LOCAL-AUD99`） | [Rust Product push `52462212185`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52462212185) / [PR `52462219413`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52462219413)（job `162304123873`） |
-| Firefox 結果 | `PASS=16 / FAIL=0 / BLOCKED=0 / SKIPPED=0`（起動 `1,492 ms`、`requested=WebGl`, `selected=Gl`） | **失敗**（25 秒起動タイムアウトで 18 件失敗、`<canvas>` 未生成、status=`起動中…` のまま） |
-| 後続項目の扱い | 個別に評価して合格 | 旧版 `verify_firefox.mjs` が BiDi 例外を `|| "{}"` で握り潰し、誤った `XSS 発火`・`0 B vs 7,817 B` を出力した |
-| Wasm 監査 Artifact | `browser-audit-report.json`・`firefox-audit-report.json`・`wasm-verification-summary.json`・`SHA256SUMS.txt` を生成・検証 | **両実行とも未保存**（後続 AUD-100 で `if: always()` 保存・`--enforce` 失敗維持へ修正） |
+| 項目 | ローカル Windows 11 x64（AUD-99 改修後） | 基点 `6f883c3` CI（`windows-2025`、履歴） | 基点 `1effdda` CI（`windows-2025`、独立監査合格） |
+|---|---|---|---|
+| 対象実行 | ローカル `task-2755`（`LOCAL-AUD99`） | [push `52462212185`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52462212185) / [PR `52462219413`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52462219413) | [push `52470818212`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52470818212) / [PR `52470827454`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52470827454)（SHA `e4b0acc7`） |
+| Chrome 結果 | 17/17 PASS（`771 ms`） | 合格 | 17/17・17/17 PASS（`1,637 / 1,168 ms`、API `7,817 B`・UI `7,613 B` 一致） |
+| Edge 結果 | 17/17 PASS（`613 ms`） | 合格 | 17/17・17/17 PASS（`765 / 658 ms`、API `7,817 B`・UI `7,613 B` 一致） |
+| Firefox 結果 | 16/16 PASS（`1,492 ms`、`requested=WebGl`/`selected=Gl`） | **失敗**（25 秒タイムアウト、18 件失敗。起動失敗後の連鎖を含み根本原因は未確定） | 16/16・16/16 PASS（`2,943 / 2,626 ms`、API `7,817 B` 一致。一時プロファイル・ソフト WebGL 設定） |
+| 監査 Artifact | ローカル生成・検証 | **両実行とも未保存** | 製品 ZIP 各 13 件・Wasm ZIP 各 4 件（計 34 件）SHA-256 一致（`AUD-102`/`103` で完全性検査を追加強化） |
 
 #### 配信サイズ実測（`experiments/wasm-gpui` release 構成・AUD-99 計測コード反映後ローカル計測）
 
@@ -159,11 +160,11 @@ GUI コードを二重保守せずに済む **案 1（GPUI Kit 共通 GUI の Wa
 | 試作フォント（`fonts/latin.ttf`、非コミット） | `2,049,096 B`（1.95 MiB） | `1,211,231 B`（**1.16 MiB**） | ローカル SIL OFL `NotoSans[wdth,wght].ttf` を試作配信 |
 | **初回転送合計（試作時点）** | **20,007,513 B**（19.08 MiB） | **6,340,093 B（約 6.05 MiB）** | 本番では日本語サブセットフォントへ置換＋`wasm-opt` 適用で最適化余地あり |
 
-### 4.5 AUD-99〜101 の原因整理と改修内容（独立再監査待ち）
+### 4.5 AUD-99〜101 の原因整理と改修内容（`1effdda` 独立監査結果）
 
 #### AUD-99: Firefox 起動障害調査・段階計測・4 状態判定・必須ブラウザ化
 
-基点 `6f883c3` の CI ログ（job `162304123873`）では、Chrome/Edge が `--enable-unsafe-swiftshader` 付きで 24.5 秒に完了した後、Firefox が 25 秒でタイムアウトし `<canvas>` 未生成のまま終了した。`gpui_platform_web = 0.3.0` は `WebPlatform::run` 内で非同期に `initialize_graphics` を実行し完了するまで `on_finish_launching` を呼ばないため、GPU のない `windows-2025` ランナー上で `navigator.gpu.requestAdapter()` が応答しないか、ソフトウェア WebGL 設定不足でグラフィック初期化が失敗・停滞した可能性がある（特定バックエンド不足とは断定せず、CI 再実行時の段階計測で確認する）。
+基点 `6f883c3` の CI ログ（job `162304123873`）では、Chrome/Edge が `--enable-unsafe-swiftshader` 付きで 24.5 秒に完了した後、Firefox が 25 秒でタイムアウトし `<canvas>` 未生成のまま終了した。`1effdda` の独立監査では一時プロファイル・ソフトウェア WebGL 設定下で Firefox 16/16 復旧を確認し **独立監査合格** となったが、過去の 18 件失敗は起動失敗後の連鎖を含み根本原因は一意に確定しておらず、物理 IME や標準プロファイルの実機合格には広げない。
 
 実施した改修は次のとおりである（`Cargo.lock` は無変更、`perf_now_ms()` は `js_sys::Reflect` で取得）。
 
@@ -173,11 +174,32 @@ GUI コードを二重保守せずに済む **案 1（GPUI Kit 共通 GUI の Wa
 
 #### AUD-100: Wasm 監査 Artifact の失敗時保存と 8 ケース否定試験
 
-`.github/workflows/rust-product.yml` の `wasm-prototype-verify` を再構成し、Chromium と Firefox を独立に実行して直後に終了コードを `GITHUB_ENV` へ保持する方式へ改めた。`scripts/package_wasm_audit.py`（自己試験 5/5 合格）はレポート欠落・破損時も安全な代替 JSON を合成し、個人パス等の禁止文字列検査（`sanitize_rust_audit.check_no_forbidden_content` 再利用）を通して `browser-audit-report.json`・`firefox-audit-report.json`・`wasm-verification-summary.json`・`SHA256SUMS.txt` を `if: always()` でアップロードし、最後に `--enforce`（`continue-on-error` なし）で失敗を維持する。あわせて `scripts/test_wasm_audit_negative.py` を新設し、期待 HTML 1 バイト改変・欠落・実 Firefox 起動失敗・模擬 BiDi 例外・模擬評価結果欠落・Firefox/Chrome 不在・片側失敗時の証跡保全・証跡保存後の CI 失敗維持の 8 ケースとワークフロー検査（計 8/8＋検査 1 件）がローカルで合格した。
+`.github/workflows/rust-product.yml` の `wasm-prototype-verify` を再構成し、Chromium と Firefox を独立に実行して直後に終了コードを `GITHUB_ENV` へ保持する方式へ改めた。`scripts/package_wasm_audit.py`（自己試験 5/5 合格）はレポート欠落・破損時も安全な代替 JSON を合成し、個人パス等の禁止文字列検査（`sanitize_rust_audit.check_no_forbidden_content` 再利用）を通して公開対象を `if: always()` でアップロードし、最後に `--enforce`（`continue-on-error` なし）で失敗を維持する。`1effdda` 時点の要求範囲で合格済み（実際の失敗 run でのアップロードは未観測、模擬試験と workflow を確認）。
 
 #### AUD-101: `rust-r0.yml` の手動起動限定化
 
-`.github/workflows/rust-r0.yml` のトリガーを `on: workflow_dispatch:` のみに変更し、`experiments/{iced,egui,slint,gpui}` と各 `Cargo.lock` はアーカイブとして無変更で保持した。製品ワークスペース（`rust/`）・`experiments/wasm-gpui/`・`rust-product.yml`・Python CI の自動実行は維持する。なお、読取専用の確認（`git cat-file -t origin/main:.github/workflows/rust-r0.yml` が終了コード 128）により `origin/main` には当該ワークフローが存在しないことを確認したため、状態は **`workflow_dispatch` 限定化済み。既定ブランチ未反映のため手動起動未確認** と記録する。
+`.github/workflows/rust-r0.yml` のトリガーを `on: workflow_dispatch:` のみに変更し、`experiments/{iced,egui,slint,gpui}` と各 `Cargo.lock` はアーカイブとして無変更で保持した。製品ワークスペース（`rust/`）・`experiments/wasm-gpui/`・`rust-product.yml`・Python CI の自動実行は維持する。`1effdda` に対する独立監査で **合格**（自動起動なし）。なお、読取専用の確認（`git cat-file -t origin/main:.github/workflows/rust-r0.yml` が終了コード 128）により `origin/main` には当該ワークフローが存在しないため、**既定ブランチ未反映のため手動起動未確認** の状態は継続する。
+
+### 4.6 AUD-102・AUD-103 の修正内容（独立再監査待ち）
+
+基点 `1effdda` の Wasm 監査 ZIP に対する独立否定試験で、以下 6 件のすり抜けが検出された。ローカルでの修正前再現結果はいずれも一致した（`package_audit`・`enforce_audit` ともに誤合格、`firefox-audit-report.json` のハッシュ生成後改変のみ既存検出）。
+
+| 監査 ID | 修正前の再現結果（基点 `1effdda`） | 修正内容 | 修正後のローカル結果 |
+|---|---|---|---|
+| `AUD-102` | Firefox `checks` 空配列、`svg_rejection` のみ削除、`commitSha` 改変の 3 ケースが誤合格 | `scripts/package_wasm_audit.py` にブラウザ別必須 ID 集合（Chrome 17・Edge 17・Firefox 16）、件数・重複・型・未知状態・`checkCounts`/`checksPassed`/`overallStatus` 再計算照合、`schemaVersion`/`executionEnvironment`/呼び出し元指定 `commitSha`（報告自身から採用しない）、`apiMode`/`outputComparison` と `uiInputMode` の `fixture_manifest.json` 照合・矛盾検出（固定バイト数に依存しない）を実装。`--enforce` へ `--commit-sha` と `--env-label` を必須化 | 自己試験 `aud102=16/16`・CLI 否定試験 `aud102_cli=8/8`・JS↔Python 必須 ID 同期検査 `1/1` 合格（**独立再監査待ち**） |
+| `AUD-103` | `SHA256SUMS.txt` 空、1 行欠落、一覧外ファイル追加の 3 ケースが誤合格 | `--raw-dir`（読取専用入力）→ クリーン専用 `--pub-dir` へ分離（`.github/workflows/rust-product.yml` 追従）。正常時 5 点（`browser-audit-report.json`・`firefox-audit-report.json`・`fixture_manifest.json`・`wasm-verification-summary.json`＋`SHA256SUMS.txt`、先頭 4 点を各 1 回のみハッシュ）およびビルド失敗時部分証跡 4 点（`fixture_manifest.json` なし）の厳格な許可集合・実ファイル集合・`SHA256SUMS.txt` 完全性（空・欠落・重複・不正ハッシュ・自己ハッシュ・一覧外・絶対パス・親参照・下位フォルダ・シンボリックリンク拒否・再計算）と公開前禁止情報検査（漏えい時は `--pub-dir` を空化）を実装 | 自己試験 `aud103=13/13`（Windows 権限制約によりシンボリックリンクは `symlink_test_mode=mocked (OSError)`）・CLI 否定試験 `aud103_cli=8/8`・ワークフロー検査 `1/1` 合格（**独立再監査待ち**） |
+
+なお、既存の `package_wasm_audit.py --self-test` 5/5、`test_wasm_audit_negative.py` 8/8、および 3 ブラウザ正常系（`verify_browsers.mjs`・`verify_firefox.mjs`）→ パッケージング → `--enforce` の全 5 ファイル照合もあわせて合格している。
+
+#### 必須試験 ID の更新手順（AUD-102）
+
+`experiments/wasm-gpui/verify_browsers.mjs` または `verify_firefox.mjs` で必須試験項目を追加・改名・削除するときは、以下の 5 手順を同一コミットで実施する。
+
+1. 対象 `.mjs` 検証スクリプトの `REQUIRED_CHECK_IDS` を更新する。
+2. `scripts/package_wasm_audit.py` の `REQUIRED_CHECK_IDS_BY_BROWSER` を件数だけでなく ID 名を含めて完全一致で更新する。
+3. `package_wasm_audit.py` 内の `_mk_passing_browser_entry()` と影響する自己試験を更新する。
+4. `python scripts/package_wasm_audit.py --self-test` と `python scripts/test_wasm_audit_negative.py`（JS↔Python の ID 同期検査を含む）を実行し、全件合格を確認する。
+5. 本書および `vault/` 内の関連表の件数・説明を更新する。
 
 ### 4.4 確認した制約・未確定事項と代替案（案 1・案 2・案 3）の比較
 

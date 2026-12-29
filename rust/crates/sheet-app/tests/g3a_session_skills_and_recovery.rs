@@ -752,7 +752,8 @@ fn aud_108_readonly_skills_does_not_block_other_section_recovery() {
         }
 
         // Individual edits for all 6 editable sections -> recover into fresh Session!
-        let mut edits: Vec<(&str, Box<dyn Fn(&mut Session)>)> = vec![
+        type SessionEdit = (&'static str, Box<dyn Fn(&mut Session)>);
+        let mut edits: Vec<SessionEdit> = vec![
             ("name", Box::new(|s| s.edit_name("新名前").unwrap())),
             (
                 "name_reading",

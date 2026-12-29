@@ -2,7 +2,7 @@
 // Copyright (c) 2026 shirogitsune-lab
 
 #![forbid(unsafe_code)]
-//! Saga & Seeker Skill Editor v3 — R4-G1/G2 GPUI Kit main window & non-modal comparison window.
+//! Saga & Seeker Character Sheet Editor Desktop (v3) — GPUI Kit main window & comparison window.
 //!
 //! - R4-G1: Main window with persisted `startup_display` (`Windowed`/`Maximized`), top bar,
 //!   6-tab fixed order, 3 themes (Light/Dark/HC), blurred local background image with HC
@@ -68,7 +68,14 @@ actions!(
     ]
 );
 
+/// Official v3 Desktop titles (2026-12-29 rename).
+pub(crate) const V3_DESKTOP_WINDOW_TITLE: &str = "Saga & Seeker Character Sheet Editor Desktop";
+pub(crate) const V3_DESKTOP_DISPLAY_TITLE: &str =
+    "Saga & Seeker キャラクターシートエディタ Desktop";
+
 fn default_v3_settings_path() -> PathBuf {
+    // Intentionally preserves existing `SagaSeekerSkillEditorV3` storage directory so v3 settings
+    // and recovery checkpoints written before the rename are inherited without data loss.
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
@@ -91,7 +98,7 @@ pub(crate) fn build_window_options(display: StartupDisplayMode) -> WindowOptions
     WindowOptions {
         window_bounds: Some(bounds),
         titlebar: Some(TitlebarOptions {
-            title: Some("Saga & Seeker Skill Editor v3 (R4-G2)".into()),
+            title: Some(V3_DESKTOP_WINDOW_TITLE.into()),
             ..Default::default()
         }),
         ..Default::default()
@@ -1408,7 +1415,7 @@ impl Render for MainWindow {
                                 div()
                                     .text_lg()
                                     .font_bold()
-                                    .child(Label::new("Saga & Seeker Skill Editor v3")),
+                                    .child(Label::new(V3_DESKTOP_DISPLAY_TITLE)),
                             )
                             .child(
                                 div()
@@ -2693,6 +2700,84 @@ mod tests {
                 "real 2-window GPUI integration must complete"
             );
         }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[::core::prelude::v1::test]
+    fn v3_rename_identity_and_legacy_data_preservation() {
+        use sheet_app::{RecoveryStore, V230_HKCU_BASE_KEY};
+
+        // 1. Official v3 Desktop window title & Japanese display title.
+        let opts = build_window_options(StartupDisplayMode::Windowed);
+        assert_eq!(
+            opts.titlebar
+                .and_then(|t| t.title)
+                .map(|s| s.to_string())
+                .as_deref(),
+            Some("Saga & Seeker Character Sheet Editor Desktop")
+        );
+        assert_eq!(
+            V3_DESKTOP_DISPLAY_TITLE,
+            "Saga & Seeker キャラクターシートエディタ Desktop"
+        );
+        assert_eq!(
+            V230_HKCU_BASE_KEY, r"Software\shirogitsune-lab\SagaSeekerSkillEditor",
+            "legacy v2.3.0 read-only HKCU key must stay unchanged for migration"
+        );
+
+        // 2. Existing v3 storage directory (`SagaSeekerSkillEditorV3`) & recovery checkpoint inheritance.
+        let dir = temp_dir("v3-rename-inherit");
+        let legacy_v3_dir = dir.join("SagaSeekerSkillEditorV3");
+        fs::create_dir_all(&legacy_v3_dir).unwrap();
+        let settings_path = legacy_v3_dir.join("settings.ini");
+        let store = SettingsStore::new(&settings_path);
+        store
+            .save_v3(&AppSettings {
+                theme: ThemeMode::Dark,
+                basic_background: BackgroundMode::Image,
+                startup_display: StartupDisplayMode::Maximized,
+            })
+            .unwrap();
+        let empty_legacy = MockLegacyReader {
+            values: BTreeMap::new(),
+        };
+        let loaded = G1ShellState::load(&store, &empty_legacy, true);
+        assert_eq!(loaded.settings().theme, ThemeMode::Dark);
+        assert_eq!(loaded.settings().basic_background, BackgroundMode::Image);
+        assert_eq!(
+            loaded.settings().startup_display,
+            StartupDisplayMode::Maximized
+        );
+
+        let rec_dir = legacy_v3_dir.join("recovery");
+        let sheet_path = dir.join("rename_sheet.html");
+        let html = Session::create_blank_sheet_html(
+            DEFAULT_MINIMAL_WEBP_ICON,
+            &NewSheetInputs {
+                character_id: "v3-rename".to_owned(),
+                exported_at: "2026-12-29T00:00:00.0000000Z".to_owned(),
+            },
+        )
+        .unwrap();
+        fs::write(&sheet_path, &html).unwrap();
+        let mut ws =
+            SheetWorkspace::open_file(&sheet_path, ProcessSaveGate::new(), &WindowsSaveOps)
+                .unwrap();
+        ws.edit_name("改名前チェックポイント").unwrap();
+        let mut rec_store = RecoveryStore::open(&rec_dir).unwrap();
+        ws.save_recovery_checkpoint(&mut rec_store).unwrap();
+
+        let reopened_store = RecoveryStore::open(&rec_dir).unwrap();
+        let recovered = reopened_store
+            .scan_latest_valid()
+            .expect("existing recovery checkpoint must be detected after rename");
+        let mut ws2 =
+            SheetWorkspace::open_file(&sheet_path, ProcessSaveGate::new(), &WindowsSaveOps)
+                .unwrap();
+        ws2.apply_recovered_checkpoint(&recovered).unwrap();
+        assert_eq!(ws2.session().name_value(), Some("改名前チェックポイント"));
+        assert!(ws2.dirty());
 
         let _ = fs::remove_dir_all(&dir);
     }

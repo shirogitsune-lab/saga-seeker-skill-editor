@@ -2,7 +2,7 @@
 // Copyright (c) 2026 shirogitsune-lab
 
 #![forbid(unsafe_code)]
-//! Byte-preserving character sheet core for Saga & Seeker Skill Editor v3 (R3-S1).
+//! Byte-preserving character sheet core for Saga & Seeker Character Sheet Editor (v3).
 //!
 //! Memory profile: allocation-conscious with explicit input size (`MAX_HTML_BYTES`)
 //! and JSON nesting depth (`MAX_JSON_DEPTH`) bounds.

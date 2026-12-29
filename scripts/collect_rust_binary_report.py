@@ -2,7 +2,7 @@
 """Collect anonymized Windows PE DLL import tables and S3-09 synthetic WebP q90 sizes (AUD-78).
 
 Explicitly distinguishes:
-- `product_binary`: `SagaSeekerSkillEditor.exe` (must be re-verified before final release once GUI/WebP are linked)
+- `product_binary`: `SagaSeekerCharacterSheetEditor.exe` (re-verify final release binary before distribution)
 - `encoder_linked_test_binary`: `s3_image_pipeline` test executable (actually links `image` + `webp` + `libwebp-sys`)
 
 Outputs only anonymized relative/basename identifiers (zero absolute local paths).
@@ -179,22 +179,28 @@ def main() -> int:
         }
 
     binaries: list[dict] = []
-    prod_debug = rust_dir / "target" / "debug" / "SagaSeekerSkillEditor.exe"
+    prod_debug = rust_dir / "target" / "debug" / "SagaSeekerCharacterSheetEditor.exe"
     if prod_debug.is_file():
         binaries.append(
             inspect_binary(
                 prod_debug,
-                role="product_binary_debug (pre-GUI; re-verify product release binary before distribution)",
+                role="product_binary_debug (v3 Desktop; re-verify release binary before distribution)",
             )
         )
-    prod_release = rust_dir / "target" / "release" / "SagaSeekerSkillEditor.exe"
+    prod_release = rust_dir / "target" / "release" / "SagaSeekerCharacterSheetEditor.exe"
     if prod_release.is_file():
         binaries.append(
             inspect_binary(
                 prod_release,
-                role="product_binary_release (pre-GUI; re-verify product release binary before distribution)",
+                role="product_binary_release (v3 Desktop; re-verify release binary before distribution)",
             )
         )
+    if not binaries:
+        print(
+            "COLLECT_BINARY_REPORT_FAILED: renamed product binary SagaSeekerCharacterSheetEditor.exe not found",
+            file=sys.stderr,
+        )
+        return 1
 
     s3_test_exe = find_latest_matching(
         [

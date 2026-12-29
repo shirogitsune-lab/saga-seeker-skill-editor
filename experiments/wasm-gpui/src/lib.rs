@@ -19,7 +19,7 @@ use image::{ImageFormat as DecodeFormat, ImageReader, imageops};
 use sheet_app::{AppSettings, BackgroundMode, StartupDisplayMode, ThemeMode};
 use sheet_core::{
     ICON_TARGET_SIZE, ImageFormat, ProfileField, StatusField, StatusRank, center_square_crop,
-    validate_image_before_decode,
+    encode_script_safe_json_string, validate_image_before_decode,
 };
 use sheet_desktop::g2_editor::ProfileCompareMode;
 use sheet_desktop::shell::G1ShellState;
@@ -28,6 +28,18 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
 const RECOVERY_STORAGE_KEY: &str = "ssse_v3_web_recovery_draft2";
+
+#[derive(Default)]
+struct BootTelemetry {
+    start_called_ms: Option<f64>,
+    on_finish_launching_ms: Option<f64>,
+    open_window_dispatched_ms: Option<f64>,
+    open_window_resolved_ms: Option<f64>,
+    first_frame_ms: Option<f64>,
+    requested_backend: String,
+    open_window_error: Option<String>,
+    wasm_panic: Option<String>,
+}
 
 struct ActiveWebApp {
     window: AnyWindowHandle,
@@ -38,6 +50,87 @@ struct ActiveWebApp {
 thread_local! {
     static ACTIVE_APP: RefCell<Option<ActiveWebApp>> = const { RefCell::new(None) };
     static LAST_DOWNLOAD: RefCell<Option<(String, Vec<u8>)>> = const { RefCell::new(None) };
+    static BOOT_TELEMETRY: RefCell<BootTelemetry> = RefCell::new(BootTelemetry::default());
+}
+
+fn perf_now_ms() -> f64 {
+    if let Some(win) = web_sys::window()
+        && let Ok(perf) = js_sys::Reflect::get(&win, &JsValue::from_str("performance"))
+        && let Ok(now_fn) = js_sys::Reflect::get(&perf, &JsValue::from_str("now"))
+        && let Ok(f) = now_fn.dyn_into::<js_sys::Function>()
+        && let Ok(val) = f.call0(&perf)
+        && let Some(ms) = val.as_f64()
+    {
+        return ms;
+    }
+    js_sys::Date::now()
+}
+
+fn sanitize_panic_info(info: &std::panic::PanicHookInfo<'_>) -> String {
+    let loc_str = match info.location() {
+        Some(loc) => {
+            let file = loc.file();
+            let base = file.rsplit(['/', '\\']).next().unwrap_or(file);
+            format!("{base}:{}:{}", loc.line(), loc.column())
+        }
+        None => "unknown".to_owned(),
+    };
+    let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+        (*s).to_owned()
+    } else if let Some(s) = info.payload().downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "panic payload".to_owned()
+    };
+    format!("{loc_str}: {payload}")
+}
+
+fn install_telemetry_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let sanitized = sanitize_panic_info(info);
+        BOOT_TELEMETRY.with(|slot| {
+            slot.borrow_mut().wasm_panic = Some(sanitized);
+        });
+        console_error_panic_hook::hook(info);
+    }));
+}
+
+fn opt_f64_json(v: Option<f64>) -> String {
+    match v {
+        Some(n) if n.is_finite() => format!("{n:.2}"),
+        _ => "null".to_owned(),
+    }
+}
+
+fn opt_str_json(v: Option<&str>) -> String {
+    match v {
+        Some(s) => String::from_utf8(encode_script_safe_json_string(s))
+            .unwrap_or_else(|_| "\"\"".to_owned()),
+        None => "null".to_owned(),
+    }
+}
+
+/// Returns JSON-encoded boot-stage telemetry from the Rust/Wasm side (AUD-99).
+#[wasm_bindgen]
+pub fn get_boot_telemetry_json() -> String {
+    let ready = is_gpui_ready();
+    BOOT_TELEMETRY.with(|slot| {
+        let t = slot.borrow();
+        let req_backend = String::from_utf8(encode_script_safe_json_string(&t.requested_backend))
+            .unwrap_or_else(|_| "\"auto\"".to_owned());
+        format!(
+            "{{\"ready\":{},\"requestedBackend\":{},\"startCalledMs\":{},\"onFinishLaunchingMs\":{},\"openWindowDispatchedMs\":{},\"openWindowResolvedMs\":{},\"firstFrameMs\":{},\"openWindowError\":{},\"wasmPanic\":{}}}",
+            ready,
+            req_backend,
+            opt_f64_json(t.start_called_ms),
+            opt_f64_json(t.on_finish_launching_ms),
+            opt_f64_json(t.open_window_dispatched_ms),
+            opt_f64_json(t.open_window_resolved_ms),
+            opt_f64_json(t.first_frame_ms),
+            opt_str_json(t.open_window_error.as_deref()),
+            opt_str_json(t.wasm_panic.as_deref()),
+        )
+    })
 }
 
 fn trigger_browser_file_picker() {
@@ -105,19 +198,42 @@ fn clear_local_storage(key: &str) {
 /// Boots the shared GPUI Kit `MainWindow` inside the single-threaded browser canvas.
 /// Optional `font_bytes` (e.g. a locally served OFL/Apache Latin TTF) is registered in GPUI's
 /// `WebTextSystem`, while Japanese glyphs fall back to browser fonts via `CanvasFontFallback::EmojiAndCjk`.
+/// Optional `backend_pref` accepts `"webgl"`, `"webgpu"`, or `"auto"` (default).
 #[wasm_bindgen]
-pub fn start_gpui_web(font_bytes: Option<Vec<u8>>) {
-    console_error_panic_hook::set_once();
+pub fn start_gpui_web(font_bytes: Option<Vec<u8>>, backend_pref: Option<String>) {
+    install_telemetry_panic_hook();
+    let pref = match backend_pref.as_deref() {
+        Some("webgl") => WebBackendPreference::WebGl,
+        Some("webgpu") => WebBackendPreference::WebGpu,
+        _ => WebBackendPreference::Auto,
+    };
+    let pref_label = match pref {
+        WebBackendPreference::WebGl => "webgl",
+        WebBackendPreference::WebGpu => "webgpu",
+        WebBackendPreference::Auto => "auto",
+    };
+    BOOT_TELEMETRY.with(|slot| {
+        let mut t = slot.borrow_mut();
+        *t = BootTelemetry {
+            start_called_ms: Some(perf_now_ms()),
+            requested_backend: pref_label.to_owned(),
+            ..BootTelemetry::default()
+        };
+    });
+
     gpui_kit::platform::web_init();
 
     // Single-threaded (`allow_multi_threading = false`) -> zero COOP/COEP headers needed on GitHub Pages!
     let platform = Rc::new(WebPlatform::new_with_backend_and_font_fallback(
         false,
-        WebBackendPreference::Auto,
+        pref,
         CanvasFontFallback::EmojiAndCjk,
     ));
 
     gpui_kit::Application::with_platform(platform).run(move |cx| {
+        BOOT_TELEMETRY.with(|slot| {
+            slot.borrow_mut().on_finish_launching_ms = Some(perf_now_ms());
+        });
         if let Some(bytes) = font_bytes
             && !bytes.is_empty()
         {
@@ -152,12 +268,16 @@ pub fn start_gpui_web(font_bytes: Option<Vec<u8>>) {
             ..Default::default()
         };
 
+        BOOT_TELEMETRY.with(|slot| {
+            slot.borrow_mut().open_window_dispatched_ms = Some(perf_now_ms());
+        });
         let open_task = gpui_kit::open_window(opts, cx, move |window, cx| {
             cx.new(|cx| MainWindow::new_for_web(initial_state, bridge, window, cx))
         });
 
-        cx.spawn(async move |async_app| {
-            if let Ok((window, main_view)) = open_task.await {
+        cx.spawn(async move |async_app| match open_task.await {
+            Ok((window, main_view)) => {
+                let resolved_ms = perf_now_ms();
                 let handle_app = async_app.clone();
                 ACTIVE_APP.with(|slot| {
                     *slot.borrow_mut() = Some(ActiveWebApp {
@@ -166,13 +286,23 @@ pub fn start_gpui_web(font_bytes: Option<Vec<u8>>) {
                         async_app: handle_app,
                     });
                 });
+                BOOT_TELEMETRY.with(|slot| {
+                    let mut t = slot.borrow_mut();
+                    t.open_window_resolved_ms = Some(resolved_ms);
+                    t.first_frame_ms = Some(perf_now_ms());
+                });
                 web_sys::console::log_1(&JsValue::from_str(
                     "[SSSE-WEB] GPUI Kit MainWindow initialized (Plan 1 shared view)",
                 ));
-            } else {
-                web_sys::console::error_1(&JsValue::from_str(
-                    "[SSSE-WEB] Failed to open GPUI WebWindow",
-                ));
+            }
+            Err(err) => {
+                let msg = format!("{err:#}");
+                BOOT_TELEMETRY.with(|slot| {
+                    slot.borrow_mut().open_window_error = Some(msg.clone());
+                });
+                web_sys::console::error_1(&JsValue::from_str(&format!(
+                    "[SSSE-WEB] Failed to open GPUI WebWindow: {msg}"
+                )));
             }
         })
         .detach();

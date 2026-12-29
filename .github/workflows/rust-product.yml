@@ -9,6 +9,8 @@ on:
       - '.github/workflows/rust-product.yml'
       - 'scripts/check_cargo_audit.py'
       - 'scripts/check_vault_consistency.py'
+      - 'scripts/package_wasm_audit.py'
+      - 'scripts/test_wasm_audit_negative.py'
       - 'scripts/collect_rust_binary_report.py'
       - 'scripts/run_r3_s5_mutation_audit.py'
       - 'scripts/sanitize_rust_audit.py'
@@ -25,6 +27,8 @@ on:
       - '.github/workflows/rust-product.yml'
       - 'scripts/check_cargo_audit.py'
       - 'scripts/check_vault_consistency.py'
+      - 'scripts/package_wasm_audit.py'
+      - 'scripts/test_wasm_audit_negative.py'
       - 'scripts/collect_rust_binary_report.py'
       - 'scripts/run_r3_s5_mutation_audit.py'
       - 'scripts/sanitize_rust_audit.py'
@@ -385,8 +389,8 @@ jobs:
           if ($bin.Count -ne 1) { throw 'Unexpected wasm-bindgen layout' }
           $bin[0].DirectoryName >> $env:GITHUB_PATH
 
-      - name: Build Wasm prototype and run browser parity verification (non-publishing)
-        id: wasm-proto
+      - name: Build Wasm prototype and generate deterministic fixtures (non-publishing)
+        id: wasm-build
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -420,19 +424,56 @@ jobs:
 
           $pubDir = New-Item -Force -ItemType Directory -Path 'work/wasm-public-audit'
           Copy-Item 'work/wasm-verify/fixture_manifest.json' (Join-Path $pubDir.FullName 'fixture_manifest.json') -Force
-          node experiments/wasm-gpui/verify_browsers.mjs --commit-sha "${{ github.sha }}" --env-label "github-actions-windows-2025" --out-json (Join-Path $pubDir.FullName 'browser-audit-report.json')
-          node experiments/wasm-gpui/verify_firefox.mjs --commit-sha "${{ github.sha }}" --env-label "github-actions-windows-2025" --out-json (Join-Path $pubDir.FullName 'firefox-audit-report.json') --allow-missing-browser
 
-          $hashLines = @()
-          foreach ($item in Get-ChildItem $pubDir.FullName -File | Sort-Object Name) {
-            $h = (Get-FileHash $item.FullName -Algorithm SHA256).Hash.ToUpper()
-            $hashLines += "$h  $($item.Name)"
-          }
-          $hashLines | Set-Content -Encoding UTF8 (Join-Path $pubDir.FullName 'SHA256SUMS.txt')
+      - name: Run Chromium and Firefox Wasm verifications independently (AUD-99 / AUD-100)
+        id: wasm-browsers
+        if: steps.wasm-build.outcome == 'success'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $pubDir = 'work/wasm-public-audit'
+          node experiments/wasm-gpui/verify_browsers.mjs --commit-sha "${{ github.sha }}" --env-label "github-actions-windows-2025" --out-json "$pubDir/browser-audit-report.json"
+          $chromExit = $LASTEXITCODE
+          node experiments/wasm-gpui/verify_firefox.mjs --commit-sha "${{ github.sha }}" --env-label "github-actions-windows-2025" --out-json "$pubDir/firefox-audit-report.json"
+          $ffExit = $LASTEXITCODE
+          "CHROMIUM_EXIT=$chromExit" >> $env:GITHUB_ENV
+          "FIREFOX_EXIT=$ffExit" >> $env:GITHUB_ENV
+          Write-Output "Captured browser exits: chromium=$chromExit firefox=$ffExit"
+          # Do not abort before packaging/upload; final failure is strictly enforced by wasm-enforce!
 
-      - name: Upload anonymized Wasm prototype verification JSON (non-publishing)
+      - name: Run Wasm packager self-test and 8-case negative suite (AUD-100)
+        id: wasm-neg-tests
+        if: steps.wasm-build.outcome == 'success'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python scripts/package_wasm_audit.py --self-test
+          python scripts/test_wasm_audit_negative.py
+
+      - name: Package anonymized Wasm audit evidence regardless of browser failure (AUD-100)
+        id: wasm-package
+        if: always()
+        shell: pwsh
+        env:
+          BUILD_OUTCOME: ${{ steps.wasm-build.outcome }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $chromExitVal = if ($env:CHROMIUM_EXIT) { $env:CHROMIUM_EXIT } else { '-1' }
+          $ffExitVal = if ($env:FIREFOX_EXIT) { $env:FIREFOX_EXIT } else { '-1' }
+          python scripts/package_wasm_audit.py `
+            --pub-dir work/wasm-public-audit `
+            --commit-sha "${{ github.sha }}" `
+            --env-label "github-actions-windows-2025" `
+            --build-outcome "$env:BUILD_OUTCOME" `
+            --chromium-exit $chromExitVal `
+            --firefox-exit $ffExitVal
+
+      - name: Upload anonymized Wasm prototype verification JSON (non-publishing, always)
         id: wasm-upload
-        if: steps.wasm-proto.outcome == 'success'
+        if: always() && steps.wasm-package.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wasm-prototype-audit-${{ github.sha }}
@@ -446,9 +487,24 @@ jobs:
         env:
           OUTCOME_TOOLCHAIN: ${{ steps.wasm-toolchain.outcome }}
           OUTCOME_SHARED: ${{ steps.wasm-shared.outcome }}
-          OUTCOME_PROTO: ${{ steps.wasm-proto.outcome }}
+          OUTCOME_BUILD: ${{ steps.wasm-build.outcome }}
+          OUTCOME_NEG: ${{ steps.wasm-neg-tests.outcome }}
+          OUTCOME_PKG: ${{ steps.wasm-package.outcome }}
           OUTCOME_UPLOAD: ${{ steps.wasm-upload.outcome }}
         run: |
+          $summaryLine = '結果取得不能'
+          $sumPath = 'work/wasm-public-audit/wasm-verification-summary.json'
+          if (Test-Path -LiteralPath $sumPath) {
+            try {
+              $ws = Get-Content -Raw -Encoding UTF8 $sumPath | ConvertFrom-Json
+              $cSt = $ws.browsers.chrome.overallStatus
+              $eSt = $ws.browsers.edge.overallStatus
+              $fSt = $ws.browsers.firefox.overallStatus
+              $summaryLine = "overall=$($ws.overallStatus) (chrome=$cSt, edge=$eSt, firefox=$fSt, chromiumExit=$($ws.chromiumExitCode), firefoxExit=$($ws.firefoxExitCode))"
+            } catch {
+              $summaryLine = '結果取得不能（JSON解析失敗）'
+            }
+          }
           @"
           ## Wasm Prototype Verification Summary (Non-Publishing)
 
@@ -456,6 +512,27 @@ jobs:
           - **Publishing / GitHub Pages**: **Disabled** (verification only; no Pages deploy, no Release artifact)
           - **Toolchain (`1.100.1` + `wasm32-unknown-unknown`)**: $env:OUTCOME_TOOLCHAIN
           - **Shared Crates (`sheet-core` / `sheet-app` / `sheet-desktop` `--no-default-features`)**: $env:OUTCOME_SHARED
-          - **Plan 1 Wasm Release Build & Browser Verification**: $env:OUTCOME_PROTO
+          - **Wasm Release Build & Fixtures**: $env:OUTCOME_BUILD
+          - **Browser Verification Summary**: $summaryLine
+          - **Negative Suite & Packager Self-Test**: $env:OUTCOME_NEG
+          - **Evidence Packaging (`package_wasm_audit.py`)**: $env:OUTCOME_PKG
           - **Anonymized Wasm Audit Artifact Upload**: $env:OUTCOME_UPLOAD (``wasm-prototype-audit-${{ github.sha }}``)
           "@ >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Enforce Wasm verification pass after evidence upload (AUD-100)
+        id: wasm-enforce
+        if: always()
+        shell: pwsh
+        env:
+          OUTCOME_BUILD: ${{ steps.wasm-build.outcome }}
+          OUTCOME_NEG: ${{ steps.wasm-neg-tests.outcome }}
+          OUTCOME_PKG: ${{ steps.wasm-package.outcome }}
+          OUTCOME_UPLOAD: ${{ steps.wasm-upload.outcome }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:OUTCOME_BUILD -ne 'success') { throw "Wasm build failed ($env:OUTCOME_BUILD)" }
+          if ($env:OUTCOME_NEG -ne 'success') { throw "Wasm negative suite failed ($env:OUTCOME_NEG)" }
+          if ($env:OUTCOME_PKG -ne 'success') { throw "Wasm evidence packaging failed ($env:OUTCOME_PKG)" }
+          if ($env:OUTCOME_UPLOAD -ne 'success') { throw "Wasm evidence upload failed ($env:OUTCOME_UPLOAD)" }
+          python scripts/package_wasm_audit.py --enforce --pub-dir work/wasm-public-audit

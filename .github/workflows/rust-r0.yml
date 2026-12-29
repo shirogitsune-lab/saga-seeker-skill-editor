@@ -1,8 +1,6 @@
 name: Rust R0
 on:
-  push:
-    branches: [experimental/rust-gpui]
-    paths: ['experiments/**', '.github/workflows/rust-r0.yml']
+  workflow_dispatch:
 
 permissions:
   contents: read

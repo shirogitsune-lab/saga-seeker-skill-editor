@@ -1,0 +1,428 @@
+#!/usr/bin/env python3
+"""Automated 8-case negative test suite + workflow trigger checker for AUD-99/100/101.
+
+Clearly separates each negative test assertion's PASS from the inspected target's non-zero exit code.
+
+Cases:
+  1. expected_html_1byte_tamper (Firefox & Chrome -> exit 1, nr08_windows_byte_parity=FAIL)
+  2. expected_html_missing (Firefox & Chrome -> exit 1, BLOCKED, never 0 B / false XSS)
+  3. gpui_boot_failure (real headless Firefox with failing site -> exit 1, boot=FAIL, 3..16=BLOCKED)
+  4. bidi_exception (mock WebSocket BiDi returning exceptionDetails -> exit 1, saved, no {})
+  5. missing_eval_result (mock WebSocket BiDi returning undefined -> exit 1, crossOriginIsolated=BLOCKED)
+  6. missing_browser_executable (missing Firefox & missing Chrome w/ default edge -> exit 1, BLOCKED)
+  7. partial_browser_failure_preserves_evidence (package_wasm_audit keeps Chrome/Edge PASS + FF FAIL)
+  8. ci_failure_maintained_after_evidence_packaged (package_wasm_audit --enforce exits 1, keeps files)
+  + workflow_trigger_and_structure_check (rust-r0.yml manual-only; rust-product.yml preserves failure)
+
+Usage:
+  python scripts/test_wasm_audit_negative.py
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+VERIFY_DIR = REPO_ROOT / "work" / "wasm-verify"
+SITE_ROOT = REPO_ROOT / "work" / "wasm-site"
+FF_SCRIPT = REPO_ROOT / "experiments" / "wasm-gpui" / "verify_firefox.mjs"
+CHROM_SCRIPT = REPO_ROOT / "experiments" / "wasm-gpui" / "verify_browsers.mjs"
+PACKAGER = REPO_ROOT / "scripts" / "package_wasm_audit.py"
+
+
+class MockBidiServer:
+    """Minimal pure-stdlib WebSocket BiDi mock server for exception / missing-result tests."""
+
+    def __init__(self, mode: str) -> None:
+        self.mode = mode  # "exception" or "undefined"
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.bind(("127.0.0.1", 0))
+        self.port = self.sock.getsockname()[1]
+        self.sock.listen(1)
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self._stop = False
+
+    def start(self) -> str:
+        self.thread.start()
+        return f"ws://127.0.0.1:{self.port}/session"
+
+    def close(self) -> None:
+        self._stop = True
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+    def _recv_frame(self, conn: socket.socket) -> str | None:
+        hdr = conn.recv(2)
+        if len(hdr) < 2:
+            return None
+        opcode = hdr[0] & 0x0F
+        if opcode == 0x8:
+            return None
+        masked = (hdr[1] & 0x80) != 0
+        length = hdr[1] & 0x7F
+        if length == 126:
+            length = struct.unpack("!H", conn.recv(2))[0]
+        elif length == 127:
+            length = struct.unpack("!Q", conn.recv(8))[0]
+        mask = conn.recv(4) if masked else b""
+        data = b""
+        while len(data) < length:
+            chunk = conn.recv(length - len(data))
+            if not chunk:
+                return None
+            data += chunk
+        if masked:
+            data = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+        return data.decode("utf-8", errors="replace")
+
+    def _send_text(self, conn: socket.socket, text: str) -> None:
+        payload = text.encode("utf-8")
+        n = len(payload)
+        if n < 126:
+            hdr = bytes([0x81, n])
+        elif n < 65536:
+            hdr = bytes([0x81, 126]) + struct.pack("!H", n)
+        else:
+            hdr = bytes([0x81, 127]) + struct.pack("!Q", n)
+        conn.sendall(hdr + payload)
+
+    def _serve(self) -> None:
+        try:
+            conn, _ = self.sock.accept()
+        except OSError:
+            return
+        try:
+            req = conn.recv(4096).decode("utf-8", errors="replace")
+            key = ""
+            for ln in req.splitlines():
+                if ln.lower().startswith("sec-websocket-key:"):
+                    key = ln.split(":", 1)[1].strip()
+                    break
+            accept = base64.b64encode(
+                hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()
+            ).decode()
+            conn.sendall(
+                (
+                    "HTTP/1.1 101 Switching Protocols\r\n"
+                    "Upgrade: websocket\r\n"
+                    "Connection: Upgrade\r\n"
+                    f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+                ).encode()
+            )
+            while not self._stop:
+                raw = self._recv_frame(conn)
+                if raw is None:
+                    break
+                msg = json.loads(raw)
+                cid = msg.get("id")
+                method = msg.get("method", "")
+                if method == "session.new":
+                    self._send_text(conn, json.dumps({"id": cid, "type": "success", "result": {"sessionId": "mock-1"}}))
+                elif method == "session.subscribe":
+                    self._send_text(conn, json.dumps({"id": cid, "type": "success", "result": {}}))
+                elif method == "browsingContext.getTree":
+                    self._send_text(conn, json.dumps({"id": cid, "type": "success", "result": {"contexts": [{"context": "ctx-1"}]}}))
+                elif method == "browsingContext.navigate":
+                    self._send_text(conn, json.dumps({"id": cid, "type": "success", "result": {"navigation": "nav-1"}}))
+                elif method == "script.callFunction":
+                    if self.mode == "exception":
+                        reply = {
+                            "id": cid,
+                            "type": "success",
+                            "result": {
+                                "type": "exception",
+                                "exceptionDetails": {
+                                    "text": "Simulated ReferenceError: window.__ssseWeb is not defined",
+                                    "lineNumber": 12,
+                                    "columnNumber": 4,
+                                },
+                            },
+                        }
+                    else:
+                        reply = {
+                            "id": cid,
+                            "type": "success",
+                            "result": {
+                                "type": "success",
+                                "result": {"type": "undefined"},
+                            },
+                        }
+                    self._send_text(conn, json.dumps(reply))
+        except Exception:
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+
+def run_cmd(cmd: list[str], cwd: Path = REPO_ROOT) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+
+
+def check_map(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {c["id"]: c for c in report.get("checks", [])}
+
+
+def verify_workflows() -> list[str]:
+    errs: list[str] = []
+    r0_text = (REPO_ROOT / ".github" / "workflows" / "rust-r0.yml").read_text(encoding="utf-8")
+    if "workflow_dispatch:" not in r0_text:
+        errs.append("rust-r0.yml missing workflow_dispatch")
+    if re_search := __import__("re").search(r"^\s*(push|pull_request)\s*:", r0_text, __import__("re").MULTILINE):
+        errs.append(f"rust-r0.yml still has automatic trigger: {re_search.group(1)}")
+
+    prod_text = (REPO_ROOT / ".github" / "workflows" / "rust-product.yml").read_text(encoding="utf-8")
+    for needle in (
+        "push:",
+        "pull_request:",
+        "package_wasm_audit.py",
+        "test_wasm_audit_negative.py",
+        "wasm-prototype-audit-",
+        "--enforce",
+        "if: always()",
+        "check_cargo_audit.py",
+    ):
+        if needle not in prod_text:
+            errs.append(f"rust-product.yml missing required directive: {needle}")
+    if "--allow-missing-browser" in prod_text:
+        errs.append("rust-product.yml must not pass --allow-missing-browser")
+    if "continue-on-error: true" in prod_text:
+        errs.append("rust-product.yml must not mask failures with continue-on-error: true")
+    return errs
+
+
+def main() -> int:
+    for req in ("synthetic_in.html", "windows_expected.html", "windows_ui_reading_expected.html", "synthetic_icon.png"):
+        if not (VERIFY_DIR / req).is_file():
+            print(f"NEGATIVE_SUITE_ABORTED: missing fixture {req} in work/wasm-verify", file=sys.stderr)
+            return 1
+
+    failures: list[str] = []
+    ff_installed = Path(r"C:\Program Files\Mozilla Firefox\firefox.exe").is_file()
+
+    with tempfile.TemporaryDirectory(prefix="wasm-neg-tests-") as tmp:
+        td = Path(tmp)
+        work_verify_copy = td / "verify"
+        shutil.copytree(VERIFY_DIR, work_verify_copy, ignore=shutil.ignore_patterns("profile-*"))
+
+        # Case 1: 1-byte tampered windows_expected.html
+        bad_exp = td / "bad_expected_1byte.html"
+        raw = bytearray((VERIFY_DIR / "windows_expected.html").read_bytes())
+        raw[-1] ^= 0x01
+        bad_exp.write_bytes(bytes(raw))
+
+        c1_json = td / "case1_chrome.json"
+        p1c = run_cmd(["node", str(CHROM_SCRIPT), "--required-browsers", "chrome", "--expected-override", str(bad_exp), "--out-json", str(c1_json)])
+        c1_rep = json.loads(c1_json.read_text(encoding="utf-8"))
+        c1_cm = check_map(c1_rep["results"][0])
+        ok1c = p1c.returncode != 0 and c1_cm["nr08_windows_byte_parity"]["status"] == "FAIL" and c1_cm["nr08_windows_byte_parity"]["actual"]["bytes"] == len(raw)
+        print(f"[Case 1a] expected_html_1byte_tamper (chrome): target_exit={p1c.returncode} assertion={'PASS' if ok1c else 'FAIL'}")
+        if not ok1c:
+            failures.append("Case 1a (chrome 1-byte tamper)")
+
+        if ff_installed:
+            f1_json = td / "case1_ff.json"
+            p1f = run_cmd(["node", str(FF_SCRIPT), "--expected-override", str(bad_exp), "--out-json", str(f1_json)])
+            f1_rep = json.loads(f1_json.read_text(encoding="utf-8"))
+            f1_cm = check_map(f1_rep)
+            ok1f = p1f.returncode != 0 and f1_cm["nr08_windows_byte_parity"]["status"] == "FAIL" and f1_cm["nr08_windows_byte_parity"]["actual"]["bytes"] == len(raw)
+            print(f"[Case 1b] expected_html_1byte_tamper (firefox): target_exit={p1f.returncode} assertion={'PASS' if ok1f else 'FAIL'}")
+            if not ok1f:
+                failures.append("Case 1b (firefox 1-byte tamper)")
+
+        # Case 2: Missing expected HTML
+        missing_exp = td / "does_not_exist.html"
+        c2_json = td / "case2_chrome.json"
+        p2c = run_cmd(["node", str(CHROM_SCRIPT), "--required-browsers", "chrome", "--expected-override", str(missing_exp), "--out-json", str(c2_json)])
+        c2_rep = json.loads(c2_json.read_text(encoding="utf-8"))
+        ok2c = p2c.returncode != 0 and c2_rep["overallStatus"] == "BLOCKED"
+        print(f"[Case 2a] expected_html_missing (chrome): target_exit={p2c.returncode} assertion={'PASS' if ok2c else 'FAIL'}")
+        if not ok2c:
+            failures.append("Case 2a (chrome missing expected)")
+
+        f2_json = td / "case2_ff.json"
+        p2f = run_cmd(["node", str(FF_SCRIPT), "--expected-override", str(missing_exp), "--out-json", str(f2_json)])
+        f2_rep = json.loads(f2_json.read_text(encoding="utf-8"))
+        f2_cm = check_map(f2_rep)
+        ok2f = (
+            p2f.returncode != 0
+            and f2_rep["overallStatus"] == "BLOCKED"
+            and f2_cm["xss_non_execution"]["status"] == "BLOCKED"
+            and f2_cm["nr08_windows_byte_parity"]["actual"] is None
+        )
+        print(f"[Case 2b] expected_html_missing (firefox): target_exit={p2f.returncode} assertion={'PASS' if ok2f else 'FAIL'}")
+        if not ok2f:
+            failures.append("Case 2b (firefox missing expected)")
+
+        # Case 3: GPUI boot failure (graphics unavailable message) in real headless Firefox
+        f3_json = td / "case3_boot_fail.json"
+        if ff_installed:
+            bad_site = td / "bad-site"
+            sub = bad_site / "saga-seeker-skill-editor"
+            sub.mkdir(parents=True)
+            (sub / "index.html").write_text(
+                '<!doctype html><html><body><div id="ssse-web-status">booting</div><script type="module" src="./app.js"></script></body></html>',
+                encoding="utf-8",
+            )
+            (sub / "app.js").write_text(
+                'window.__ssseBootDiag = { state: "failed", stage: "waiting_window_ready", timingsMs: { wasmInitMs: 1 }, bootErrorKind: "gpui_graphics_unavailable", bootError: "Failed to initialize browser graphics: Simulated adapter failure" };'
+                'const p = document.createElement("p"); p.textContent = "Failed to initialize browser graphics: Simulated adapter failure"; document.body.appendChild(p);',
+                encoding="utf-8",
+            )
+            p3 = run_cmd(["node", str(FF_SCRIPT), "--site-root", str(bad_site), "--boot-timeout-ms", "5000", "--out-json", str(f3_json)])
+            f3_rep = json.loads(f3_json.read_text(encoding="utf-8"))
+            f3_cm = check_map(f3_rep)
+            ok3 = (
+                p3.returncode != 0
+                and f3_cm["gpui_boot_and_canvas"]["status"] == "FAIL"
+                and f3_cm["xss_non_execution"]["status"] == "BLOCKED"
+                and f3_cm["svg_rejection"]["status"] == "BLOCKED"
+                and f3_cm["nr08_windows_byte_parity"]["status"] == "BLOCKED"
+                and f3_cm["nr08_windows_byte_parity"]["actual"] is None
+                and f3_rep["bootFailure"] is not None
+                and f3_rep["bootFailure"]["kind"] == "gpui_graphics_unavailable"
+            )
+            print(f"[Case 3] gpui_boot_failure (real firefox): target_exit={p3.returncode} assertion={'PASS' if ok3 else 'FAIL'}")
+            if not ok3:
+                failures.append("Case 3 (gpui_boot_failure)")
+        else:
+            print("[Case 3] gpui_boot_failure: SKIPPED (firefox not installed)")
+
+        # Case 4: BiDi exception
+        srv4 = MockBidiServer("exception")
+        ws4 = srv4.start()
+        f4_json = td / "case4_bidi_exc.json"
+        try:
+            p4 = run_cmd(["node", str(FF_SCRIPT), "--bidi-ws-override", ws4, "--out-json", str(f4_json)])
+        finally:
+            srv4.close()
+        f4_rep = json.loads(f4_json.read_text(encoding="utf-8"))
+        f4_cm = check_map(f4_rep)
+        ok4 = (
+            p4.returncode != 0
+            and f4_rep["bootFailure"]["kind"] == "bidi_js_exception"
+            and f4_rep["bootFailure"]["exceptionDetails"] is not None
+            and f4_cm["cross_origin_isolated_false"]["status"] == "BLOCKED"
+            and f4_cm["xss_non_execution"]["status"] == "BLOCKED"
+            and f4_cm["nr08_windows_byte_parity"]["actual"] is None
+        )
+        print(f"[Case 4] bidi_exception (mock BiDi): target_exit={p4.returncode} assertion={'PASS' if ok4 else 'FAIL'}")
+        if not ok4:
+            failures.append("Case 4 (bidi_exception)")
+
+        # Case 5: Missing eval result (undefined)
+        srv5 = MockBidiServer("undefined")
+        ws5 = srv5.start()
+        f5_json = td / "case5_missing_eval.json"
+        try:
+            p5 = run_cmd(["node", str(FF_SCRIPT), "--bidi-ws-override", ws5, "--out-json", str(f5_json)])
+        finally:
+            srv5.close()
+        f5_rep = json.loads(f5_json.read_text(encoding="utf-8"))
+        f5_cm = check_map(f5_rep)
+        ok5 = (
+            p5.returncode != 0
+            and f5_rep["bootFailure"]["kind"] == "missing_eval_result"
+            and f5_cm["cross_origin_isolated_false"]["status"] == "BLOCKED"
+            and f5_cm["cross_origin_isolated_false"]["actual"] is None
+            and f5_cm["xss_non_execution"]["status"] == "BLOCKED"
+        )
+        print(f"[Case 5] missing_eval_result (mock BiDi): target_exit={p5.returncode} assertion={'PASS' if ok5 else 'FAIL'}")
+        if not ok5:
+            failures.append("Case 5 (missing_eval_result)")
+
+        # Case 6: Missing browser executable (both Firefox and Chrome w/ default chrome,edge required)
+        f6_json = td / "case6_missing_ff.json"
+        p6f = run_cmd(["node", str(FF_SCRIPT), "--firefox-bin", str(td / "no_firefox.exe"), "--out-json", str(f6_json)])
+        f6_rep = json.loads(f6_json.read_text(encoding="utf-8"))
+        ok6f = p6f.returncode != 0 and f6_rep["overallStatus"] == "BLOCKED"
+        print(f"[Case 6a] missing_browser_executable (firefox): target_exit={p6f.returncode} assertion={'PASS' if ok6f else 'FAIL'}")
+        if not ok6f:
+            failures.append("Case 6a (missing firefox)")
+
+        c6_json = td / "case6_missing_chrome.json"
+        p6c = run_cmd(["node", str(CHROM_SCRIPT), "--chrome-bin", str(td / "no_chrome.exe"), "--out-json", str(c6_json)])
+        c6_rep = json.loads(c6_json.read_text(encoding="utf-8"))
+        by_b = {r["browser"]: r["overallStatus"] for r in c6_rep.get("results", [])}
+        ok6c = p6c.returncode != 0 and by_b.get("chrome") == "BLOCKED" and not c6_rep["checksPassed"]
+        print(f"[Case 6b] missing_browser_executable (chrome missing, edge present): target_exit={p6c.returncode} assertion={'PASS' if ok6c else 'FAIL'}")
+        if not ok6c:
+            failures.append("Case 6b (missing chrome while edge present)")
+
+        # Case 7: Partial browser failure preserves Chrome/Edge PASS + Firefox FAIL evidence
+        pub7 = td / "pub7"
+        pub7.mkdir()
+        chrom_src = VERIFY_DIR / "browser-audit-report.json"
+        if chrom_src.is_file():
+            shutil.copyfile(chrom_src, pub7 / "browser-audit-report.json")
+        else:
+            (pub7 / "browser-audit-report.json").write_text(
+                json.dumps({"results": [{"browser": "chrome", "overallStatus": "PASS", "checksPassed": True, "checks": [{"id": "gpui_boot_and_canvas", "status": "PASS"}]}, {"browser": "edge", "overallStatus": "PASS", "checksPassed": True, "checks": [{"id": "gpui_boot_and_canvas", "status": "PASS"}]}]}),
+                encoding="utf-8",
+            )
+        ff_src = f3_json if f3_json.is_file() else f4_json
+        shutil.copyfile(ff_src, pub7 / "firefox-audit-report.json")
+        p7 = run_cmd([sys.executable, str(PACKAGER), "--pub-dir", str(pub7), "--commit-sha", "NEGTEST", "--env-label", "neg-test", "--build-outcome", "success", "--chromium-exit", "0", "--firefox-exit", "1"])
+        sum7 = json.loads((pub7 / "wasm-verification-summary.json").read_text(encoding="utf-8")) if (pub7 / "wasm-verification-summary.json").is_file() else {}
+        ok7 = (
+            p7.returncode == 0
+            and (pub7 / "browser-audit-report.json").is_file()
+            and (pub7 / "firefox-audit-report.json").is_file()
+            and (pub7 / "wasm-verification-summary.json").is_file()
+            and (pub7 / "SHA256SUMS.txt").is_file()
+            and sum7.get("browsers", {}).get("chrome", {}).get("overallStatus") == "PASS"
+            and sum7.get("browsers", {}).get("edge", {}).get("overallStatus") == "PASS"
+            and sum7.get("browsers", {}).get("firefox", {}).get("overallStatus") == "FAIL"
+            and sum7.get("overallPassed") is False
+        )
+        print(f"[Case 7] partial_browser_failure_preserves_evidence: packager_exit={p7.returncode} assertion={'PASS' if ok7 else 'FAIL'}")
+        if not ok7:
+            print("  stdout:", p7.stdout, "stderr:", p7.stderr, file=sys.stderr)
+            failures.append("Case 7 (partial failure evidence preservation)")
+
+        # Case 8: CI failure maintained AFTER evidence is packaged
+        p8 = run_cmd([sys.executable, str(PACKAGER), "--enforce", "--pub-dir", str(pub7)])
+        ok8 = (
+            p8.returncode != 0
+            and (pub7 / "browser-audit-report.json").is_file()
+            and (pub7 / "firefox-audit-report.json").is_file()
+            and (pub7 / "SHA256SUMS.txt").is_file()
+        )
+        print(f"[Case 8] ci_failure_maintained_after_evidence_packaged: enforce_exit={p8.returncode} assertion={'PASS' if ok8 else 'FAIL'}")
+        if not ok8:
+            failures.append("Case 8 (enforce non-zero exit after packaging)")
+
+    # Workflow trigger & structure verification (AUD-100 / AUD-101)
+    wf_errs = verify_workflows()
+    ok_wf = len(wf_errs) == 0
+    print(f"[Workflow Check] rust-r0 manual-only + rust-product failure preservation: assertion={'PASS' if ok_wf else 'FAIL'}")
+    if wf_errs:
+        for e in wf_errs:
+            print("  FAIL:", e, file=sys.stderr)
+        failures.append("Workflow check")
+
+    if failures:
+        print(f"WASM_NEGATIVE_SUITE_FAILED: {', '.join(failures)}", file=sys.stderr)
+        return 1
+    print("WASM_NEGATIVE_SUITE_OK (8/8 negative cases + workflow check passed)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

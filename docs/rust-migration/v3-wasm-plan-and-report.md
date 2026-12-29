@@ -218,6 +218,18 @@ GUI コードを二重保守せずに済む **案 1（GPUI Kit 共通 GUI の Wa
 
 Wasm 監査スクリプトの独立確認結果は、既存自己試験 `5/5`・`AUD-102` 自己試験 `16/16`・`AUD-103` 自己試験 `13/13`・`AUD-105` 自己試験 `14/14`・既存否定試験 `8/8`・正常対照 `1/1`・`AUD-102` CLI `8/8`・`AUD-103` CLI `8/8`・`AUD-104` 回帰試験 `3/3`・`AUD-105` CLI `14/14`・ID 同期検査 `1/1`・workflow 検査 `1/1`。過去の失敗履歴（`6f883c3` の Firefox タイムアウト、`cc9529c` の Case 7 CI 失敗）はそのまま保持する。
 
+### 4.8 PERF-CI-01（Wasm CI 実行時間改善の調査と安全なキャッシュ対応）
+
+基点 `9ec34eb` における Wasm ジョブ（`wasm-prototype-verify`）の実測時間は **PR #52 が `16m53s`**（共通クレート Wasm 検査 `3m39s`、fixture 生成ビルド 約 `24s`、Wasm 試作 `cargo check` `2m39s`、`cargo build --release` `8m21s`、ブラウザ正常系 約 `27s`、否定試験 約 `31s`）、**push #51 が `15m21s`** であった。従来は `~/.cargo/registry/cache` のみキャッシュしており、`rust/target` と `experiments/wasm-gpui/target` の第三者依存コンパイル生成物は毎回ゼロから再ビルドしていた。
+
+#### 採用した改善（コミット `3952ded`、`.github/workflows/rust-product.yml` のみ）
+
+- **キャッシュ対象**: `rust/target` および `experiments/wasm-gpui/target`（`actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5` 固定版、`restore-keys` なし）。`work/`・`vault/`・fixture・監査レポートは対象外。
+- **完全一致キー**: `wasm-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.event_name }}-rust1.100.1-wasm32-nodef-dbg0-inc0-optz-lto1-cgu1-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock', 'rust/Cargo.toml', 'rust/crates/*/Cargo.toml', 'experiments/wasm-gpui/Cargo.lock', 'experiments/wasm-gpui/Cargo.toml') }}`（OS・アーキテクチャ・push/PR 信頼境界・ツールチェーン・プロファイル・features・ロック/マニフェスト変更時に自動無効化）。
+- **プロジェクト生成物の混入防止**: キャッシュ復元直後（ビルド前）と `wasm-build` 成功直後（キャッシュ保存前）の双方で、`incremental`・`examples`・`*.wasm` およびプロジェクト自身のクレート生成物（`sheet_core*`・`sheet_app*`・`sheet_desktop*`・`wasm_gpui*`・`generate_wasm_fixture*` と各 `lib*`/ハイフン表記）を削除し、製品・試作クレートは常に `HEAD` から再コンパイルする。
+- **維持した品質条件**: `opt-level = "z"`・`lto = true`・`codegen-units = 1`・`cargo fmt`・`cargo check`・`cargo build --release`・ブラウザ 3 種・否定試験・`if: always()` Artifact 保全・`--enforce`・新規外部 Action/sccache 不使用をすべて維持した。
+- **計測出力と現状**: `Wasm Prototype Job Summary` にキャッシュ命中有無（`registry` / `deps-target`）と主要 6 工程の実測秒数（`shared`・`fixture`・`check`・`release`・`browsers`・`neg-tests`）を出力する。**キャッシュ命中時の短縮効果（目標 10 分以内）は CI 未実測のため未達成扱い**とし、後続 CI 実測で初回・命中時を比較する。
+
 #### 必須試験 ID の更新手順（AUD-102）
 
 `experiments/wasm-gpui/verify_browsers.mjs` または `verify_firefox.mjs` で必須試験項目を追加・改名・削除するときは、以下の 5 手順を同一コミットで実施する。

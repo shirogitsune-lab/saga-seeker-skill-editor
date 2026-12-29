@@ -53,6 +53,12 @@ impl NewSheetInputs {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct NewSheetIdentity<'a> {
+    name: &'a str,
+    name_reading: Option<&'a str>,
+}
+
 #[derive(Debug, Clone)]
 struct NewSkillSpec {
     id: String,
@@ -60,10 +66,20 @@ struct NewSkillSpec {
     description: String,
 }
 
-/// Generates a blank, ADR 0007-compliant character sheet HTML byte buffer.
+/// Generates a blank, ADR 0007-compliant character sheet HTML byte buffer (omits `nameReading`
+/// for byte-for-byte parity with Python v2.3.0).
 pub fn create_blank_sheet_html(
     icon_webp: &[u8],
     inputs: &NewSheetInputs,
+) -> Result<Vec<u8>, CoreError> {
+    create_blank_sheet_html_with_name_reading(icon_webp, inputs, None)
+}
+
+/// Generates a blank ADR 0007-compliant character sheet HTML byte buffer with optional `data.nameReading`.
+pub fn create_blank_sheet_html_with_name_reading(
+    icon_webp: &[u8],
+    inputs: &NewSheetInputs,
+    name_reading: Option<&str>,
 ) -> Result<Vec<u8>, CoreError> {
     inputs.validate()?;
     let empty_profile = [
@@ -84,7 +100,10 @@ pub fn create_blank_sheet_html(
         (StatusField::Luck, StatusRank::E),
     ];
     render_new_sheet_html(
-        "",
+        NewSheetIdentity {
+            name: "",
+            name_reading,
+        },
         &empty_profile,
         &default_status,
         &[],
@@ -126,7 +145,10 @@ pub fn create_sheet_html_from_markdown_plan(
         })
         .collect();
     render_new_sheet_html(
-        &plan.name,
+        NewSheetIdentity {
+            name: &plan.name,
+            name_reading: plan.name_reading.as_deref(),
+        },
         &plan.profile,
         &plan.status,
         &skills,
@@ -149,7 +171,7 @@ fn json_str(s: &str) -> String {
 }
 
 fn render_new_sheet_html(
-    name: &str,
+    identity: NewSheetIdentity<'_>,
     profile: &[(ProfileField, String); 7],
     status: &[(StatusField, StatusRank); 6],
     skills: &[NewSkillSpec],
@@ -242,7 +264,7 @@ fn render_new_sheet_html(
 
     // Build script-safe JSON matching ADR 0007 / Phase 0 schema.
     let json_text = build_new_sheet_json(
-        name,
+        identity,
         profile,
         status,
         skills,
@@ -332,7 +354,7 @@ fn render_new_sheet_html(
 "#,
         csp = NEW_SHEET_CSP,
         icon_src = html_attr(&icon_uri),
-        name_html = display_html_text(name),
+        name_html = display_html_text(identity.name),
     );
     let bytes = html.into_bytes();
 
@@ -374,7 +396,7 @@ fn render_status_li(i18n_key: &str, label: &str, rank: StatusRank) -> String {
 }
 
 fn build_new_sheet_json(
-    name: &str,
+    identity: NewSheetIdentity<'_>,
     profile: &[(ProfileField, String); 7],
     status: &[(StatusField, StatusRank); 6],
     skills: &[NewSkillSpec],
@@ -433,12 +455,17 @@ fn build_new_sheet_json(
         format!("[\n{}\n    ]", items.join(",\n"))
     };
 
+    let name_reading_line = match identity.name_reading {
+        Some(nr) if !nr.is_empty() => format!("    \"nameReading\": {},\n", s(nr)),
+        _ => String::new(),
+    };
+
     format!(
-        "{{\n  \"formatVersion\": {},\n  \"exportedAt\": {},\n  \"data\": {{\n    \"characterId\": {},\n    \"name\": {},\n    \"profile\": {{\n      \"basicSettings\": {},\n      \"appearance\": {},\n      \"personality\": {},\n      \"speechStyle\": {},\n      \"background\": {},\n      \"talentsAndRole\": {},\n      \"otherFeatures\": {}\n    }},\n    \"status\": {{\n      \"strength\": {},\n      \"endurance\": {},\n      \"intelligence\": {},\n      \"mentalStrength\": {},\n      \"agility\": {},\n      \"charm\": \"E\",\n      \"luck\": {}\n    }},\n    \"skills\": {},\n    \"personalities\": {},\n    \"memories\": [],\n    \"icon\": {{\n      \"mime\": \"image/webp\",\n      \"dataUri\": {}\n    }}\n  }}\n}}",
+        "{{\n  \"formatVersion\": {},\n  \"exportedAt\": {},\n  \"data\": {{\n    \"characterId\": {},\n    \"name\": {},\n{name_reading_line}    \"profile\": {{\n      \"basicSettings\": {},\n      \"appearance\": {},\n      \"personality\": {},\n      \"speechStyle\": {},\n      \"background\": {},\n      \"talentsAndRole\": {},\n      \"otherFeatures\": {}\n    }},\n    \"status\": {{\n      \"strength\": {},\n      \"endurance\": {},\n      \"intelligence\": {},\n      \"mentalStrength\": {},\n      \"agility\": {},\n      \"charm\": \"E\",\n      \"luck\": {}\n    }},\n    \"skills\": {},\n    \"personalities\": {},\n    \"memories\": [],\n    \"icon\": {{\n      \"mime\": \"image/webp\",\n      \"dataUri\": {}\n    }}\n  }}\n}}",
         s(NEW_SHEET_FORMAT_VERSION),
         s(&inputs.exported_at),
         s(&inputs.character_id),
-        s(name),
+        s(identity.name),
         s(prof_of(ProfileField::BasicSettings)),
         s(prof_of(ProfileField::Appearance)),
         s(prof_of(ProfileField::Personality)),

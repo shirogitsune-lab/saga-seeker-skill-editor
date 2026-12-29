@@ -134,6 +134,7 @@ impl MarkdownImportIssue {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkdownImportPlan {
     pub name: String,
+    pub name_reading: Option<String>,
     pub profile: [(ProfileField, String); 7],
     pub status: [(StatusField, StatusRank); 6],
     pub personalities: Vec<PersonalityKeywordRecord>,
@@ -283,6 +284,13 @@ pub fn render_ai_markdown_v2(sheet: &CharacterSheet) -> Result<Vec<u8>, CoreErro
         "## キャラクター名".to_owned(),
     ];
     append_text_block(&mut lines, sheet.name_value().unwrap_or(""));
+    if let Some(reading) = sheet.name_reading_value()
+        && !reading.is_empty()
+    {
+        lines.push(String::new());
+        lines.push("## 読み仮名".to_owned());
+        append_text_block(&mut lines, reading);
+    }
 
     lines.push(String::new());
     lines.push("## キャラクター詳細".to_owned());
@@ -510,6 +518,20 @@ fn parse_canonical_v2(
     }
     cursor.skip_blank_lines();
 
+    let name_reading = if cursor.current() == Some("## 読み仮名") {
+        cursor.index += 1;
+        let nr = parse_text_block(&mut cursor)?;
+        if nr.contains('\n') {
+            return Err(CoreError::InvalidEdit(
+                "読み仮名は単一行で指定してください".to_owned(),
+            ));
+        }
+        cursor.skip_blank_lines();
+        if nr.is_empty() { None } else { Some(nr) }
+    } else {
+        None
+    };
+
     cursor.expect("## キャラクター詳細")?;
     cursor.skip_blank_lines();
     let mut profile_vals: Vec<(ProfileField, String)> = Vec::with_capacity(7);
@@ -600,6 +622,7 @@ fn parse_canonical_v2(
     append_length_issues(&mut issues, &name, &profile, &skills);
     Ok(MarkdownImportPlan {
         name,
+        name_reading,
         profile,
         status,
         personalities,
@@ -931,6 +954,7 @@ fn parse_legacy_markdown(
     append_length_issues(&mut issues, &name, &profile, &skills);
     Ok(MarkdownImportPlan {
         name,
+        name_reading: None,
         profile,
         status,
         personalities,

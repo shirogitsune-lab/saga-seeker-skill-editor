@@ -319,6 +319,7 @@ pub struct SkillSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SemanticState {
     name: Option<String>,
+    name_reading: Option<String>,
     profile: BTreeMap<ProfileField, String>,
     status: BTreeMap<StatusField, StatusRank>,
     skills: Vec<SkillSnapshot>,
@@ -444,6 +445,18 @@ impl Session {
         self.current.semantic.name.as_deref()
     }
 
+    pub fn name_reading_value(&self) -> Option<&str> {
+        self.current.semantic.name_reading.as_deref()
+    }
+
+    pub fn name_reading_state(&self) -> &sheet_core::NameReadingState {
+        self.verified_baseline.sheet().name_reading_state()
+    }
+
+    pub fn is_name_reading_editable(&self) -> bool {
+        self.verified_baseline.sheet().is_name_reading_editable()
+    }
+
     pub fn profile_value(&self, field: ProfileField) -> Option<&str> {
         self.current
             .semantic
@@ -529,6 +542,10 @@ impl Session {
             format!(
                 "name={}",
                 encode_recovery_opt_str(self.current.semantic.name.as_deref())
+            ),
+            format!(
+                "name_reading={}",
+                encode_recovery_opt_str(self.current.semantic.name_reading.as_deref())
             ),
         ];
         for field in ProfileField::ALL {
@@ -697,6 +714,11 @@ impl Session {
 
         // 2. Parse all fields strictly into staged structures.
         let parsed_name = decode_recovery_opt_str(take(&mut kv, "name")?)?;
+        // Older SSSE-DRAFT-2 checkpoints without `name_reading` preserve the baseline's value.
+        let parsed_name_reading: Option<Option<String>> = match kv.remove("name_reading") {
+            Some(raw) => Some(decode_recovery_opt_str(raw)?),
+            None => None,
+        };
 
         let mut parsed_profile: BTreeMap<ProfileField, String> = BTreeMap::new();
         for field in ProfileField::ALL {
@@ -852,6 +874,21 @@ impl Session {
             };
             draft.set_name(baseline, new_name.clone())?;
             staged_semantic.name = Some(new_name);
+        }
+
+        if let Some(target_reading) = parsed_name_reading
+            && target_reading != staged_semantic.name_reading
+        {
+            match target_reading {
+                Some(new_reading) => {
+                    draft.set_name_reading(baseline, new_reading.clone())?;
+                    staged_semantic.name_reading = Some(new_reading);
+                }
+                None => {
+                    draft.set_name_reading(baseline, "")?;
+                    staged_semantic.name_reading = None;
+                }
+            }
         }
 
         for (field, val) in &parsed_profile {
@@ -1075,6 +1112,30 @@ impl Session {
         next.draft
             .set_name(self.verified_baseline.sheet(), new_name.clone())?;
         next.semantic.name = Some(new_name);
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Edits optional `data.nameReading`, recording Undo history and updating sparse draft against
+    /// `VerifiedBaseline`. Never touches `data.name` or visible `#name-value`.
+    pub fn edit_name_reading(&mut self, new_reading: impl Into<String>) -> Result<(), AppError> {
+        let new_reading = new_reading.into();
+        let current_as_str = self.current.semantic.name_reading.as_deref().unwrap_or("");
+        if current_as_str == new_reading.as_str() {
+            return Ok(());
+        }
+        let mut next = self.current.clone();
+        next.draft
+            .set_name_reading(self.verified_baseline.sheet(), new_reading.clone())?;
+        next.semantic.name_reading = if new_reading.is_empty()
+            && matches!(
+                self.verified_baseline.sheet().name_reading_state(),
+                sheet_core::NameReadingState::Absent
+            ) {
+            None
+        } else {
+            Some(new_reading)
+        };
         self.commit_edit(next);
         Ok(())
     }
@@ -1955,6 +2016,7 @@ fn snapshot_semantic(sheet: &CharacterSheet) -> SemanticState {
     }
     SemanticState {
         name: sheet.name_value().map(str::to_owned),
+        name_reading: sheet.name_reading_value().map(str::to_owned),
         profile,
         status,
         skills: sheet
@@ -1989,6 +2051,12 @@ fn rebuild_draft(
         && baseline.name_value() != Some(name.as_str())
     {
         draft.set_name(baseline, name.clone())?;
+    }
+    if snapshot.semantic.name_reading.as_deref() != baseline.name_reading_value() {
+        match &snapshot.semantic.name_reading {
+            Some(val) => draft.set_name_reading(baseline, val.clone())?,
+            None => draft.set_name_reading(baseline, "")?,
+        }
     }
     for (&field, val) in &snapshot.semantic.profile {
         if baseline.profile_value(field) != Some(val.as_str()) {

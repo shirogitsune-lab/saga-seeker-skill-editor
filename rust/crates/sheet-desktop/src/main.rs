@@ -583,9 +583,11 @@ struct MainWindow {
     detached_compare: Option<(u64, AnyWindowHandle, Entity<CompareWindow>)>,
     open_error: Option<String>,
     name_input: Entity<InputState>,
+    name_reading_input: Entity<InputState>,
     profile_area: Entity<TextareaState>,
     compare_area: Entity<TextareaState>,
     ime_name_target: Option<ImeEditTarget>,
+    ime_name_reading_target: Option<ImeEditTarget>,
     ime_profile_target: Option<ImeEditTarget>,
     ime_compare_target: Option<ImeEditTarget>,
     syncing_inputs: bool,
@@ -606,6 +608,7 @@ impl MainWindow {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let name_input = cx.new(|cx| InputState::new(window, cx));
+        let name_reading_input = cx.new(|cx| InputState::new(window, cx));
         let profile_area = cx.new(|cx| TextareaState::new(window, cx));
         let compare_area = cx.new(|cx| TextareaState::new(window, cx));
 
@@ -618,9 +621,11 @@ impl MainWindow {
             detached_compare: None,
             open_error: None,
             name_input: name_input.clone(),
+            name_reading_input: name_reading_input.clone(),
             profile_area: profile_area.clone(),
             compare_area: compare_area.clone(),
             ime_name_target: None,
+            ime_name_reading_target: None,
             ime_profile_target: None,
             ime_compare_target: None,
             syncing_inputs: false,
@@ -651,6 +656,35 @@ impl MainWindow {
                 if let Some(ws) = &this.workspace {
                     ws.update(cx, |w, cx| {
                         w.end_ime_for_source(ImeCompositionSource::MainName);
+                        cx.notify();
+                    });
+                }
+            }
+        });
+
+        let obs_name_reading = cx.observe_in(&name_reading_input, window, |this, input, _, cx| {
+            if this.syncing_inputs {
+                return;
+            }
+            let composing = input.read(cx).is_composing();
+            if composing && this.ime_name_reading_target.is_none() {
+                this.ime_name_reading_target = Some(ImeEditTarget::NameReading);
+                let preedit = input.read(cx).value().to_string();
+                if let Some(ws) = &this.workspace {
+                    ws.update(cx, |w, cx| {
+                        w.begin_ime_for_target(
+                            ImeCompositionSource::MainNameReading,
+                            ImeEditTarget::NameReading,
+                            preedit,
+                        );
+                        cx.notify();
+                    });
+                }
+            } else if !composing && this.ime_name_reading_target.is_some() {
+                this.ime_name_reading_target = None;
+                if let Some(ws) = &this.workspace {
+                    ws.update(cx, |w, cx| {
+                        w.end_ime_for_source(ImeCompositionSource::MainNameReading);
                         cx.notify();
                     });
                 }
@@ -801,7 +835,46 @@ impl MainWindow {
                 }
             },
         );
-        this._input_subs = vec![obs_name, obs_prof, obs_cmp, name_sub, prof_sub, cmp_sub];
+        let name_reading_sub = cx.subscribe_in(
+            &name_reading_input,
+            window,
+            |this, input, ev: &InputEvent, _, cx| {
+                if this.syncing_inputs
+                    || !matches!(ev, InputEvent::Change)
+                    || input.read(cx).is_composing()
+                {
+                    return;
+                }
+                if let Some(ws) = &this.workspace {
+                    let val = input.read(cx).value().to_string();
+                    if let Some(locked_target) = this.ime_name_reading_target.take() {
+                        ws.update(cx, |w, cx| {
+                            let _ = w.commit_ime_target_edit(
+                                ImeCompositionSource::MainNameReading,
+                                locked_target,
+                                val,
+                            );
+                            cx.notify();
+                        });
+                    } else {
+                        ws.update(cx, |w, cx| {
+                            let _ = w.edit_name_reading(val);
+                            cx.notify();
+                        });
+                    }
+                }
+            },
+        );
+        this._input_subs = vec![
+            obs_name,
+            obs_name_reading,
+            obs_prof,
+            obs_cmp,
+            name_sub,
+            name_reading_sub,
+            prof_sub,
+            cmp_sub,
+        ];
 
         if let Some(ws) = workspace {
             this.attach_workspace(ws, window, cx);
@@ -820,6 +893,7 @@ impl MainWindow {
         self.close_detached_compare_window(cx);
         self.workspace_sub = None;
         self.ime_name_target = None;
+        self.ime_name_reading_target = None;
         self.ime_profile_target = None;
         self.ime_compare_target = None;
         let ws_sub = cx.observe_in(&ws, window, |this, _, window, cx| {
@@ -965,10 +1039,11 @@ impl MainWindow {
         let Some(ws) = &self.workspace else {
             return;
         };
-        let (name_val, prof_val, cmp_val) = {
+        let (name_val, reading_val, prof_val, cmp_val) = {
             let w = ws.read(cx);
             (
                 w.session().name_value().unwrap_or("").to_owned(),
+                w.session().name_reading_value().unwrap_or("").to_owned(),
                 w.session()
                     .profile_value(w.expanded_profile())
                     .unwrap_or("")
@@ -985,6 +1060,12 @@ impl MainWindow {
         {
             self.name_input
                 .update(cx, |s, cx| s.set_value(name_val, window, cx));
+        }
+        if self.name_reading_input.read(cx).value().as_ref() != reading_val
+            && !self.name_reading_input.read(cx).is_composing()
+        {
+            self.name_reading_input
+                .update(cx, |s, cx| s.set_value(reading_val, window, cx));
         }
         if self.profile_area.read(cx).value().as_ref() != prof_val
             && !self.profile_area.read(cx).is_composing()
@@ -1003,6 +1084,7 @@ impl MainWindow {
 
     fn is_any_input_composing(&self, cx: &App) -> bool {
         self.name_input.read(cx).is_composing()
+            || self.name_reading_input.read(cx).is_composing()
             || self.profile_area.read(cx).is_composing()
             || self.compare_area.read(cx).is_composing()
             || self
@@ -1106,6 +1188,8 @@ impl MainWindow {
         };
         let w = ws.read(cx);
         let name_editable = w.is_name_editable();
+        let name_reading_editable = w.is_name_reading_editable();
+        let name_reading_ro_reason = w.name_reading_readonly_reason().map(str::to_owned);
         let prof_editable = w.is_profile_editable();
         let expanded = w.expanded_profile();
         let cmp_mode = w.compare_mode();
@@ -1254,6 +1338,32 @@ impl MainWindow {
                             .label("別窓で比較…")
                             .disabled(detach_disabled)
                             .on_click(cx.listener(|this, _, _, cx| this.open_compare_window(cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(div().font_bold().child(Label::new("読み仮名（任意）")))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(220.))
+                            .when(name_reading_editable, |d| {
+                                d.child(shared_undo_input(
+                                    &self.name_reading_input,
+                                    ws_handle.clone(),
+                                    "読み仮名（任意）",
+                                ))
+                            })
+                            .when(!name_reading_editable, |d| {
+                                d.child(Label::new(
+                                    name_reading_ro_reason
+                                        .unwrap_or_else(|| "（読取専用）".to_owned()),
+                                ))
+                            }),
                     ),
             )
             .child(accordion_bar)

@@ -236,6 +236,17 @@ struct NameSlot {
     value: String,
 }
 
+/// Optional `data.nameReading` state in a loaded character sheet (2026-12-29 v3 support).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NameReadingState {
+    /// `data.nameReading` key is absent (older sheets); preserved absent unless explicitly set.
+    Absent,
+    /// `data.nameReading` key is present as a valid JSON string (`""` or non-empty).
+    Present(String),
+    /// `data.nameReading` is duplicated or has a non-string JSON type (e.g. `null`, number).
+    ReadOnlyUnsupported { reason: String },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ProfileFieldSlot {
     json_value_span: ByteSpan,
@@ -267,6 +278,8 @@ pub struct CharacterSheet {
     diagnostic_baseline: DiagnosticBaseline,
     data_object_span: ByteSpan,
     name_slot: Option<NameSlot>,
+    name_reading_state: NameReadingState,
+    name_reading_value_span: Option<ByteSpan>,
     profile_slots: BTreeMap<ProfileField, ProfileFieldSlot>,
     status_slots: BTreeMap<StatusField, StatusFieldSlot>,
     status_charm: Option<String>,
@@ -318,6 +331,25 @@ impl CharacterSheet {
 
     pub fn name_value(&self) -> Option<&str> {
         self.name_slot.as_ref().map(|s| s.value.as_str())
+    }
+
+    pub fn name_reading_state(&self) -> &NameReadingState {
+        &self.name_reading_state
+    }
+
+    pub fn name_reading_value(&self) -> Option<&str> {
+        match &self.name_reading_state {
+            NameReadingState::Present(s) => Some(s.as_str()),
+            NameReadingState::Absent | NameReadingState::ReadOnlyUnsupported { .. } => None,
+        }
+    }
+
+    pub fn is_name_reading_editable(&self) -> bool {
+        !self.whole_sheet_read_only
+            && matches!(
+                self.name_reading_state,
+                NameReadingState::Absent | NameReadingState::Present(_)
+            )
     }
 
     pub fn profile_value(&self, field: ProfileField) -> Option<&str> {
@@ -443,6 +475,7 @@ enum SubIconDraftItem {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CharacterSheetDraft {
     name_edit: Option<String>,
+    name_reading_edit: Option<String>,
     profile_edits: BTreeMap<ProfileField, String>,
     status_edits: BTreeMap<StatusField, StatusRank>,
     icon_webp_edit: Option<String>,
@@ -481,6 +514,51 @@ impl CharacterSheetDraft {
             self.name_edit = Some(new_name);
         }
         Ok(())
+    }
+
+    /// Records or clears an edit for optional `data.nameReading` against `baseline`.
+    ///
+    /// - Preserves exact characters without trimming, whitespace compression, kana conversion, or
+    ///   Unicode normalization.
+    /// - Rejects whole-sheet read-only or malformed (`duplicate` / `null` / non-string) sheets.
+    /// - Holds explicit deletion (clearing an existing non-empty `nameReading` to empty string)
+    ///   with a clear error until the official blank-value representation is confirmed.
+    pub fn set_name_reading(
+        &mut self,
+        baseline: &CharacterSheet,
+        new_reading: impl Into<String>,
+    ) -> Result<(), CoreError> {
+        if baseline.whole_sheet_read_only() {
+            return Err(CoreError::WholeSheetReadOnly);
+        }
+        let new_reading = new_reading.into();
+        match baseline.name_reading_state() {
+            NameReadingState::ReadOnlyUnsupported { reason } => {
+                Err(CoreError::InvalidEdit(reason.clone()))
+            }
+            NameReadingState::Absent => {
+                if new_reading.is_empty() {
+                    self.name_reading_edit = None;
+                } else {
+                    self.name_reading_edit = Some(new_reading);
+                }
+                Ok(())
+            }
+            NameReadingState::Present(base_val) => {
+                if new_reading == *base_val {
+                    self.name_reading_edit = None;
+                    Ok(())
+                } else if new_reading.is_empty() {
+                    Err(CoreError::InvalidEdit(
+                        "読み仮名の明示的な削除仕様（空文字とキー削除の扱い）は未確認のため、既存の読み仮名を空欄にして保存する操作は保留しています（他の項目の編集・保存には影響しません）。"
+                            .to_owned(),
+                    ))
+                } else {
+                    self.name_reading_edit = Some(new_reading);
+                    Ok(())
+                }
+            }
+        }
     }
 
     /// Records or clears an edit for a profile field against `baseline`.
@@ -1220,6 +1298,7 @@ impl CharacterSheetDraft {
 
     pub fn has_changes(&self) -> bool {
         self.name_edit.is_some()
+            || self.name_reading_edit.is_some()
             || !self.profile_edits.is_empty()
             || !self.status_edits.is_empty()
             || self.icon_webp_edit.is_some()
@@ -1233,6 +1312,7 @@ impl CharacterSheetDraft {
 
     pub fn clear(&mut self) {
         self.name_edit = None;
+        self.name_reading_edit = None;
         self.profile_edits.clear();
         self.status_edits.clear();
         self.icon_webp_edit = None;
@@ -1254,6 +1334,18 @@ impl CharacterSheetDraft {
 
     pub fn edited_name(&self) -> Option<&str> {
         self.name_edit.as_deref()
+    }
+
+    pub fn name_reading_value<'a>(&'a self, baseline: &'a CharacterSheet) -> Option<&'a str> {
+        if let Some(edited) = self.name_reading_edit.as_deref() {
+            Some(edited)
+        } else {
+            baseline.name_reading_value()
+        }
+    }
+
+    pub fn edited_name_reading(&self) -> Option<&str> {
+        self.name_reading_edit.as_deref()
     }
 
     pub fn profile_value<'a>(
@@ -1549,6 +1641,34 @@ pub fn load_character_sheet(raw_vec: Vec<u8>) -> Result<CharacterSheet, CoreErro
         .get("subIcons")
         .and_then(|m| m.value.span.offset_by(script_offset, raw_bytes.len()).ok());
 
+    let (name_reading_state, name_reading_value_span) = if data_obj.has_duplicate_key("nameReading")
+    {
+        (
+            NameReadingState::ReadOnlyUnsupported {
+                reason: "data.nameReading キーが重複しているため編集できません".to_owned(),
+            },
+            None,
+        )
+    } else if let Some(mem) = data_obj.get("nameReading") {
+        if let Some(val) = mem.value.as_str() {
+            let span = mem
+                .value
+                .span
+                .offset_by(script_offset, raw_bytes.len())
+                .ok();
+            (NameReadingState::Present(val.to_owned()), span)
+        } else {
+            (
+                NameReadingState::ReadOnlyUnsupported {
+                    reason: "data.nameReading が文字列以外の型のため編集できません".to_owned(),
+                },
+                None,
+            )
+        }
+    } else {
+        (NameReadingState::Absent, None)
+    };
+
     Ok(CharacterSheet {
         raw,
         format_version,
@@ -1556,6 +1676,8 @@ pub fn load_character_sheet(raw_vec: Vec<u8>) -> Result<CharacterSheet, CoreErro
         diagnostic_baseline: DiagnosticBaseline { sections },
         data_object_span,
         name_slot,
+        name_reading_state,
+        name_reading_value_span,
         profile_slots,
         status_slots,
         status_charm,
@@ -1994,9 +2116,23 @@ pub fn render_and_verify(
         patch_count += 3;
     }
 
-    // 8 & 9. Optional JSON-only members: voiceId & subIcons (R3-S3 / AUD-74)
+    // 8 & 9. Optional JSON-only members: nameReading, voiceId & subIcons
     let mut tail_insertions: Vec<(&str, Vec<u8>)> = Vec::new();
     let mut member_removals: Vec<ByteSpan> = Vec::new();
+    if let Some(new_reading) = draft.edited_name_reading() {
+        if !sheet.is_name_reading_editable() {
+            return Err(CoreError::InvalidEdit(
+                "nameReading is read-only".to_owned(),
+            ));
+        }
+        let encoded = encode_script_safe_json_string(new_reading);
+        if let Some(val_span) = sheet.name_reading_value_span {
+            plan.push(val_span, encoded);
+            patch_count += 1;
+        } else {
+            tail_insertions.push(("nameReading", encoded));
+        }
+    }
     if let Some(voice_edit) = &draft.voice_edit {
         if !sheet.is_section_editable(SectionName::VoiceId) {
             return Err(CoreError::SectionReadOnly(SectionName::VoiceId));
@@ -2169,6 +2305,17 @@ pub fn render_and_verify(
     {
         return Err(CoreError::PostRenderValidation(
             "reloaded name did not match drafted value".to_owned(),
+        ));
+    }
+    if let Some(expected_reading) = draft.edited_name_reading() {
+        if reloaded.name_reading_value() != Some(expected_reading) {
+            return Err(CoreError::PostRenderValidation(
+                "reloaded nameReading did not match drafted value".to_owned(),
+            ));
+        }
+    } else if reloaded.name_reading_state() != sheet.name_reading_state() {
+        return Err(CoreError::PostRenderValidation(
+            "unedited nameReading state changed during rendering".to_owned(),
         ));
     }
     for (&field, expected) in draft.edited_profile_fields() {

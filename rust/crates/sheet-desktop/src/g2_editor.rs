@@ -45,6 +45,7 @@ pub struct EditorErrorNotice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImeEditTarget {
     Name,
+    NameReading,
     Profile(ProfileField),
 }
 
@@ -52,6 +53,7 @@ pub enum ImeEditTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImeCompositionSource {
     MainName,
+    MainNameReading,
     MainProfile,
     MainCompare,
     DetachedLeft,
@@ -158,6 +160,21 @@ impl SheetWorkspace {
     pub fn is_name_editable(&self) -> bool {
         let sheet = self.session.verified_baseline().sheet();
         !sheet.whole_sheet_read_only() && sheet.is_section_editable(SectionName::Name)
+    }
+
+    pub fn is_name_reading_editable(&self) -> bool {
+        self.session.is_name_reading_editable()
+    }
+
+    pub fn name_reading_readonly_reason(&self) -> Option<&str> {
+        let sheet = self.session.verified_baseline().sheet();
+        if sheet.whole_sheet_read_only() {
+            return Some("シート全体が読取専用のため読み仮名を編集できません。");
+        }
+        match sheet.name_reading_state() {
+            sheet_core::NameReadingState::ReadOnlyUnsupported { reason } => Some(reason.as_str()),
+            _ => None,
+        }
     }
 
     pub fn is_profile_editable(&self) -> bool {
@@ -310,6 +327,7 @@ impl SheetWorkspace {
         let locked = self.end_ime_for_source(source).unwrap_or(target);
         match locked {
             ImeEditTarget::Name => self.edit_name(committed_value),
+            ImeEditTarget::NameReading => self.edit_name_reading(committed_value),
             ImeEditTarget::Profile(field) => self.edit_profile_field(field, committed_value),
         }
     }
@@ -385,6 +403,7 @@ impl SheetWorkspace {
         *last_synced = current_gen;
         Some(ViewSyncData {
             name: self.session.name_value().unwrap_or("").to_owned(),
+            name_reading: self.session.name_reading_value().unwrap_or("").to_owned(),
             expanded_profile_text: self
                 .session
                 .profile_value(self.expanded_profile)
@@ -411,6 +430,25 @@ impl SheetWorkspace {
                 self.last_error = Some(EditorErrorNotice {
                     section: SectionName::Name,
                     message: format!("名前を編集できません: {e}"),
+                });
+                Err(e)
+            }
+        }
+    }
+
+    pub fn edit_name_reading(&mut self, new_reading: impl Into<String>) -> Result<(), AppError> {
+        if self.ime_composing {
+            return Ok(());
+        }
+        match self.session.edit_name_reading(new_reading) {
+            Ok(()) => {
+                self.last_error = None;
+                Ok(())
+            }
+            Err(e) => {
+                self.last_error = Some(EditorErrorNotice {
+                    section: SectionName::Name,
+                    message: format!("読み仮名を編集できません: {e}"),
                 });
                 Err(e)
             }
@@ -499,6 +537,7 @@ impl SheetWorkspace {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewSyncData {
     pub name: String,
+    pub name_reading: String,
     pub expanded_profile_text: String,
     pub compare_profile_text: String,
 }
@@ -980,6 +1019,74 @@ mod tests {
             ws.session().profile_value(ProfileField::BasicSettings),
             Some("")
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nr_05_name_reading_ime_composition_undo_redo_and_guard() {
+        let dir = temp_dir("nr05-ime");
+        let rec_dir = dir.join("rec");
+        let ops = WindowsSaveOps;
+        let path = dir.join("sheet.html");
+        let html =
+            Session::create_blank_sheet_html(DEFAULT_MINIMAL_WEBP_ICON, &blank_inputs("nr05"))
+                .unwrap();
+        fs::write(&path, &html).unwrap();
+
+        let mut ws = SheetWorkspace::open_file(&path, ProcessSaveGate::new(), &ops).unwrap();
+        let gen0 = ws.generation();
+
+        // 1. IME composition on MainNameReading blocks field switch, compare, Undo/Redo, close,
+        //    and never leaks preedit into RecoveryStore.
+        ws.begin_ime_for_target(
+            ImeCompositionSource::MainNameReading,
+            ImeEditTarget::NameReading,
+            "しろがねへんかんちゅう",
+        );
+        assert!(ws.is_ime_composing());
+        assert!(!ws.set_expanded_profile(ProfileField::Appearance));
+        assert!(!ws.toggle_inline_compare());
+        assert!(!ws.can_close_or_switch_context());
+        assert!(!ws.undo().unwrap());
+        assert!(!ws.redo().unwrap());
+
+        let mut store = RecoveryStore::open(&rec_dir).unwrap();
+        let cp = ws.save_recovery_checkpoint(&mut store).unwrap();
+        assert!(!cp.payload.contains("しろがねへんかんちゅう"));
+
+        // 2. Cancel adds zero history and keeps dirty == false.
+        assert_eq!(
+            ws.end_ime_for_source(ImeCompositionSource::MainNameReading),
+            Some(ImeEditTarget::NameReading)
+        );
+        assert!(!ws.is_ime_composing());
+        assert!(!ws.dirty());
+        assert_eq!(ws.generation(), gen0);
+
+        // 3. Single commit lands on nameReading once; single Undo restores baseline & dirty == false!
+        ws.begin_ime_for_target(
+            ImeCompositionSource::MainNameReading,
+            ImeEditTarget::NameReading,
+            "しろがね",
+        );
+        ws.commit_ime_target_edit(
+            ImeCompositionSource::MainNameReading,
+            ImeEditTarget::NameReading,
+            "しろがね はなこ",
+        )
+        .unwrap();
+        assert!(!ws.is_ime_composing());
+        assert_eq!(ws.session().name_reading_value(), Some("しろがね はなこ"));
+        assert_eq!(ws.session().name_value(), Some(""));
+        assert!(ws.dirty());
+
+        assert!(ws.undo().unwrap());
+        assert_eq!(ws.session().name_reading_value(), None);
+        assert!(!ws.dirty());
+        assert!(ws.redo().unwrap());
+        assert_eq!(ws.session().name_reading_value(), Some("しろがね はなこ"));
+        assert!(ws.dirty());
 
         let _ = fs::remove_dir_all(&dir);
     }

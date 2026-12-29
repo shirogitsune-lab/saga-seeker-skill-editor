@@ -58,12 +58,13 @@ pub use crate::models::{
 };
 pub use crate::new_sheet::{
     DEFAULT_MINIMAL_WEBP_ICON, NEW_SHEET_CSP, NEW_SHEET_FORMAT_VERSION, NewSheetInputs,
-    create_blank_sheet_html, create_sheet_html_from_markdown_plan,
+    create_blank_sheet_html, create_blank_sheet_html_with_name_reading,
+    create_sheet_html_from_markdown_plan,
 };
 pub use crate::sheet::{
     CharacterSheet, CharacterSheetDraft, DiagnosticBaseline, MAX_HTML_BYTES, MAX_MEMORIES,
-    OriginalBytes, ProfileField, RenderedSheet, SectionDiagnostic, SectionName, Severity,
-    VerificationReport, load_character_sheet, render_and_verify,
+    NameReadingState, OriginalBytes, ProfileField, RenderedSheet, SectionDiagnostic, SectionName,
+    Severity, VerificationReport, load_character_sheet, render_and_verify,
 };
 pub use crate::span::{ByteSpan, PatchOp, PatchPlan, PatchResult};
 

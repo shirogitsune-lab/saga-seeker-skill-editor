@@ -26,7 +26,7 @@ sources:
 
 # R1-B 合格範囲・R2 審査・R3 合格と R4 移管台帳
 
-確認日: 2026-12-29（R4-G2 正式合格基点 SHA `022bb0781b7a36fca910a61f9331eb4ca7b3f45a`、最新独立監査基点 `46c66fcc50d060f2190ef814af827476330a9d33`、`AUD-104`・`AUD-105` 独立監査合格反映）。
+確認日: 2026-12-29（R4-G2 正式合格基点 SHA `022bb0781b7a36fca910a61f9331eb4ca7b3f45a`、最新独立監査基点 `c385f9e7404c9b636e256c549e00fc116f95e32d`、`AUD-94`・`AUD-95` コード・CI 自動試験範囲合格・`AUD-106`/`107` 新規登録・`R4-G3a` 着手）。
 
 ## 1. 工程別の正式状態（事実と未承認の区別）
 
@@ -42,8 +42,9 @@ sources:
 | **R4-G1（主窓・上部バー・6 タブ骨格・3 テーマ・背景・設定）** | **通過済み**（2026-12-27、基点 `24692b7`） | Rust Product CI #33・#34［PR マージ SHA `542a8dd`］各 77 件合格・成果物 26 件 SHA 一致、CI #107 Python 498×2 合格、AUD-66/87/88 確認済み（背景実窓記録は AUD-90 で訂正） |
 | **R4-G2（Tab 1 基本情報・比較別窓・Tab 2 ステータス・IME ガード）** | **正式合格済み**（2026-12-29 開発者決定、基点 `022bb07`） | Rust Product CI #37・#38 各 83 件合格（必須 80＋doctest 3）・変異 4 件検出・成果物 26 件 SHA 一致、CI #109 Python 498×2 合格、AUD-91〜93 確認済み（初回保留履歴: `1a8a455`）。R4-G3 初期未対応移管は `AUD-94`（比較別窓 OS 閉窓/Alt+F4 後の再表示・古いハンドル）および `AUD-95`（CI と実窓の実行区分・IME 変換中の主窓閉窓保護）。軽微な表示文言・未接続タブ表記は別件管理（`AUD-98` で訂正）。物理 IME・マウス/Tab・4 条件目視は未判定 |
 | **v3 改名・`nameReading`・GPUI Kit Wasm 試作** | **`AUD-96`〜`103` 従来判定維持・`AUD-104`・`105` 独立監査合格（Wasm 監査修正完了）／案 A/案 B 判断待ち** | 基点 `46c66fc`（[push #47 `52513321078`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52513321078)・[PR #48 `52513326650`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52513326650)［SHA `d21f6afb`］・[Python #114 `52513326777`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52513326777)）で Windows 製品側 92/92・必須 89/89・変異 4/4・0 脆弱性/5 警告・`cargo deny`/Vault 合格、Python 498×2（配布スキップ）、ZIP 6/6・内部 34/34 SHA-256 一致、JUnit XML 2 個正常、Wasm Chrome 17/17（`1,063 / 1,134 ms`）・Edge 17/17（`657 / 1,032 ms`）・Firefox 16/16（`2,999 / 3,682 ms`、API `7,817 B`/UI `7,613 B` 一致）。Rust R0 自動起動なし。旧失敗履歴（`6f883c3`・`cc9529c` #45/#46 Case 7）は保持。案 A 標準 `67.0` 人日 対 案 B 標準 `105.0` 人日（差 `+38.0` 人日 / `+56.7%`）は `docs/rust-migration/v3-wasm-plan-and-report.md` に記録 |
-| **R4-G3 初期対応（`AUD-94`・`AUD-95`・表示文言整理・詳細計画）** | **ローカル実装・検証済み（push 後 CI・独立再監査待ち）** | `c0046cb`（`AUD-94`/`95` 修正・実窓回帰試験）、`b3764eb`（Tab 3〜6 未接続表記・文言整理）、`docs/rust-migration/r4-g3-plan-and-matrix.md`（Tab 3/4 詳細計画・試験マトリクス・追試手順）。実窓手動確認・物理日本語 IME・代表 4 条件目視は未判定 |
-| **R4-G3 本格実装（Tab 3/4）〜R7・Web 本格実装** | **未実装・一時保留・未承認** | R4-G3 本格実装（Tab 3 スキル・Tab 4 性格キーワード）、R4-G4/G5、Web 本格実装、GitHub リポジトリ改名、GitHub Pages 有効化/公開、R5 非公開実データ検証（未判定）、R6 配布・供給網最終確認（未判定）、素材再配布、`main` 統合、リリース公開はいずれも個別承認が必要 |
+| **R4-G3 初期対応（`AUD-94`・`AUD-95`・表示文言整理・詳細計画）** | **コード・CI 自動試験範囲で独立監査合格（基点 `c385f9e`）** | [push #49 `52519710253`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52519710253)・[PR #50 `52519715981`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52519715981)［SHA `235b3eb8`］・[Python #115 `52519715932`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52519715932)。`c0046cb`（`AUD-94`/`95`）、`b3764eb`（Tab 3〜6 未接続表記）、`c385f9e`（`r4-g3-plan-and-matrix.md`）。Windows 実窓自動はローカル合格報告、実窓手動確認・物理日本語 IME・代表 4 条件目視は `未判定` |
+| **R4-G3a（`AUD-106`・`AUD-107` 編集基盤・復旧）** | **着手（4 分割採用）** | `sheet-core` スキル編集 Draft 拡張（`AUD-106`）と `sheet-app` Session コマンド・pending 管理・可変長 Undo/Redo・`SSSE-DRAFT-2` 復旧拡張（`AUD-107`） |
+| **R4-G3b〜d（Tab 3/4 GUI・統合）〜R7・Web 本格実装** | **未着手・一時保留・未承認** | Tab 3 スキル GUI・Tab 4 性格キーワード GUI、R4-G4/G5、Web 本格実装、GitHub リポジトリ改名、GitHub Pages 有効化/公開、R5 非公開実データ検証（未判定）、R6 配布・供給網最終確認（未判定）、素材再配布、`main` 統合、リリース公開はいずれも個別承認が必要 |
 
 ## 2. R3-S1 改訂見積もりと旧値の区別（AUD-46）
 

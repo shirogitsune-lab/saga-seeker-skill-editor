@@ -1,5 +1,5 @@
 ---
-title: "AUD-01〜105 全体台帳"
+title: "AUD-01〜107 全体台帳"
 type: concept
 status: active
 generated: 2026-12-26
@@ -15,9 +15,9 @@ sources:
     resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/135d070"
 ---
 
-# AUD-01〜105 全体台帳
+# AUD-01〜107 全体台帳
 
-確認日: 2026-12-29（R4-G2 正式合格基点 SHA `022bb0781b7a36fca910a61f9331eb4ca7b3f45a`・最新独立監査基点 `46c66fcc50d060f2190ef814af827476330a9d33`・`AUD-104`/`105` 独立監査合格反映時点）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
+確認日: 2026-12-29（R4-G2 正式合格基点 SHA `022bb0781b7a36fca910a61f9331eb4ca7b3f45a`・最新独立監査基点 `c385f9e7404c9b636e256c549e00fc116f95e32d`・`AUD-94`/`95` コード・CI 自動試験範囲合格・`AUD-106`/`107` 新規登録時点）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
 
 ## 監査フェーズ別サマリー
 
@@ -47,8 +47,8 @@ sources:
 | `AUD-89` | `cargo audit` 保守終了警告 5 件（Windows 有効 `paste`・`ttf-parser` 優先、非 Windows 3 件）の依存元・更新可否追跡 | `docs/rust-migration/r4-g2-plan-and-matrix.md` | **独立監査確認済み（`1a8a455`、追跡開始・R6 配布前再確認）** | `docs/rust-migration/r4-g2-plan-and-matrix.md` |
 | `AUD-90` | 背景画像の実ぼかし（`fast_blur`）・`BackgroundMode::Image` 実窓検証・G1 §3 訂正・キー＋アクション対照検査 | `9530105`・`3476010`・`background.rs`・`main.rs` | **独立監査確認済み（`1a8a455`、CI #35・#36 各 80 件合格、目視は未判定）** | `docs/rust-migration/r4-g2-plan-and-matrix.md` |
 | `AUD-91`〜`93` | 通常起動「開く…」単独有効化・読込保護・全 7＋6 項目往復（AUD-91）、比較別窓トークン管理・実二窓フォーカス中 `Ctrl+Z`/`Ctrl+Y` 共有（AUD-92）、両窓共有 IME 変換対象ロックと取消・単一確定（AUD-93） | `60fe9b1`・`022bb07`・`shell.rs`・`g2_editor.rs`・`lib.rs` | **独立監査確認済み・R4-G2 正式合格（`022bb07`、CI #37・#38 各 83 件合格、CI #109 Python 498×2 合格）** | `docs/rust-migration/r4-g2-plan-and-matrix.md` |
-| `AUD-94` | 比較別窓を OS の閉じるボタンや `Alt+F4` で閉じた後の再表示と、古いハンドルの扱い（強参照リークを `WeakEntity`＋`detached_compare_mirror`＋`cx.defer` で解消、遅延イベントのトークン検証、主窓閉窓カスケード） | `c0046cb`、`rust/crates/sheet-desktop/src/{g2_editor.rs,lib.rs}` | **修正済み・ローカル検証済み（独立再監査待ち・実窓手動確認未判定）**（`e146d35` での誤記を `AUD-98` で原典どおり訂正済み） | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
-| `AUD-95` | CI と実窓試験の実行区分、IME 変換中のメインウィンドウ閉窓保護（非再入 `MainCloseGuardState`・`on_window_should_close`・`alt-f4` `CloseWindow`/`QuitApp`・試験区分マトリクスと追試手順） | `c0046cb`、`rust/crates/sheet-desktop/src/{g2_editor.rs,lib.rs}`・`docs/rust-migration/r4-g3-plan-and-matrix.md` | **修正済み・ローカル検証済み（独立再監査待ち・物理日本語 IME 未判定）**（表示文言・未接続タブ表記は `b3764eb` で別件分離対応済み） | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-94` | 比較別窓を OS の閉じるボタンや `Alt+F4` で閉じた後の再表示と、古いハンドルの扱い（強参照リークを `WeakEntity`＋`detached_compare_mirror`＋`cx.defer` で解消、遅延イベントのトークン検証、主窓閉窓カスケード） | `c0046cb`・`c385f9e`、`rust/crates/sheet-desktop/src/{g2_editor.rs,lib.rs}` | **コード・CI 自動試験範囲で独立監査合格（`c385f9e`、CI #49/#50）**（Windows 実窓自動はローカル合格報告、実窓手動確認は `未判定`） | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-95` | CI と実窓試験の実行区分、IME 変換中のメインウィンドウ閉窓保護（非再入 `MainCloseGuardState`・`on_window_should_close`・`alt-f4` `CloseWindow`/`QuitApp`・試験区分マトリクスと追試手順） | `c0046cb`・`c385f9e`、`rust/crates/sheet-desktop/src/{g2_editor.rs,lib.rs}`・`docs/rust-migration/r4-g3-plan-and-matrix.md` | **コード・CI 自動試験範囲で独立監査合格（`c385f9e`、CI #49/#50）**（Windows 実窓自動はローカル合格報告、物理日本語 IME は `未判定`） | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
 | `AUD-96` | `RUSTSEC-2026-0724`（`zbus 5.19.0`・`gpui` の `6.6.0`）の最小パッチ更新（`rust`・`experiments/{gpui,egui,slint}`）と `scripts/check_cargo_audit.py` による終了コード保持・異常区分 | `3744fca`、`rust/Cargo.lock`・`experiments/{gpui,egui,slint}/Cargo.lock`・`scripts/check_cargo_audit.py`・`.github/workflows/rust-product.yml` | **正式合格済み（`6f883c3`、CI `52462212185`/`52462219413`/`52462212163`）**（脆弱性 0 件、unmaintained 警告 5 件） | `docs/rust-migration/v3-wasm-plan-and-report.md` |
 | `AUD-97` | Wasm 試験の厳格非ゼロ終了化（欠落・不一致・1 バイト差）、Chrome/Edge 実画面入力（`uiInputMode`）とテスト API（`apiMode`）分離、Firefox 個別検証、非公開 Wasm CI ビルド/検証 | `346fbff`・`0a50747`・`74e2b6c`・`1effdda`、`rust/crates/sheet-app/examples/generate_wasm_fixture.rs`・`experiments/wasm-gpui/{verify_browsers.mjs,verify_firefox.mjs,src/lib.rs,web/app.js}`・`.github/workflows/rust-product.yml` | **独立監査合格（`1effdda`、CI `52470818212`/`52470827454`）**（`6f883c3` での Firefox 失敗履歴を解消。物理 IME・標準プロファイル実機合格には広げない） | `docs/rust-migration/v3-wasm-plan-and-report.md` |
 | `AUD-98` | `AUD-94`・`AUD-95` 移管記録の誤記訂正（原典の 2 件へ戻し、表示文言・未接続タブ表記を別件分離） | `6f883c3`、`docs/rust-migration/{r4-g2-plan-and-matrix.md,v3-wasm-plan-and-report.md,README.md}`・`docs/HANDOFF.md`・`vault/` | **正式合格済み・維持（`6f883c3`・`1effdda`）** | `docs/rust-migration/r4-g2-plan-and-matrix.md` |
@@ -59,6 +59,8 @@ sources:
 | `AUD-103` | クリーン `--raw-dir`→`--pub-dir` 分離、正常 5 点/ビルド失敗 4 点許可集合、`SHA256SUMS.txt` 完全性（空・欠落・重複・不正・自己ハッシュ・一覧外・絶対パス・親参照・下位フォルダ・シンボリックリンク拒否・再計算）、公開前禁止情報検査と漏えい時非配置 | `e8c6f10`・`cc9529c`、`scripts/{package_wasm_audit.py,test_wasm_audit_negative.py}`・`.github/workflows/rust-product.yml` | **当初要求範囲で独立監査合格（`cc9529c`、CI #45 `52505461904` / #46 `52505470997`）**（自己試験 `13/13`［Windows 権限制約で symlink は模擬］・CLI `8/8`・WF 検査 `1/1`） | `docs/rust-migration/v3-wasm-plan-and-report.md` |
 | `AUD-104` | 既存否定試験 Case 7 の回帰（旧 `work/wasm-verify/browser-audit-report.json` 依存と合成 Chromium＋実 `fixture_manifest.json` 混在・Firefox SHA/env 不一致）を自己完結型合成試験へ改修＋同一生成元統合試験・混在/不一致拒否追加 | `0ee6788`・`46c66fc`、`scripts/test_wasm_audit_negative.py` | **独立監査合格（`46c66fc`、CI #47 `52513321078` / #48 `52513326650`）**（`baseline=8/8, aud104_reg=3/3`、クリーン相当・不正旧レポート残存環境で独立実行確認済み） | `docs/rust-migration/v3-wasm-plan-and-report.md` |
 | `AUD-105` | `enforce_audit()` の `wasm-verification-summary.json` と再検証結果の型厳密照合（`requiredBrowsers`・`requiredCheckCountsByBrowser`・ブラウザ別 `browser`/`overallStatus`/`checksPassed`/`checkCounts`/`exitCode`/`integrityErrors`/`outputComparison`/`uiInputComparison`、`bool` と `int` を分離） | `0ee6788`・`46c66fc`、`scripts/{package_wasm_audit.py,test_wasm_audit_negative.py}` | **独立監査合格（`46c66fc`、CI #47 `52513321078` / #48 `52513326650`）**（自己試験 `aud105=14/14`・CLI 否定試験 `aud105_cli=14/14`、実 Artifact 改変既知 4 ケース拒否を独立確認済み） | `docs/rust-migration/v3-wasm-plan-and-report.md` |
+| `AUD-106` | スキル編集基盤の不足（高・R4-G3a）: `sheet-core` `CharacterSheetDraft` が既存 `Original`/`OriginalNeedsIdRepair` 編集と固定長並替に限定され、デフォルト適用・空枠編集・末尾未使用枠追加・連続追加・中間/末尾削除・可変長並替・保護置換・ID 修復が未対応 | `c385f9e` 独立監査、`rust/crates/sheet-core/src/sheet.rs` | **新規登録・R4-G3a 着手** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-107` | 復旧・Undo/Redo の件数固定制約（高・R4-G3a）: `sheet-app` `Session` の復旧適用・`rebuild_draft` が `baseline` と同一件数・同一 ID/分類・`edit_original_skill()` 再適用を前提としており、可変長編集と pending カタログ管理が未対応 | `c385f9e` 独立監査、`rust/crates/sheet-app/src/session.rs` | **新規登録・R4-G3a 着手** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
 
 ## 公開根拠が残る初期監査（AUD-01〜33）の要点
 

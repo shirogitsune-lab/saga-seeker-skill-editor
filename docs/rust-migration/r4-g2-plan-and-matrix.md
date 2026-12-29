@@ -31,10 +31,10 @@
   - Windows `features.txt` 有効（優先監視）: `paste v1.0.15`（`RUSTSEC-2024-0436`、`gpui-component v1.1.0` 由来）、`ttf-parser v0.25.1`（`RUSTSEC-2026-0192`、`gpui v0.3.0` 由来）。
   - 非 Windows（`Cargo.lock` Linux/Unix D-Bus のみ）: `zbus_names v4.3.5`、`zvariant v5.15.1`、`zvariant_derive v5.15.1`。
 - **AUD-90（確認済み）**: `background.rs` で `image::imageops::fast_blur(..., 12.0)` を適用。描画対象選択（`BackgroundRenderTarget::Image` / `SolidCanvas`）の検証と画面の目視結果（未判定）を分離して管理する。
-- **G3 初期への移管事項（AUD-94・AUD-95・別件整理、2026-12-29 ローカル改修・検証済み・独立再監査待ち）**:
-  - `AUD-94`（ローカル修正済み・独立再監査待ち）: 比較別窓を OS の閉じるボタンや `Alt+F4` で閉じた後の再表示と、古いハンドルの扱い（強参照リークを `WeakEntity`＋`detached_compare_mirror`＋`cx.defer` で解消し、全イベントを世代トークン検証化、主窓閉窓時の別窓カスケードを追加。詳細は [r4-g3-plan-and-matrix.md](r4-g3-plan-and-matrix.md)）。
-  - `AUD-95`（ローカル修正済み・独立再監査待ち）: CI と実窓試験の実行区分、および IME 変換中のメインウィンドウ閉窓保護（非再入 `MainCloseGuardState`・`window.on_window_should_close`・`alt-f4` `CloseWindow`/`QuitApp` を実装。実窓手動確認・物理日本語 IME は `未判定`）。
-  - 別件（表示文言・未接続タブ表記、ローカル整理済み・独立再監査待ち）: 未接続タブ（Tab 3〜6）へ `[未接続・編集不可]` バッジと `（未接続）` ラベルを付与し、上部サブタイトル・下部ステータス・未読込説明文を実際の操作可否と一致させた（旧記録 `e146d35` での誤記は `AUD-98` で原典どおり分離・訂正し、**基点 `6f883c3` の独立再監査で `AUD-98` 正式合格確定**）。
+- **G3 初期への移管事項（AUD-94・AUD-95・別件整理、2026-12-29 基点 `c385f9e` でコード・CI 自動試験範囲合格）**:
+  - `AUD-94`（コード・CI 自動試験範囲で独立監査合格、Windows 実窓自動はローカル合格報告、実窓手動確認は `未判定`）: 比較別窓を OS の閉じるボタンや `Alt+F4` で閉じた後の再表示と、古いハンドルの扱い（強参照リークを `WeakEntity`＋`detached_compare_mirror`＋`cx.defer` で解消し、全イベントを世代トークン検証化、主窓閉窓時の別窓カスケードを追加。詳細は [r4-g3-plan-and-matrix.md](r4-g3-plan-and-matrix.md)）。
+  - `AUD-95`（コード・CI 自動試験範囲で独立監査合格、物理日本語 IME は `未判定`）: CI と実窓試験の実行区分、および IME 変換中のメインウィンドウ閉窓保護（非再入 `MainCloseGuardState`・`window.on_window_should_close`・`alt-f4` `CloseWindow`/`QuitApp` を実装）。
+  - 別件（表示文言・未接続タブ表記、`b3764eb`・基点 `c385f9e` で確認済み）: 未接続タブ（Tab 3〜6）へ `[未接続・編集不可]` バッジと `（未接続）` ラベルを付与し、上部サブタイトル・下部ステータス・未読込説明文を実際の操作可否と一致させた（旧記録 `e146d35` での誤記は `AUD-98` で原典どおり分離・訂正し、**基点 `6f883c3` の独立再監査で `AUD-98` 正式合格確定**）。
 
 ## 3. AUD-91〜93 修正内容と実窓検証証跡（匿名化ログ）
 

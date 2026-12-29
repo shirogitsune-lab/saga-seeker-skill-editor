@@ -21,7 +21,7 @@ sources:
 
 # 試験ID・再現手順・CI対象SHAマトリクス
 
-確認日: 2026-12-29（R4-G2 正式合格基点 SHA `022bb0781b7a36fca910a61f9331eb4ca7b3f45a`、最新独立監査基点 `46c66fcc50d060f2190ef814af827476330a9d33`、`AUD-104`・`AUD-105` 独立監査合格反映時点）。
+確認日: 2026-12-29（R4-G2 正式合格基点 SHA `022bb0781b7a36fca910a61f9331eb4ca7b3f45a`、最新独立監査基点 `c385f9e7404c9b636e256c549e00fc116f95e32d`、`AUD-94`・`AUD-95` コード・CI 自動試験範囲合格・`AUD-106`/`107` 新規登録反映時点）。
 
 ## 1. 現行の実行済み試験スイート（合成データ）
 
@@ -123,7 +123,7 @@ sources:
 | `R4-G1` | GPUI 主窓・起動時表示反映（AUD-87）・背景画像描画と HC 強制非表示/復帰復元（AUD-88）・6 タブ固定順・キー＋アクション定義・3 テーマ・HKCU 読取移行と再起動保持 | `shell::tests::r4_g1_shell_themes_tabs_settings_and_background`, `tests::aud_87_startup_display_maps_to_window_options_and_persists`, `tests::aud_88_background_asset_detection_decode_hc_override_and_restore`, `tests::r4_g1_gpui_action_dispatch_and_focus_traversal` | **通過済み（`24692b7`）**（背景実窓記録は AUD-90 で訂正済み） |
 | `R4-G2` | AUD-90 実ぼかし背景・通常起動「開く…」接続（AUD-91）・比較別窓トークン管理と実二窓フォーカス中 `Ctrl+Z`/`Ctrl+Y` 共有（AUD-92）・両窓共有 IME 変換対象ロック（AUD-93）・Tab 1/2 全 7＋6 項目復旧往復 | `tests::aud_90_background_blur_and_real_window_verification`, `g2_editor::tests::r4_g2_shared_session_compare_window_undo_redo_and_isolation`, `g2_editor::tests::r4_g2_profile_status_readonly_ime_and_recovery_roundtrip`, `g2_editor::tests::aud_92_detached_compare_token_lifecycle_and_failure_rollback`, `g2_editor::tests::aud_93_ime_target_lock_and_cancel_commit_semantics`, `tests::aud_91_92_93_normal_startup_two_window_and_ime_integration` | **正式合格済み（`022bb07`）**（物理 IME/マウス/Tab/4 条件目視は未判定） |
 | `V3-NR` | v3 正式改名と旧互換保持、および任意の読み仮名 `data.nameReading`（`NR-01`〜`NR-08`: 保持・独立編集・特殊文字・不正読取専用・GUI IME・`SSSE-DRAFT-2` 復旧・Markdown/新規・Windows↔Web 往復全バイト一致） | `tests::v3_rename_identity_and_legacy_data_preservation`, `nr_01_preserve_absent_empty_and_existing_name_reading`, `nr_02_add_update_name_independence_and_held_deletion`, `nr_03_special_characters_escaping_and_unchanged_bytes`, `nr_04_duplicate_null_number_and_readonly_rejection`, `g2_editor::tests::nr_05_name_reading_ime_composition_undo_redo_and_guard`, `nr_06_name_reading_recovery_crash_and_legacy_draft2_compat`, `nr_07_new_sheet_and_markdown_roundtrip_with_and_without_name_reading`, `nr_08_windows_web_roundtrip_and_fixture_parity` | **独立監査確認済み（`46c66fc`、Rust 92/92・必須 89/89）** |
-| `R4-G3-INIT` | `AUD-94`（比較別窓ライフサイクル・遅延イベント拒否・OS/`Alt+F4` 再表示・主窓閉窓カスケード）、`AUD-95`（主窓 IME/未保存閉窓保護・再入抑止）、別件（Tab 3〜6 未接続表記・文言整合） | `g2_editor::tests::aud_94_compare_window_lifecycle_stale_events_and_rapid_toggle`, `g2_editor::tests::aud_95_main_close_guard_ime_unsaved_and_reentrancy`, `tests::aud_94_95_real_window_compare_lifecycle_and_ime_close_guard`, `shell::tests::r4_g3_init_unconnected_tab_labels_and_copy_consistency` | **ローカル検証済み（独立再監査待ち、`verify_rust_test_results.py` 自己試験 42/42 合格。実窓手動確認・物理日本語 IME は未判定）** |
+| `R4-G3-INIT` | `AUD-94`（比較別窓ライフサイクル・遅延イベント拒否・OS/`Alt+F4` 再表示・主窓閉窓カスケード）、`AUD-95`（主窓 IME/未保存閉窓保護・再入抑止）、別件（Tab 3〜6 未接続表記・文言整合） | `g2_editor::tests::aud_94_compare_window_lifecycle_stale_events_and_rapid_toggle`, `g2_editor::tests::aud_95_main_close_guard_ime_unsaved_and_reentrancy`, `tests::aud_94_95_real_window_compare_lifecycle_and_ime_close_guard`, `shell::tests::r4_g3_init_unconnected_tab_labels_and_copy_consistency` | **コード・CI 自動試験範囲で独立監査合格（`c385f9e`、CI #49/#50 96/96・必須 93/93・自己試験 42/42・新規 4 試験欠落検出 8/8。実窓手動確認・物理日本語 IME は未判定）** |
 
 ## 3. 直近の GitHub Actions 実行マトリクス
 
@@ -202,6 +202,9 @@ sources:
 | [Rust Product #47 (`52513321078`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52513321078) | `46c66fc` | push | **成功** | Windows 製品側 92/92（必須 89/89・変異 4/4・0 脆弱性/5 警告・`cargo deny`/Vault 合格）。Wasm Chrome 17/17（`1,063 ms`）・Edge 17/17（`657 ms`）・Firefox 16/16（`2,999 ms`）、API `7,817 B`/UI `7,613 B` 一致。ZIP 6/6・内部 34/34 一致。**`AUD-104`・`AUD-105` 独立監査合格** |
 | [Rust Product #48 (`52513326650`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52513326650) | `d21f6afb`（PR マージ SHA） | pull_request | **成功** | Windows 製品側 92/92（必須 89/89・変異 4/4・0 脆弱性/5 警告・`cargo deny`/Vault 合格）。Wasm Chrome 17/17（`1,134 ms`）・Edge 17/17（`1,032 ms`）・Firefox 16/16（`3,682 ms`）、API `7,817 B`/UI `7,613 B` 一致。**`AUD-104`・`AUD-105` 独立監査合格**（Rust R0 自動起動なし） |
 | [CI #114 (`52513326777`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52513326777) | `46c66fc` | pull_request | **成功** | Python 3.11・3.13 各 498 件成功（JUnit XML 2 個検証済み）、Windows 配布ビルドスキップ |
+| [Rust Product #49 (`52519710253`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52519710253) | `c385f9e` | push | **成功** | Rust 96/96（必須 93/93・自己試験 42/42・変異 4/4・0 脆弱性/5 警告・`cargo deny`/Vault 合格）。Wasm Chrome 17/17（`1,404 ms`）・Edge 17/17（`1,141 ms`）・Firefox 16/16（`4,129 ms`）、API `7,817 B`/UI `7,613 B` 一致。ZIP 6/6・内部 34/34 一致。新規 4 試験欠落検出確認済み。**`AUD-94`/`95` コード・CI 自動試験範囲合格、`AUD-106`/`107` 新規登録** |
+| [Rust Product #50 (`52519715981`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52519715981) | `235b3eb8`（PR マージ SHA） | pull_request | **成功** | Rust 96/96（必須 93/93・変異 4/4・0 脆弱性/5 警告・`cargo deny`/Vault 合格）。Wasm Chrome 17/17（`1,501 ms`）・Edge 17/17（`894 ms`）・Firefox 16/16（`3,426 ms`）、API `7,817 B`/UI `7,613 B` 一致。新規 4 試験欠落検出確認済み（両 Artifact 計 8/8） |
+| [CI #115 (`52519715932`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52519715932) | `c385f9e` | pull_request | **成功** | Python 3.11・3.13 各 498 件合格（JUnit XML 2 件正常）、Windows 配布ビルドスキップ |
 
 ## 4. 性能測定系列（v1 / v2 / v3）の条件分離
 

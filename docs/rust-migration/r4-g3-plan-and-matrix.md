@@ -1,12 +1,13 @@
 # R4-G3 詳細実装計画・試験マトリクスおよび AUD-94/95 検証区分
 
-作成日: 2026-12-29（R4-G2 正式合格基点 `022bb0781b7a36fca910a61f9331eb4ca7b3f45a`、最新独立監査基点 `46c66fcc50d060f2190ef814af827476330a9d33`、互換性基準 Python v2.3.0 `27b38bf9e85b216e183fd66ac2367c9b1ce6e4cd`）。
+作成日: 2026-12-29（R4-G2 正式合格基点 `022bb0781b7a36fca910a61f9331eb4ca7b3f45a`、最新独立監査基点 `c385f9e7404c9b636e256c549e00fc116f95e32d`、互換性基準 Python v2.3.0 `27b38bf9e85b216e183fd66ac2367c9b1ce6e4cd`）。
 
 > **状態表記（厳密区分）**:
 > - **R4-G2**: 正式合格済み（基点 `022bb07`）。
 > - **Wasm 監査基盤（`AUD-96`〜`105`）**: 一連の修正・独立監査合格を完了済み（基点 `46c66fc`）。
-> - **R4-G3 初期対応（`AUD-94`・`AUD-95`・表示文言整理・本書）**: ローカル実装・ローカル検証済み（**push 後 CI および独立再監査待ち**）。
-> - **R4-G3 本格実装（Tab 3 スキル・Tab 4 性格キーワード）**: **未実装・未承認**（本書の計画・試験マトリクスは初期対応の監査後に開発者が着手判断を行うための提案文書である）。
+> - **R4-G3 初期対応（`AUD-94`・`AUD-95`・表示文言整理・本書）**: コードレビュー・CI 自動試験範囲で独立監査合格（基点 `c385f9e`、CI #49/#50/#115）。Windows 実窓自動試験はローカル合格報告、Windows 実窓手動確認・物理日本語 IME・代表 4 条件目視は `未判定` 維持。
+> - **R4-G3a（`AUD-106`・`AUD-107` 編集基盤・Session コマンド・Undo/Redo・復旧）**: 4 分割採用により**着手承認済み**（本格実装進行中）。
+> - **R4-G3b〜d（Tab 3 スキル GUI・Tab 4 性格キーワード GUI・統合）**: **未着手・未承認**。
 > - **Web 本格実装・公開方針（案 A / 案 B）・リポジトリ改名・GitHub Pages 有効化**: **保留・未承認**。
 
 ---
@@ -118,9 +119,9 @@
 
 | 試験区分 | 実行環境 | 対象 | 確認できること | 確認できないこと | 状態 |
 |---|---|---|---|---|---|
-| Rust 単体／状態遷移試験 | ローカル & CI | `g2_editor::tests::aud_94_*`, `aud_95_*`, `shell::tests::r4_g3_init_*` | 世代トークン一致/不一致、遅延イベント無視、閉窓時 `Detached` IME ロック解除、8 条件の `MainCloseGuardState` 遷移、再入抑止、タブ表記整合 | 実際の OS ウィンドウ破棄・強参照リーク・Win32 メッセージ配送 | **ローカル合格**（push 後 CI・独立再監査待ち） |
-| GPUI 実窓自動試験 | ローカル Windows 11 (`SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1`) | `tests::aud_94_95_real_window_compare_lifecycle_and_ime_close_guard` + `aud_91_92_93_*` | 実 `MainWindow`/`CompareWindow` の `remove_window()` 閉窓・`Alt+F4` キーストローク・`WeakEntity` 解放（強参照リークなし）・3 サイクル再表示・古い `WindowId` 無視・`EntityInputHandler` 変換中の閉窓抑止・主窓閉窓カスケード | 物理 `X` ボタンのマウス操作、実際の Win32 `WM_SYSCOMMAND(SC_CLOSE)` 経由の `Alt+F4`、OS ネイティブ `TaskDialog` 描画、物理日本語 IME | **ローカル合格**（独立再監査待ち） |
-| CI 自動試験 | GitHub Actions `windows-2025` | `cargo test --workspace --locked` + `verify_rust_test_results.py` | モデル試験・単体試験・結合試験・キー割当検査・`wasm32` ビルド・供給網検査（GPU 実窓なし） | 実 GPU ウィンドウ挙動、物理 IME、画面目視 | **push 後起動確認のみ（結果待ち）** |
+| Rust 単体／状態遷移試験 | ローカル & CI | `g2_editor::tests::aud_94_*`, `aud_95_*`, `shell::tests::r4_g3_init_*` | 世代トークン一致/不一致、遅延イベント無視、閉窓時 `Detached` IME ロック解除、8 条件の `MainCloseGuardState` 遷移、再入抑止、タブ表記整合 | 実際の OS ウィンドウ破棄・強参照リーク・Win32 メッセージ配送 | **コード・CI 自動試験範囲で独立監査合格（`c385f9e`）** |
+| GPUI 実窓自動試験 | ローカル Windows 11 (`SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1`) | `tests::aud_94_95_real_window_compare_lifecycle_and_ime_close_guard` + `aud_91_92_93_*` | 実 `MainWindow`/`CompareWindow` の `remove_window()` 閉窓・`Alt+F4` キーストローク・`WeakEntity` 解放（強参照リークなし）・3 サイクル再表示・古い `WindowId` 無視・`EntityInputHandler` 変換中の閉窓抑止・主窓閉窓カスケード | 物理 `X` ボタンのマウス操作、実際の Win32 `WM_SYSCOMMAND(SC_CLOSE)` 経由の `Alt+F4`、OS ネイティブ `TaskDialog` 描画、物理日本語 IME | **ローカル合格報告（独立監査上は未実行・環境依存）** |
+| CI 自動試験 | GitHub Actions `windows-2025` | `cargo test --workspace --locked` + `verify_rust_test_results.py` | モデル試験・単体試験・結合試験・キー割当検査・`wasm32` ビルド・供給網検査（GPU 実窓なし） | 実 GPU ウィンドウ挙動、物理 IME、画面目視 | **独立監査合格（`c385f9e`、CI #49/#50 96/96・必須 93/93）** |
 | Windows 実窓手動試験 | 開発者 Windows 11 実機 | `SagaSeekerCharacterSheetEditor.exe` | タイトルバー `X` ボタン、OS `Alt+F4`、タスクバー閉じる、確認ダイアログ表示と連打、描画・DPI | 自動化との同一再現性（手順書で実施記録を残す） | **未判定（追試待ち）** |
 | 物理日本語 IME 試験 | 開発者 Windows 11 実機（Microsoft IME 等） | 実キーボード入力（変換・候補選択・取消・再変換） | `WM_IME_STARTCOMPOSITION` / `WM_IME_COMPOSITION` 中の `X`・`Alt+F4`・アプリ終了保護、候補位置、二重確定なし | なし（最終実機根拠） | **未判定（追試待ち）** |
 

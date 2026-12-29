@@ -1,5 +1,10 @@
 ## 2026-12-29
 
+- **aud-94-95-audit-pass-c385f9e-and-g3a-start** | 基点 `c385f9e7404c9b636e256c549e00fc116f95e32d`（コミット `656b77c`・`c0046cb`・`b3764eb`・`c385f9e`、PR マージ SHA `235b3eb83743cfd43f78d92456ed278dee24774a`）の独立監査結果反映と `AUD-106`/`107` 新規登録・`R4-G3a` 着手
+  - **確定した監査判定（`c385f9e`）**: `R4-G2` 正式合格維持・Wasm 技術試作合格維持・`AUD-96`〜`105` 従来判定維持・**`AUD-94`・`AUD-95` コードレビュー／CI 自動試験範囲合格**・`AUD-106`（`sheet-core` スキル編集 Draft 基盤不足）および `AUD-107`（`sheet-app` 復旧・Undo/Redo 件数固定制約）を新規登録。R4-G3 の 4 分割（`G3a`〜`G3d`）を採用し `R4-G3a` 本格実装に着手（`G3b` 以降未着手・Web 本格実装保留）。対象 CI: push #49 `52519710253` / PR #50 `52519715981` / Python #115 `52519715932`。
+  - **確認結果**: 両 Rust 実行とも Rust 96/96・必須 93/93・`verify_rust_test_results.py` 自己試験 42/42・変異 4/4・0 脆弱性/5 警告・`cargo deny`/Vault 合格、新規必須 4 試験欠落検出 8/8 件確認。Python 3.11・3.13 各 498 件合格（配布スキップ）。Artifacts は ZIP SHA-256 6/6・内部 SHA-256 34/34 一致・JUnit XML 2 件正常。Wasm Chrome 17/17（`1,404 / 1,501 ms`）・Edge 17/17（`1,141 / 894 ms`）・Firefox 16/16（`4,129 / 3,426 ms`）・API `7,817 B`/UI `7,613 B` 一致。Windows 実窓自動試験はローカル合格報告、Windows 実窓手動試験・物理日本語 IME・代表 4 条件目視は引き続き `未判定`。
+  - **更新ファイル**: `docs/rust-migration/{README.md,r4-g2-plan-and-matrix.md}`、`vault/{index.md,log.md}`、`vault/wiki/{audits/audit-overview.md,testing/test-and-ci-matrix.md,roadmap/migration-status-and-r3-s1.md}`。
+
 - **r4-g3-initial-aud94-95-copy-and-plan** | R4-G3 初期対応（`AUD-94`・`AUD-95` 修正、表示文言・未接続タブ表記整理、R4-G3 詳細計画・試験マトリクス策定）
   - **変更理由**: 基点 `46c66fc` で `AUD-104`・`AUD-105` が独立監査合格し Wasm 監査基盤の一連の修正が完了したため、承認範囲内の R4-G3 初期対応に着手した（Tab 3/4 本格実装・Web 本格実装・公開方針確定は保留維持）。
   - **修正前再現（Windows 11 実窓）**: `AUD-94`: `CompareWindow` を OS 閉窓/`remove_window()` すると `open_windows=1` になる一方、`detached_compare.is_some=true`・`cmp_weak_alive=true`・`token=Some(1)`・`mode=DetachedWindow` が残り、再表示が `open_windows=1` のまま失敗。`AUD-95`: `MainWindow::with_state` に `on_window_should_close` 未登録で `main_composing=true` でも閉窓保護なし。

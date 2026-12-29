@@ -6,7 +6,7 @@
 > - **R4-G2**: 正式合格済み（基点 `022bb07`）。
 > - **Wasm 監査基盤（`AUD-96`〜`105`）**: 一連の修正・独立監査合格を完了済み（基点 `46c66fc`）。
 > - **R4-G3 初期対応（`AUD-94`・`AUD-95`・表示文言整理・本書）**: コードレビュー・CI 自動試験範囲で独立監査合格（基点 `c385f9e`、CI #49/#50/#115）。Windows 実窓自動試験はローカル合格報告、Windows 実窓手動確認・物理日本語 IME・代表 4 条件目視は `未判定` 維持。
-> - **R4-G3a（`AUD-106`・`AUD-107` 編集基盤・Session コマンド・Undo/Redo・復旧）**: 4 分割採用により**着手承認済み**（本格実装進行中）。
+> - **R4-G3a（`AUD-106`・`AUD-107` 編集基盤・Session コマンド・Undo/Redo・復旧）**: **ローカル実装・ローカル検証済み（push 後 CI および独立再監査待ち）**。
 > - **R4-G3b〜d（Tab 3 スキル GUI・Tab 4 性格キーワード GUI・統合）**: **未着手・未承認**。
 > - **Web 本格実装・公開方針（案 A / 案 B）・リポジトリ改名・GitHub Pages 有効化**: **保留・未承認**。
 
@@ -40,13 +40,15 @@
 
 ---
 
-## 2. 既存資産の再利用範囲と新規実装ギャップ
+## 2. 既存資産の再利用範囲と実装ギャップ（R4-G3a 完了反映・見積もり訂正）
 
-| 層 | 既存で利用可能 | R4-G3 本格実装で追加が必要（未実装） |
+> **見積もり訂正（2026-12-29、`AUD-106`・`AUD-107` 対応）**: 旧版では `sheet-core` を「原則追加不要」と記載していたが、`CharacterSheetDraft` が既存 `Original`/`OriginalNeedsIdRepair` 編集と固定長並替に限定され、`Session` の復旧・`rebuild_draft` も固定長・`edit_original_skill()` 前提だったことが `c385f9e` 独立監査で判明した。**R4-G3a として `sheet-core` 可変長スキル編集・`sheet-app` コマンド・pending 管理・可変長 Undo/Redo・後方互換 `SSSE-DRAFT-2` 拡張を追加実装済み（ローカル検証 105/105・必須 102/102、独立再監査待ち）**。この基盤拡張により G3 の実質工数は旧見積もり（GUI 接続中心）比で **約 +2.0〜3.5 人日**（基盤拡張・13 経路復旧往復・境界否定試験・必須試験登録分）増加したが、G3b/G3c の GUI 実装側では編集意味論を再実装せずに済む。
+
+| 層 | 既存／R4-G3a 実装済み | R4-G3b〜d で追加が必要（未実装・未承認） |
 |---|---|---|
-| `sheet-core` | `bundled_default_skill_catalog()`（96 件）、`bundled_personality_catalog()`（150 件）、`classify_skill`、`next_unused_sk_id`、`edit_original_skill`、`replace_default_skill_with_original`、`reorder_skills`、`set_personalities`、全 9 区画読取専用診断 | 原則追加不要（pending カタログ選択の保存前分岐を `sheet-app` 側で扱うか既存 API と整合させるのみ確認） |
-| `sheet-app` | `Session::skills()`、`Session::personalities()`、`Session::edit_original_skill()`、`Session::set_personalities()`、`SSSE-DRAFT-2` 復旧控え基盤（R3 `23c3c8b` 正式合格済み） | **必須**: デフォルトスキル適用・保護置換（2 段階確認済みフラグ必須）・空枠/末尾削除・スキル並替の `Session` コマンド追加。**R3 完了条件により、新規編集 API はすべて `SSSE-DRAFT-2` 復旧接続と往復試験を同一工程で実装する** |
-| `sheet-desktop` | `MainWindow`・`CompareWindow`・`SheetWorkspace`・`ThemePalette`・`MainCloseGuardState`・`ime_safe_textarea`・`shared_undo_input`・`ImeEditTarget`（`AUD-93`〜`95` 基盤） | Tab 3（一覧・詳細・96 件検索ダイアログ・未使用枠・保護置換 2 段階確認）・Tab 4（フィルタ・検索・6 枠一覧・DnD/キーボード並替）の純粋状態モデル＋GPUI Kit 画面接続。`ImeEditTarget` へスキル名・スキル説明・検索欄を追加し、IME 変換中の枠切替・閉窓を保護する |
+| `sheet-core` | `bundled_default_skill_catalog()`（96 件）、`bundled_personality_catalog()`（150 件）、`classify_skill`、`next_unused_sk_id`、**R4-G3a (`69f3962`, `AUD-106`)**: `SkillDraftItem` 可変長スキル Draft（デフォルト適用・オリジナル編集・空枠編集・末尾未使用枠追加・連続追加・中間削除 `__ce2_empty_slot__`・末尾削除 `<li>&nbsp;</li>`・可変長並替・保護 2 段階置換・pending 変換・ID 修復同意）、`set_personalities`、全 9 区画読取専用診断 | 原則追加不要（`G3b`/`G3c` での軽微な照会補助のみ確認） |
+| `sheet-app` | `Session::skills()`・`personalities()`・`set_personalities()`、**R4-G3a (`7f46cf1`, `AUD-107`)**: 全スキル編集コマンド（`apply_default_skill` / `select_pending_default_skill` / `edit_pending_default_skill` / `cancel_pending_default_skill` / `confirm_pending_default_skill` / `replace_default_skill_with_original` / `edit_empty_skill` / `add_vacant_original_skill` / `add_vacant_default_skill` / `delete_skill` / `reorder_skills` / `edit_original_skill`）、`Session` 側 pending 状態管理、可変長 Undo/Redo・保存後 `rebuild_draft`（`AUD-72`/`73` 保護維持）、後方互換 `SSSE-DRAFT-2` 任意キー拡張と 13 経路復旧往復 | 原則追加不要（GUI 接続時にエラー文言や表示補助が必要になった範囲のみ） |
+| `sheet-desktop` | `MainWindow`・`CompareWindow`・`SheetWorkspace`・`ThemePalette`・`MainCloseGuardState`・`ime_safe_textarea`・`shared_undo_input`・`ImeEditTarget`（`AUD-93`〜`95` 基盤）。なお `QuitApp` アクションハンドラは `request_close_or_quit` へ接続済みだが、独立した終了メニュー／ショートカットは**未接続** | **G3b**: Tab 4 性格キーワード画面（150 件フィルタ・検索・6 枠・Windows DnD［`r2-ui-and-plan.md` 維持］＋必須のボタン/`Enter`/`Alt+Up/Down` 代替・参照件数同期・IME 保護）。**G3c**: Tab 3 スキル画面（一覧・詳細・96 件検索ダイアログ・未使用枠・中間/末尾削除・ID 修復同意と `AUD-72` Undo 不可案内・2 段階保護置換・IME 保護） |
 
 ---
 
@@ -66,7 +68,7 @@
 |---|---|---|
 | カタログ検索・編集ロジック | `sheet-core` / `sheet-app` で完全共通 | なし（ビルドイン 96 件・150 件 CSV は同梱済み） |
 | キーボード操作・フォーカス | GPUI アクション・`Tab`/`Shift+Tab` 巡回で共通 | ブラウザ予約キー（`Ctrl+Tab` / Firefox `Ctrl+Shift+P`）と競合しない代替操作は画面ボタンを主導線とする |
-| ドラッグ＆ドロップ（Tab 4） | ボタン操作（追加・上へ・下へ・削除）を主導線として共通化 | ブラウザ `<canvas>` 上のポインター DnD 挙動は Web 本格実装時に実機確認（DnD 不通でもボタン・キーボードで全機能完結させる） |
+| ドラッグ＆ドロップ（Tab 4） | Windows 版は `r2-ui-and-plan.md` の DnD 要件を維持しつつ、ボタン・キーボード代替（`Enter`・上下ボタン・`Alt+Up/Down`）を必須併設して共通化 | ブラウザ `<canvas>` 上のポインター DnD 挙動は **Web 版の独立判断**として分離し、Web 本格実装時に実機確認（DnD 不通でもボタン・キーボードで全機能完結） |
 | クリップボード | GPUI 標準入力部品のコピー／ペースト | ブラウザ権限ダイアログや `navigator.clipboard` 差は Web 本格実装時に確認 |
 | ファイル操作・保存 | 既存 `WebBridge` / `WindowsSaveOps` 分離を維持 | R4-G3 は Tab 3/4 のみ対象（保存・ダイアログは R4-G5） |
 | 画像処理 | `sheet-core` デコード／縮小は共通 | R4-G3 は対象外（R4-G4 / R4-G5） |
@@ -77,19 +79,21 @@
 
 ## 5. 推奨実装順序（提案）と開発者判断が必要な未確定事項
 
-### 5.1 推奨実装順序（提案）
+### 5.1 4 分割構成と工程別完了条件（2026-12-29 確定）
 
-1. **R4-G3a（`sheet-app` コマンド＋復旧往復）**: スキル編集系不足コマンド（デフォルト適用・2 段階保護置換・空枠/末尾削除・並替・pending 状態）の追加、`SSSE-DRAFT-2` 復旧控え接続と往復試験。
-2. **R4-G3b（Tab 4 性格キーワード）**: 150 件カタログのフィルタ・検索・6 枠連続制御・ボタン／キーボード並替・DnD・Tab 1/`CompareWindow` 参照件数同期・IME 保護。
-3. **R4-G3c（Tab 3 スキル）**: 一覧・詳細・96 件検索ダイアログ・未使用枠・中間/末尾削除・ギャップ抑止・ID 修復同意と `AUD-72` Undo 不可案内・2 段階保護置換・IME 保護。
-4. **R4-G3d（統合・回帰・独立監査）**: `verify_rust_test_results.py` 必須試験登録、Windows 実窓回帰、`wasm32` 互換確認、正本/Vault 同期、独立監査。
+1. **R4-G3a（編集基盤・Session コマンド・履歴・復旧）**:
+   - **完了条件**: `AUD-106`（`sheet-core` 全 10 操作＋否定 12 条件）・`AUD-107`（`Session` コマンド・`Session` 管理 pending 状態・可変長 Undo/Redo・保存後 `rebuild_draft`［`AUD-72`/`73` 維持］・後方互換 `SSSE-DRAFT-2` 13 経路復旧往復＋旧形式互換/破損否定試験）・`R4-G3A` 必須試験 9 件登録と欠落検出自己試験（51/51）が通過し、独立監査合格すること。
+   - **現在状態**: **ローカル実装・ローカル検証済み（push 後 CI・独立再監査待ち）**。
+2. **R4-G3b（Tab 4 性格キーワード）**: 150 件カタログのフィルタ・検索・6 枠連続制御・Windows DnD（`r2-ui-and-plan.md` 維持）＋必須のボタン/キーボード代替（`Enter`・上下ボタン・`Alt+Up/Down`）・Tab 1/`CompareWindow` 参照件数同期・IME 保護。**完了条件**: `T-G3-03`/`04`/`05`/`07`/`08`/`09` のうち Tab 4 範囲通過＋`verify_rust_test_results.py` 登録＋独立監査。**現在状態**: **未着手・未承認**。
+3. **R4-G3c（Tab 3 スキル）**: 一覧・詳細・96 件検索ダイアログ・未使用枠・中間/末尾削除・ギャップ抑止・ID 修復同意と `AUD-72` Undo 不可案内・2 段階保護置換・IME 保護。**完了条件**: `T-G3-01`/`02`/`04`/`05`/`06`/`07`/`08`/`09` のうち Tab 3 範囲通過＋`verify_rust_test_results.py` 登録＋独立監査。**現在状態**: **未着手・未承認**。
+4. **R4-G3d（統合・回帰・互換性検証）**: 既存必須試験全件回帰、Windows 実窓回帰、`wasm32` 互換確認、正本/Vault 同期、独立監査、開発者正式承認。**現在状態**: **未着手・未承認**。
 
 ### 5.2 未確定事項（提案・開発者判断待ち）
 
-- `[提案]` **R4-G3 本格実装の着手承認**（本書と `AUD-94`/`95` 初期対応の独立監査後）。
+- `[提案]` **R4-G3b 以降（Tab 4 → Tab 3 GUI 本格実装）の着手承認**（`R4-G3a` の独立再監査後）。
 - `[提案]` **v3.0.0 公開形態（案 A Windows 先行 / 案 B Windows＋Web 同時）** および Web 先行確認（日本語サブセット OFL フォント・ブラウザ物理日本語 IME）の採択。
-- `[提案]` **Tab 3 の pending カタログ状態** を `Session` 内の明示状態として保持するか、GUI 側ドラフト＋保存前確定で保持するかの詳細確定（再起動復旧での一貫性を優先するなら `Session` 内保持を推奨）。
-- `[提案]` **Tab 4 の DnD 実装範囲**: R4-G3 初回はボタン＋キーボード操作を必須とし、GPUI 1.0.0 ポインター DnD のブラウザ互換確認結果を見て同梱可否を確定する案。
+- **確定済み（R4-G3a 実装反映）**: Tab 3 の pending カタログ状態は `Session` 内（`EditSnapshot::skill_meta`）で保持し、検索文字列・スクロール・フォーカスは GUI 側で管理する（再起動復旧での一貫性を確保）。
+- **方針分離済み**: Tab 4 の Windows 版 DnD は `r2-ui-and-plan.md` の既存要件を維持しつつボタン・キーボード代替（`Enter`・上下・`Alt+Up/Down`）を必須とし、Web 版 DnD は Web 本格実装時の独立判断として分離する。
 
 ---
 

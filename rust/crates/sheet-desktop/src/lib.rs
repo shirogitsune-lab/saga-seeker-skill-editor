@@ -43,8 +43,8 @@ use crate::background::{BackgroundAsset, BackgroundRenderTarget, select_backgrou
 #[cfg(windows)]
 use crate::background::{default_background_candidates, load_background_asset};
 use crate::g2_editor::{
-    ImeCompositionSource, ImeEditTarget, ProfileCompareMode, SheetWorkspace, profile_field_label,
-    status_field_label,
+    CloseRequestDecision, ImeCompositionSource, ImeEditTarget, MainCloseGuardState,
+    ProfileCompareMode, SheetWorkspace, profile_field_label, status_field_label,
 };
 use crate::shell::{G1ShellState, TabId};
 use crate::theme::{StatusTone, ThemePalette, background_button_label, theme_button_label};
@@ -70,6 +70,8 @@ actions!(
         ToggleProfileCompare,
         UndoEdit,
         RedoEdit,
+        CloseWindow,
+        QuitApp,
         Tab1,
         Tab2,
         Tab3,
@@ -127,6 +129,7 @@ fn shell_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-shift-p", ToggleProfileCompare, Some("G1Shell")),
         KeyBinding::new("ctrl-z", UndoEdit, Some("G1Shell")),
         KeyBinding::new("ctrl-y", RedoEdit, Some("G1Shell")),
+        KeyBinding::new("alt-f4", CloseWindow, Some("G1Shell")),
         KeyBinding::new("alt-1", Tab1, Some("G1Shell")),
         KeyBinding::new("alt-2", Tab2, Some("G1Shell")),
         KeyBinding::new("alt-3", Tab3, Some("G1Shell")),
@@ -190,10 +193,13 @@ fn shared_undo_input(
 
 /// Wraps a GPUI `Textarea` so `Tab`/`Shift+Tab` traverse focus cleanly without inserting indent,
 /// `Ctrl+Z`/`Ctrl+Y` route to the shared `SheetWorkspace` Undo/Redo (AUD-92), and none of them
-/// fire while Japanese IME composition is active (R1-B / R2 §4.5 / AUD-93).
+/// fire while Japanese IME composition is active (R1-B / R2 §4.5 / AUD-93). When `detached_token`
+/// is `Some(tok)`, delayed Undo/Redo events from a closed compare window generation are ignored
+/// (AUD-94).
 fn ime_safe_textarea(
     field: &Entity<TextareaState>,
     workspace: Option<Entity<SheetWorkspace>>,
+    detached_token: Option<u64>,
     aria: &'static str,
 ) -> impl IntoElement {
     let next = field.clone();
@@ -222,7 +228,10 @@ fn ime_safe_textarea(
             }
             if let Some(ws) = &undo_ws {
                 ws.update(cx, |w, cx| {
-                    let _ = w.undo();
+                    let _ = match detached_token {
+                        Some(tok) => w.undo_for_detached_token(tok),
+                        None => w.undo(),
+                    };
                     cx.notify();
                 });
             }
@@ -234,7 +243,10 @@ fn ime_safe_textarea(
             }
             if let Some(ws) = &redo_ws {
                 ws.update(cx, |w, cx| {
-                    let _ = w.redo();
+                    let _ = match detached_token {
+                        Some(tok) => w.redo_for_detached_token(tok),
+                        None => w.redo(),
+                    };
                     cx.notify();
                 });
             }
@@ -242,10 +254,22 @@ fn ime_safe_textarea(
         .child(Textarea::new(field).aria_label(aria).h_32())
 }
 
+/// Weakly tracked handle to the active detached `CompareWindow` (AUD-94).
+/// Keeping a `WeakEntity` avoids extending `CompareWindow`'s lifetime past OS/Alt+F4 closure.
+#[derive(Clone)]
+struct DetachedCompareHandle {
+    token: u64,
+    window_id: WindowId,
+    handle: AnyWindowHandle,
+    #[cfg(test)]
+    view: WeakEntity<CompareWindow>,
+}
+
 /// Non-modal profile comparison window sharing ONE `Entity<SheetWorkspace>` with `MainWindow`
 /// (ADR 0016: unified Session, draft, and Undo/Redo history).
 struct CompareWindow {
     workspace: Entity<SheetWorkspace>,
+    token: u64,
     theme: ThemeMode,
     left_area: Entity<TextareaState>,
     right_area: Entity<TextareaState>,
@@ -259,6 +283,7 @@ struct CompareWindow {
 impl CompareWindow {
     fn new(
         workspace: Entity<SheetWorkspace>,
+        token: u64,
         theme: ThemeMode,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -269,6 +294,7 @@ impl CompareWindow {
 
         let mut this = Self {
             workspace: workspace.clone(),
+            token,
             theme,
             left_area: left_area.clone(),
             right_area: right_area.clone(),
@@ -296,17 +322,28 @@ impl CompareWindow {
             let composing = area.read(cx).is_composing();
             if composing && this.ime_left_target.is_none() {
                 let target = ImeEditTarget::Profile(this.workspace.read(cx).expanded_profile());
-                this.ime_left_target = Some(target);
                 let preedit = area.read(cx).value().to_string();
-                this.workspace.update(cx, |ws, cx| {
-                    ws.begin_ime_for_target(ImeCompositionSource::DetachedLeft, target, preedit);
-                    cx.notify();
+                let locked = this.workspace.update(cx, |ws, cx| {
+                    let ok = ws.begin_ime_for_detached_token(
+                        this.token,
+                        ImeCompositionSource::DetachedLeft,
+                        target,
+                        preedit,
+                    );
+                    if ok {
+                        cx.notify();
+                    }
+                    ok
                 });
+                if locked {
+                    this.ime_left_target = Some(target);
+                }
             } else if !composing && this.ime_left_target.is_some() {
                 // Composition ended without emitting Change (canceled): clear lock, add zero history.
                 this.ime_left_target = None;
                 this.workspace.update(cx, |ws, cx| {
-                    ws.end_ime_for_source(ImeCompositionSource::DetachedLeft);
+                    let _ = ws
+                        .end_ime_for_detached_token(this.token, ImeCompositionSource::DetachedLeft);
                     cx.notify();
                 });
             }
@@ -319,16 +356,29 @@ impl CompareWindow {
             let composing = area.read(cx).is_composing();
             if composing && this.ime_right_target.is_none() {
                 let target = ImeEditTarget::Profile(this.workspace.read(cx).compare_field());
-                this.ime_right_target = Some(target);
                 let preedit = area.read(cx).value().to_string();
-                this.workspace.update(cx, |ws, cx| {
-                    ws.begin_ime_for_target(ImeCompositionSource::DetachedRight, target, preedit);
-                    cx.notify();
+                let locked = this.workspace.update(cx, |ws, cx| {
+                    let ok = ws.begin_ime_for_detached_token(
+                        this.token,
+                        ImeCompositionSource::DetachedRight,
+                        target,
+                        preedit,
+                    );
+                    if ok {
+                        cx.notify();
+                    }
+                    ok
                 });
+                if locked {
+                    this.ime_right_target = Some(target);
+                }
             } else if !composing && this.ime_right_target.is_some() {
                 this.ime_right_target = None;
                 this.workspace.update(cx, |ws, cx| {
-                    ws.end_ime_for_source(ImeCompositionSource::DetachedRight);
+                    let _ = ws.end_ime_for_detached_token(
+                        this.token,
+                        ImeCompositionSource::DetachedRight,
+                    );
                     cx.notify();
                 });
             }
@@ -341,7 +391,8 @@ impl CompareWindow {
             let val = area.read(cx).value().to_string();
             if let Some(locked_target) = this.ime_left_target.take() {
                 this.workspace.update(cx, |ws, cx| {
-                    let _ = ws.commit_ime_target_edit(
+                    let _ = ws.commit_ime_for_detached_token(
+                        this.token,
                         ImeCompositionSource::DetachedLeft,
                         locked_target,
                         val,
@@ -351,7 +402,7 @@ impl CompareWindow {
             } else {
                 let field = this.workspace.read(cx).expanded_profile();
                 this.workspace.update(cx, |ws, cx| {
-                    let _ = ws.edit_profile_field(field, val);
+                    let _ = ws.edit_profile_field_for_detached_token(this.token, field, val);
                     cx.notify();
                 });
             }
@@ -365,7 +416,8 @@ impl CompareWindow {
                 let val = area.read(cx).value().to_string();
                 if let Some(locked_target) = this.ime_right_target.take() {
                     this.workspace.update(cx, |ws, cx| {
-                        let _ = ws.commit_ime_target_edit(
+                        let _ = ws.commit_ime_for_detached_token(
+                            this.token,
                             ImeCompositionSource::DetachedRight,
                             locked_target,
                             val,
@@ -375,7 +427,7 @@ impl CompareWindow {
                 } else {
                     let field = this.workspace.read(cx).compare_field();
                     this.workspace.update(cx, |ws, cx| {
-                        let _ = ws.edit_profile_field(field, val);
+                        let _ = ws.edit_profile_field_for_detached_token(this.token, field, val);
                         cx.notify();
                     });
                 }
@@ -445,7 +497,7 @@ impl Render for CompareWindow {
             .on_action(cx.listener(|this, _: &UndoEdit, _, cx| {
                 if !this.is_any_composing(cx) {
                     this.workspace.update(cx, |ws, cx| {
-                        let _ = ws.undo();
+                        let _ = ws.undo_for_detached_token(this.token);
                         cx.notify();
                     });
                 }
@@ -453,9 +505,14 @@ impl Render for CompareWindow {
             .on_action(cx.listener(|this, _: &RedoEdit, _, cx| {
                 if !this.is_any_composing(cx) {
                     this.workspace.update(cx, |ws, cx| {
-                        let _ = ws.redo();
+                        let _ = ws.redo_for_detached_token(this.token);
                         cx.notify();
                     });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
+                if !this.is_any_composing(cx) {
+                    window.remove_window();
                 }
             }))
             .size_full()
@@ -487,7 +544,7 @@ impl Render for CompareWindow {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if !this.is_any_composing(cx) {
                                             this.workspace.update(cx, |ws, cx| {
-                                                let _ = ws.undo();
+                                                let _ = ws.undo_for_detached_token(this.token);
                                                 cx.notify();
                                             });
                                         }
@@ -497,7 +554,7 @@ impl Render for CompareWindow {
                                 cx.listener(|this, _, _, cx| {
                                     if !this.is_any_composing(cx) {
                                         this.workspace.update(cx, |ws, cx| {
-                                            let _ = ws.redo();
+                                            let _ = ws.redo_for_detached_token(this.token);
                                             cx.notify();
                                         });
                                     }
@@ -533,6 +590,7 @@ impl Render for CompareWindow {
                                 d.child(ime_safe_textarea(
                                     &self.left_area,
                                     ws_handle.clone(),
+                                    Some(self.token),
                                     "比較左ペイン",
                                 ))
                             })
@@ -559,6 +617,7 @@ impl Render for CompareWindow {
                                 d.child(ime_safe_textarea(
                                     &self.right_area,
                                     ws_handle,
+                                    Some(self.token),
                                     "比較右ペイン",
                                 ))
                             })
@@ -595,7 +654,9 @@ pub struct MainWindow {
     web_download_notice: Option<String>,
     workspace: Option<Entity<SheetWorkspace>>,
     workspace_sub: Option<Subscription>,
-    detached_compare: Option<(u64, AnyWindowHandle, Entity<CompareWindow>)>,
+    detached_compare: Option<DetachedCompareHandle>,
+    detached_compare_mirror: Rc<std::cell::RefCell<Option<(u64, WindowId, AnyWindowHandle)>>>,
+    close_guard: MainCloseGuardState,
     open_error: Option<String>,
     name_input: Entity<InputState>,
     name_reading_input: Entity<InputState>,
@@ -654,6 +715,8 @@ impl MainWindow {
             workspace: None,
             workspace_sub: None,
             detached_compare: None,
+            detached_compare_mirror: Rc::new(std::cell::RefCell::new(None)),
+            close_guard: MainCloseGuardState::new(),
             open_error: None,
             name_input: name_input.clone(),
             name_reading_input: name_reading_input.clone(),
@@ -900,6 +963,45 @@ impl MainWindow {
                 }
             },
         );
+        let main_weak_close = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            main_weak_close
+                .update(cx, |this, cx| this.handle_os_close_request(window, cx))
+                .unwrap_or(true)
+        });
+        let main_window_id = window.window_handle().window_id();
+        let main_weak_closed = cx.weak_entity();
+        let cmp_mirror_for_close = this.detached_compare_mirror.clone();
+        let window_closed_sub = cx.on_window_closed(move |cx, closed_id| {
+            if closed_id == main_window_id {
+                let cmp_to_close = cmp_mirror_for_close.borrow_mut().take();
+                if let Some((_, _, handle)) = cmp_to_close {
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    });
+                }
+                let main_weak = main_weak_closed.clone();
+                cx.defer(move |cx| {
+                    let _ = main_weak.update(cx, |this, cx| {
+                        let _ = this.take_detached_compare_for_main_close(cx);
+                    });
+                });
+            } else {
+                let matches = cmp_mirror_for_close
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|(_, wid, _)| *wid == closed_id);
+                if matches {
+                    let main_weak = main_weak_closed.clone();
+                    cx.defer(move |cx| {
+                        let _ = main_weak.update(cx, |this, cx| {
+                            this.handle_other_window_closed(closed_id, cx);
+                        });
+                    });
+                }
+            }
+        });
+
         this._input_subs = vec![
             obs_name,
             obs_name_reading,
@@ -909,6 +1011,7 @@ impl MainWindow {
             name_reading_sub,
             prof_sub,
             cmp_sub,
+            window_closed_sub,
         ];
 
         if let Some(ws) = workspace {
@@ -926,6 +1029,7 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         self.close_detached_compare_window(cx);
+        self.close_guard.reset();
         self.workspace_sub = None;
         self.ime_name_target = None;
         self.ime_name_reading_target = None;
@@ -1133,14 +1237,173 @@ impl MainWindow {
         }
     }
 
+    /// Verifies that the tracked detached `CompareWindow` handle still exists in `cx.windows()`.
+    /// Cleans up stale state if the window vanished outside normal callbacks (AUD-94).
+    fn reconcile_detached_compare(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(entry) = self.detached_compare.as_ref() else {
+            return false;
+        };
+        let is_live = cx
+            .windows()
+            .iter()
+            .any(|handle| handle.window_id() == entry.window_id);
+        if is_live {
+            return true;
+        }
+        let stale = self.detached_compare.take().expect("checked Some above");
+        *self.detached_compare_mirror.borrow_mut() = None;
+        if let Some(ws) = &self.workspace {
+            ws.update(cx, |w, cx| {
+                let _ = w.on_detached_compare_closed(stale.token);
+                cx.notify();
+            });
+        }
+        false
+    }
+
+    /// Handles `App::on_window_closed` for a window other than `MainWindow` (AUD-94).
+    /// Ignores unrelated/stale window IDs so an older generation can never clear a newer one.
+    fn handle_other_window_closed(&mut self, closed_id: WindowId, cx: &mut Context<Self>) -> bool {
+        let matches_active = self
+            .detached_compare
+            .as_ref()
+            .is_some_and(|entry| entry.window_id == closed_id);
+        if !matches_active {
+            return false;
+        }
+        let entry = self.detached_compare.take().expect("checked Some above");
+        *self.detached_compare_mirror.borrow_mut() = None;
+        if let Some(ws) = &self.workspace {
+            ws.update(cx, |w, cx| {
+                let _ = w.on_detached_compare_closed(entry.token);
+                cx.notify();
+            });
+        }
+        cx.notify();
+        true
+    }
+
+    /// Detaches and returns any live `CompareWindow` handle when `MainWindow` closes so no orphan
+    /// window keeps the process alive (AUD-94).
+    fn take_detached_compare_for_main_close(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyWindowHandle> {
+        let entry = self.detached_compare.take()?;
+        *self.detached_compare_mirror.borrow_mut() = None;
+        if let Some(ws) = &self.workspace {
+            ws.update(cx, |w, cx| {
+                let _ = w.on_detached_compare_closed(entry.token);
+                cx.notify();
+            });
+        }
+        let still_live = cx
+            .windows()
+            .iter()
+            .any(|handle| handle.window_id() == entry.window_id);
+        still_live.then_some(entry.handle)
+    }
+
+    fn evaluate_close_request(&self, cx: &App) -> CloseRequestDecision {
+        let composing = self.is_any_input_composing(cx);
+        let dirty = self.workspace.as_ref().is_some_and(|w| w.read(cx).dirty());
+        self.close_guard.evaluate(composing, dirty)
+    }
+
+    /// Handles OS close button (`X` / `WM_CLOSE`), `Alt+F4`, and quit requests (AUD-95).
+    /// Blocks closing while IME is composing (without implicitly committing or discarding preedit),
+    /// and shows a non-re-entrant discard confirmation when unsaved edits exist.
+    fn handle_os_close_request(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.web_bridge.is_some() || cfg!(target_family = "wasm") {
+            return true;
+        }
+        match self.evaluate_close_request(cx) {
+            CloseRequestDecision::AllowClose => {
+                if let Some(cmp_handle) = self.take_detached_compare_for_main_close(cx) {
+                    cx.defer(move |cx| {
+                        let _ = cmp_handle.update(cx, |_, w, _| w.remove_window());
+                    });
+                }
+                true
+            }
+            CloseRequestDecision::BlockImeComposing => {
+                self.open_error =
+                    Some("変換を確定または取り消してからウィンドウを閉じてください。".to_owned());
+                cx.notify();
+                false
+            }
+            CloseRequestDecision::ConfirmUnsavedDiscard => {
+                if !self.close_guard.begin_unsaved_confirm() {
+                    return false;
+                }
+                let rx = window.prompt(
+                    PromptLevel::Warning,
+                    "未保存の変更があります",
+                    Some(
+                        "このまま閉じると未保存の変更は失われます（保存機能は R4-G5 で接続予定）。",
+                    ),
+                    &["キャンセル", "破棄して閉じる"],
+                    cx,
+                );
+                cx.spawn_in(window, async move |view, cx| {
+                    let discard = matches!(rx.await, Ok(1));
+                    let _ = view.update_in(cx, |this, window, cx| {
+                        let _ = this.apply_unsaved_close_confirmation(discard, window, cx);
+                    });
+                })
+                .detach();
+                false
+            }
+            CloseRequestDecision::IgnoreDuplicateInFlight => false,
+        }
+    }
+
+    fn apply_unsaved_close_confirmation(
+        &mut self,
+        discard: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let composing = self.is_any_input_composing(cx);
+        if self.close_guard.resolve_unsaved_confirm(discard, composing) {
+            self.close_detached_compare_window(cx);
+            window.remove_window();
+            true
+        } else {
+            if discard && composing {
+                self.open_error =
+                    Some("変換を確定または取り消してからウィンドウを閉じてください。".to_owned());
+            }
+            cx.notify();
+            false
+        }
+    }
+
+    fn request_close_or_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.web_bridge.is_some() || cfg!(target_family = "wasm") {
+            return false;
+        }
+        if self.handle_os_close_request(window, cx) {
+            self.close_detached_compare_window(cx);
+            window.remove_window();
+            true
+        } else {
+            false
+        }
+    }
+
     fn close_detached_compare_window(&mut self, cx: &mut Context<Self>) {
-        if let Some((token, handle, _)) = self.detached_compare.take() {
-            let _ = handle.update(cx, |_, window, _| {
+        if !self.reconcile_detached_compare(cx) {
+            return;
+        }
+        if let Some(entry) = self.detached_compare.take() {
+            *self.detached_compare_mirror.borrow_mut() = None;
+            let _ = entry.handle.update(cx, |_, window, _| {
                 window.remove_window();
             });
             if let Some(ws) = &self.workspace {
                 ws.update(cx, |w, cx| {
-                    w.on_detached_compare_closed(token);
+                    let _ = w.on_detached_compare_closed(entry.token);
                     cx.notify();
                 });
             }
@@ -1151,7 +1414,7 @@ impl MainWindow {
         if self.is_any_input_composing(cx) {
             return;
         }
-        if self.detached_compare.is_some() {
+        if self.reconcile_detached_compare(cx) {
             self.close_detached_compare_window(cx);
             cx.notify();
             return;
@@ -1226,6 +1489,7 @@ impl MainWindow {
         if self.is_any_input_composing(cx) {
             return;
         }
+        let _ = self.reconcile_detached_compare(cx);
         if self.web_bridge.is_some() || cfg!(target_family = "wasm") {
             // `gpui_platform_web` supports one top-level browser canvas window; fall back cleanly
             // to the shared inline 3-pane split view while keeping the exact same Session/Undo!
@@ -1268,50 +1532,52 @@ impl MainWindow {
         };
         let ws_for_finish = ws.clone();
         let task = gpui_kit::open_window(opts, cx, move |window, cx| {
-            cx.new(|cx| CompareWindow::new(ws, theme, window, cx))
+            cx.new(|cx| CompareWindow::new(ws, token, theme, window, cx))
         });
         cx.spawn(async move |view, cx| match task.await {
             Ok((cmp_handle, cmp_entity)) => {
-                let _ = view.update(cx, |this, cx| {
-                    let still_same_ws = this
-                        .workspace
-                        .as_ref()
-                        .is_some_and(|current| current.entity_id() == ws_for_finish.entity_id());
-                    let finished = still_same_ws
-                        && ws_for_finish.update(cx, |w, cx| {
-                            let ok = w.finish_open_detached_compare(token);
-                            cx.notify();
-                            ok
+                let attached = view
+                    .update(cx, |this, cx| {
+                        let still_same_ws = this.workspace.as_ref().is_some_and(|current| {
+                            current.entity_id() == ws_for_finish.entity_id()
                         });
-                    if !finished {
-                        let _ = cmp_handle.update(cx, |_, window, _| window.remove_window());
-                        return;
-                    }
-                    this.detached_compare = Some((token, cmp_handle, cmp_entity.clone()));
-                    let ws_for_release = ws_for_finish.clone();
-                    let view_weak = cx.weak_entity();
-                    cx.observe_release(&cmp_entity, move |_, _, cx| {
-                        ws_for_release.update(cx, |w, cx| {
-                            w.on_detached_compare_closed(token);
-                            cx.notify();
-                        });
-                        let view_weak = view_weak.clone();
-                        cx.defer(move |cx| {
-                            let _ = view_weak.update(cx, |main, cx| {
-                                if main
-                                    .detached_compare
-                                    .as_ref()
-                                    .is_some_and(|(t, _, _)| *t == token)
-                                {
-                                    main.detached_compare = None;
-                                    cx.notify();
-                                }
+                        let finished = still_same_ws
+                            && ws_for_finish.update(cx, |w, cx| {
+                                let ok = w.finish_open_detached_compare(token);
+                                cx.notify();
+                                ok
                             });
+                        if !finished {
+                            return false;
+                        }
+                        let cmp_id = cmp_handle.window_id();
+                        *this.detached_compare_mirror.borrow_mut() =
+                            Some((token, cmp_id, cmp_handle));
+                        this.detached_compare = Some(DetachedCompareHandle {
+                            token,
+                            window_id: cmp_id,
+                            handle: cmp_handle,
+                            #[cfg(test)]
+                            view: cmp_entity.downgrade(),
                         });
+                        #[cfg(not(test))]
+                        let _ = cmp_entity;
+                        cx.notify();
+                        true
                     })
-                    .detach();
-                    cx.notify();
-                });
+                    .unwrap_or(false);
+                if !attached {
+                    cx.update(|cx| {
+                        ws_for_finish.update(cx, |w, cx| {
+                            w.abort_open_detached_compare(
+                                token,
+                                "主窓またはワークスペースが変更されました",
+                            );
+                            cx.notify();
+                        });
+                        let _ = cmp_handle.update(cx, |_, window, _| window.remove_window());
+                    });
+                }
             }
             Err(err) => {
                 let _ = view.update(cx, |_, cx| {
@@ -1392,6 +1658,7 @@ impl MainWindow {
                             d.child(ime_safe_textarea(
                                 &self.compare_area,
                                 ws_handle.clone(),
+                                None,
                                 "比較ペイン",
                             ))
                         }),
@@ -1528,6 +1795,7 @@ impl MainWindow {
                         d.child(ime_safe_textarea(
                             &self.profile_area,
                             ws_handle,
+                            None,
                             "プロフィール本文",
                         ))
                     })
@@ -2002,6 +2270,12 @@ impl Render for MainWindow {
                     });
                 }
             }))
+            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
+                let _ = this.request_close_or_quit(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &QuitApp, window, cx| {
+                let _ = this.request_close_or_quit(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &Tab1, _, cx| {
                 if !this.is_any_input_composing(cx) {
                     this.state.select_tab(TabId::BasicInfo);
@@ -2292,6 +2566,7 @@ mod tests {
             ("ctrl-shift-p", "g1_shell::ToggleProfileCompare"),
             ("ctrl-z", "g1_shell::UndoEdit"),
             ("ctrl-y", "g1_shell::RedoEdit"),
+            ("alt-f4", "g1_shell::CloseWindow"),
             ("alt-1", "g1_shell::Tab1"),
             ("alt-2", "g1_shell::Tab2"),
             ("alt-3", "g1_shell::Tab3"),
@@ -2658,11 +2933,15 @@ mod tests {
                     }
 
                     let (cmp_handle, cmp_view, ws_entity) = main_view.read_with(cx, |m, _| {
-                        let (_, h, v) = m
+                        let entry = m
                             .detached_compare
                             .clone()
                             .expect("CompareWindow must be open");
-                        (h, v, m.workspace.clone().unwrap())
+                        (
+                            entry.handle,
+                            entry.view.upgrade().expect("live CompareWindow"),
+                            m.workspace.clone().unwrap(),
+                        )
                     });
 
                     // Verify MainWindow edit -> CompareWindow sync (no extra history) -> CompareWindow focused Ctrl+Z -> MainWindow focused Ctrl+Y!
@@ -2846,11 +3125,15 @@ mod tests {
                     }
 
                     let (cmp_b, cmp_b_view, ws_b) = main_view.read_with(cx, |m, _| {
-                        let (_, h, v) = m
+                        let entry = m
                             .detached_compare
                             .clone()
                             .expect("CompareWindow B must open");
-                        (h, v, m.workspace.clone().unwrap())
+                        (
+                            entry.handle,
+                            entry.view.upgrade().expect("live CompareWindow B"),
+                            m.workspace.clone().unwrap(),
+                        )
                     });
 
                     // --- AUD-93: Real GPUI IME composition in CompareWindow locks target across both windows ---
@@ -3062,6 +3345,390 @@ mod tests {
         assert_eq!(ws2.session().name_value(), Some("改名前チェックポイント"));
         assert!(ws2.dirty());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[::core::prelude::v1::test]
+    fn aud_94_95_real_window_compare_lifecycle_and_ime_close_guard() {
+        // 1. Always-on CI checks: Alt+F4 keybinding & pure close guard wiring.
+        let bindings = shell_keybindings();
+        let has_alt_f4 = bindings.iter().any(|b| {
+            b.keystrokes().len() == 1
+                && b.keystrokes()[0].inner() == &Keystroke::parse("alt-f4").unwrap()
+                && b.action().name() == "g1_shell::CloseWindow"
+        });
+        assert!(
+            has_alt_f4,
+            "AUD-95: alt-f4 must bind to g1_shell::CloseWindow"
+        );
+
+        let guard = MainCloseGuardState::new();
+        assert_eq!(
+            guard.evaluate(true, false),
+            CloseRequestDecision::BlockImeComposing
+        );
+        assert_eq!(
+            guard.evaluate(true, true),
+            CloseRequestDecision::BlockImeComposing
+        );
+        assert_eq!(
+            guard.evaluate(false, true),
+            CloseRequestDecision::ConfirmUnsavedDiscard
+        );
+        assert_eq!(
+            guard.evaluate(false, false),
+            CloseRequestDecision::AllowClose
+        );
+
+        // 2. Real Windows 11 GPUI window lifecycle & IME close-guard verification.
+        if std::env::var_os("SAGA_SEEKER_RUN_REAL_GPUI_WINDOW").is_none() {
+            return;
+        }
+        let dir = temp_dir("aud94-95-real");
+        let settings_path = dir.join("settings-v3.ini");
+        let store = SettingsStore::new(&settings_path);
+        let empty_legacy = MockLegacyReader {
+            values: BTreeMap::new(),
+        };
+        let state = G1ShellState::load(&store, &empty_legacy, false);
+        let sheet_path = dir.join("aud94_95.html");
+        let html = Session::create_blank_sheet_html(
+            DEFAULT_MINIMAL_WEBP_ICON,
+            &NewSheetInputs {
+                character_id: "aud94-95".to_owned(),
+                exported_at: "2026-12-29T00:00:00.0000000Z".to_owned(),
+            },
+        )
+        .unwrap();
+        fs::write(&sheet_path, &html).unwrap();
+
+        let options = build_window_options(StartupDisplayMode::Windowed);
+        let completed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let completed_ref = completed.clone();
+
+        gpui_kit::application().run(move |cx| {
+            gpui_kit::init(cx);
+            bind_shell_keys(cx);
+            let ws_entity = cx.new(|_| {
+                SheetWorkspace::open_file(&sheet_path, ProcessSaveGate::new(), &WindowsSaveOps)
+                    .expect("open synthetic sheet")
+            });
+            let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| MainWindow::with_state(state, store, None, Some(ws_entity), window, cx))
+            });
+            cx.spawn(async move |cx| {
+                let (main_win, main_view) = opened.await.expect("open MainWindow");
+
+                // Helper loop yields briefly for async open/close processing.
+                // (a) Open CompareWindow -> simulate OS close (remove_window) -> verify weak ref dropped & reopen works!
+                main_win
+                    .update(cx, |_, _, cx| {
+                        main_view.update(cx, |m, cx| m.open_compare_window(cx));
+                    })
+                    .unwrap();
+                for _ in 0..20 {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(15))
+                        .await;
+                    if main_view.read_with(cx, |m, _| m.detached_compare.is_some()) {
+                        break;
+                    }
+                }
+                let (cmp1_handle, cmp1_id, cmp1_weak, ws_entity) =
+                    main_view.read_with(cx, |m, _| {
+                        let e = m.detached_compare.clone().expect("CompareWindow 1 open");
+                        (e.handle, e.window_id, e.view, m.workspace.clone().unwrap())
+                    });
+                cmp1_handle
+                    .update(cx, |_, window, _| window.remove_window())
+                    .unwrap();
+                for _ in 0..10 {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(15))
+                        .await;
+                }
+                cx.update(|cx| {
+                    assert!(main_view.read(cx).detached_compare.is_none());
+                    assert!(
+                        cmp1_weak.upgrade().is_none(),
+                        "AUD-94: CompareWindow entity must be dropped after OS close (no strong-ref leak)"
+                    );
+                    assert_eq!(ws_entity.read(cx).detached_window_token(), None);
+                    assert_eq!(ws_entity.read(cx).compare_mode(), ProfileCompareMode::Hidden);
+                });
+
+                // (b) Reopen CompareWindow -> dispatch real Alt+F4 -> verify clean close & reopen!
+                main_win
+                    .update(cx, |_, _, cx| {
+                        main_view.update(cx, |m, cx| m.open_compare_window(cx));
+                    })
+                    .unwrap();
+                for _ in 0..20 {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(15))
+                        .await;
+                    if main_view.read_with(cx, |m, _| m.detached_compare.is_some()) {
+                        break;
+                    }
+                }
+                let (cmp2_handle, cmp2_weak) = main_view.read_with(cx, |m, _| {
+                    let e = m.detached_compare.clone().expect("CompareWindow 2 reopened");
+                    (e.handle, e.view)
+                });
+                cmp2_handle
+                    .update(cx, |_, window, cx| {
+                        let view = cmp2_weak.upgrade().expect("live CompareWindow 2");
+                        let fh = view.read(cx).focus_handle.clone();
+                        window.focus(&fh, cx);
+                        let ks = Keystroke::parse("alt-f4").unwrap();
+                        window.dispatch_keystroke(ks.clone(), cx);
+                        window.dispatch_event(
+                            PlatformInput::KeyUp(KeyUpEvent { keystroke: ks }),
+                            cx,
+                        );
+                    })
+                    .unwrap();
+                for _ in 0..10 {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(15))
+                        .await;
+                }
+                cx.update(|cx| {
+                    assert!(main_view.read(cx).detached_compare.is_none());
+                    assert!(cmp2_weak.upgrade().is_none());
+                    assert_eq!(ws_entity.read(cx).compare_mode(), ProfileCompareMode::Hidden);
+                });
+
+                // (c) Reopen CompareWindow 3 + stale window_closed notification ignored!
+                for _ in 0..2 {
+                    main_win
+                        .update(cx, |_, _, cx| {
+                            main_view.update(cx, |m, cx| m.open_compare_window(cx));
+                        })
+                        .unwrap();
+                    for _ in 0..20 {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(15))
+                            .await;
+                        if main_view.read_with(cx, |m, _| m.detached_compare.is_some()) {
+                            break;
+                        }
+                    }
+                    main_win
+                        .update(cx, |_, _, cx| {
+                            main_view.update(cx, |m, cx| m.close_detached_compare_window(cx));
+                        })
+                        .unwrap();
+                    for _ in 0..10 {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(15))
+                            .await;
+                    }
+                }
+                main_win
+                    .update(cx, |_, _, cx| {
+                        main_view.update(cx, |m, cx| m.open_compare_window(cx));
+                    })
+                    .unwrap();
+                for _ in 0..20 {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(15))
+                        .await;
+                    if main_view.read_with(cx, |m, _| m.detached_compare.is_some()) {
+                        break;
+                    }
+                }
+                let (cmp3_handle, cmp3_weak) = main_view.read_with(cx, |m, _| {
+                    let e = m.detached_compare.clone().expect("CompareWindow 3 open");
+                    (e.handle, e.view)
+                });
+                main_win
+                    .update(cx, |_, _, cx| {
+                        let ignored = main_view.update(cx, |m, cx| {
+                            m.handle_other_window_closed(cmp1_id, cx)
+                        });
+                        assert!(!ignored, "stale WindowId must not clear live CompareWindow 3");
+                        assert!(main_view.read(cx).detached_compare.is_some());
+                    })
+                    .unwrap();
+                println!("[AUD-94] OS close + Alt+F4 + weak-drop + 3-cycle reopen + stale WindowId PASS");
+
+                // (d) AUD-95: MainWindow IME composing blocks OS close, Alt+F4, and QuitApp.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let name_input = main_view.read(cx).name_input.clone();
+                        name_input.update(cx, |s, cx| {
+                            s.replace_and_mark_text_in_range(None, "しゅまどへんかん", None, window, cx);
+                        });
+                        let allowed = main_view.update(cx, |m, cx| {
+                            m.handle_os_close_request(window, cx)
+                        });
+                        assert!(!allowed, "AUD-95: MainWindow close must be blocked while composing");
+                        assert!(!ws_entity.read(cx).dirty());
+                        assert_eq!(ws_entity.read(cx).session().name_value(), Some(""));
+                        let fh = main_view.read(cx).focus_handle.clone();
+                        window.focus(&fh, cx);
+                        let ks = Keystroke::parse("alt-f4").unwrap();
+                        window.dispatch_keystroke(ks.clone(), cx);
+                        window.dispatch_event(
+                            PlatformInput::KeyUp(KeyUpEvent { keystroke: ks }),
+                            cx,
+                        );
+                    })
+                    .unwrap();
+                cx.update(|cx| {
+                    assert_eq!(cx.windows().len(), 2, "MainWindow must stay open during IME");
+                });
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let name_input = main_view.read(cx).name_input.clone();
+                        name_input.update(cx, |s, cx| {
+                            s.replace_and_mark_text_in_range(None, "", None, window, cx);
+                            s.unmark_text(window, cx);
+                        });
+                    })
+                    .unwrap();
+                main_win
+                    .update(cx, |_, _, cx| {
+                        assert!(!ws_entity.read(cx).is_ime_composing());
+                        assert!(!ws_entity.read(cx).dirty());
+                    })
+                    .unwrap();
+
+                // (e) AUD-95: CompareWindow IME composing blocks BOTH MainWindow close and CompareWindow Alt+F4!
+                cmp3_handle
+                    .update(cx, |_, window, cx| {
+                        let cmp_view = cmp3_weak.upgrade().expect("live CompareWindow 3");
+                        let left_area = cmp_view.read(cx).left_area.clone();
+                        left_area.update(cx, |s, cx| {
+                            s.replace_and_mark_text_in_range(None, "べつまどへんかん", None, window, cx);
+                        });
+                        let fh = cmp_view.read(cx).focus_handle.clone();
+                        window.focus(&fh, cx);
+                        let ks = Keystroke::parse("alt-f4").unwrap();
+                        window.dispatch_keystroke(ks.clone(), cx);
+                        window.dispatch_event(
+                            PlatformInput::KeyUp(KeyUpEvent { keystroke: ks }),
+                            cx,
+                        );
+                    })
+                    .unwrap();
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let allowed = main_view.update(cx, |m, cx| {
+                            m.handle_os_close_request(window, cx)
+                        });
+                        assert!(!allowed, "AUD-95: MainWindow close must be blocked during CompareWindow IME");
+                    })
+                    .unwrap();
+                cmp3_handle
+                    .update(cx, |_, window, cx| {
+                        let cmp_view = cmp3_weak.upgrade().expect("live CompareWindow 3");
+                        let left_area = cmp_view.read(cx).left_area.clone();
+                        left_area.update(cx, |s, cx| {
+                            s.replace_and_mark_text_in_range(None, "", None, window, cx);
+                            s.unmark_text(window, cx);
+                        });
+                    })
+                    .unwrap();
+
+                // (f) Commit MainWindow IME -> single dirty edit -> confirm guard & cancel keep window open.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let name_input = main_view.read(cx).name_input.clone();
+                        name_input.update(cx, |s, cx| {
+                            s.replace_and_mark_text_in_range(None, "かくてい", None, window, cx);
+                        });
+                    })
+                    .unwrap();
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let name_input = main_view.read(cx).name_input.clone();
+                        name_input.update(cx, |s, cx| {
+                            s.replace_text_in_range(None, "確定名", window, cx);
+                        });
+                    })
+                    .unwrap();
+                main_win
+                    .update(cx, |_, window, cx| {
+                        assert!(ws_entity.read(cx).dirty());
+                        assert_eq!(
+                            main_view.read(cx).evaluate_close_request(cx),
+                            CloseRequestDecision::ConfirmUnsavedDiscard
+                        );
+                        main_view.update(cx, |m, _| assert!(m.close_guard.begin_unsaved_confirm()));
+                        assert_eq!(
+                            main_view.read(cx).evaluate_close_request(cx),
+                            CloseRequestDecision::IgnoreDuplicateInFlight
+                        );
+                        let proceeded = main_view.update(cx, |m, cx| {
+                            m.apply_unsaved_close_confirmation(false, window, cx)
+                        });
+                        assert!(!proceeded);
+                        assert_eq!(
+                            ws_entity.read(cx).session().name_value(),
+                            Some("確定名")
+                        );
+                        // Undo single commit -> clean -> close allowed.
+                        ws_entity.update(cx, |w, cx| {
+                            assert!(w.undo().unwrap());
+                            assert!(!w.dirty());
+                            cx.notify();
+                        });
+                    })
+                    .unwrap();
+                println!("[AUD-95] real-window Main/Compare IME close guard + confirm cancel + single undo PASS");
+
+                // (g) AUD-94: Closing MainWindow while CompareWindow 3 is open MUST also close CompareWindow 3!
+                let cmp3_id = main_view
+                    .read_with(cx, |m, _| m.detached_compare.as_ref().map(|e| e.window_id))
+                    .expect("CompareWindow 3 id");
+                let main_id = main_win.window_id();
+                let main_closed = std::rc::Rc::new(std::cell::Cell::new(false));
+                let cmp3_closed = std::rc::Rc::new(std::cell::Cell::new(false));
+                let mc_flag = main_closed.clone();
+                let c3_flag = cmp3_closed.clone();
+                let completed_on_close = completed_ref.clone();
+                let sub = cx.update(|cx| {
+                    cx.on_window_closed(move |_, wid| {
+                        if wid == main_id {
+                            mc_flag.set(true);
+                        } else if wid == cmp3_id {
+                            c3_flag.set(true);
+                        }
+                        if mc_flag.get() && c3_flag.get() {
+                            println!("[AUD-94] MainWindow close cascade closes live CompareWindow PASS");
+                            completed_on_close.set(true);
+                        }
+                    })
+                });
+                main_win
+                    .update(cx, |_, window, _| window.remove_window())
+                    .unwrap();
+                for _ in 0..15 {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(15))
+                        .await;
+                    if main_closed.get() && cmp3_closed.get() {
+                        break;
+                    }
+                }
+                drop(sub);
+                assert!(main_closed.get(), "MainWindow must close");
+                assert!(
+                    cmp3_closed.get(),
+                    "AUD-94: closing MainWindow must close live CompareWindow (no orphan window)"
+                );
+                cx.update(|cx| {
+                    assert!(cx.windows().is_empty());
+                    assert!(cmp3_weak.upgrade().is_none());
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+
+        assert!(completed.get(), "AUD-94/95 real-window test must complete");
         let _ = fs::remove_dir_all(&dir);
     }
 }

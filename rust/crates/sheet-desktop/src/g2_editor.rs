@@ -61,6 +61,86 @@ pub enum ImeCompositionSource {
     ModelDirect,
 }
 
+/// Decision returned when evaluating a main-window close or app-quit request (AUD-95).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseRequestDecision {
+    /// Safe to close immediately (not composing IME, and either clean or discard explicitly confirmed).
+    AllowClose,
+    /// Blocked because IME composition is active (in MainWindow or CompareWindow).
+    /// Never implicitly commits or discards uncommitted preedit.
+    BlockImeComposing,
+    /// Blocked pending explicit user confirmation because unsaved edits exist (Discard vs Cancel).
+    ConfirmUnsavedDiscard,
+    /// Ignored duplicate/re-entrant close request while a confirmation prompt is already open.
+    IgnoreDuplicateInFlight,
+}
+
+/// Re-entrancy-safe close guard state for `MainWindow` (AUD-95).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct MainCloseGuardState {
+    confirm_in_flight: bool,
+    discard_confirmed: bool,
+}
+
+impl MainCloseGuardState {
+    pub const fn new() -> Self {
+        Self {
+            confirm_in_flight: false,
+            discard_confirmed: false,
+        }
+    }
+
+    pub const fn is_confirm_in_flight(&self) -> bool {
+        self.confirm_in_flight
+    }
+
+    /// Evaluates whether a close or quit request may proceed.
+    /// IME composition always takes precedence over unsaved-discard prompts and confirmed flags.
+    pub const fn evaluate(&self, is_ime_composing: bool, is_dirty: bool) -> CloseRequestDecision {
+        if is_ime_composing {
+            return CloseRequestDecision::BlockImeComposing;
+        }
+        if self.discard_confirmed {
+            return CloseRequestDecision::AllowClose;
+        }
+        if self.confirm_in_flight {
+            return CloseRequestDecision::IgnoreDuplicateInFlight;
+        }
+        if is_dirty {
+            return CloseRequestDecision::ConfirmUnsavedDiscard;
+        }
+        CloseRequestDecision::AllowClose
+    }
+
+    /// Marks an unsaved-discard confirmation prompt as in flight to prevent re-entrant prompts.
+    pub fn begin_unsaved_confirm(&mut self) -> bool {
+        if self.confirm_in_flight {
+            return false;
+        }
+        self.confirm_in_flight = true;
+        true
+    }
+
+    /// Resolves an in-flight unsaved-discard prompt. If IME composition started before confirmation
+    /// returned, closing remains blocked and `discard_confirmed` stays `false`.
+    pub fn resolve_unsaved_confirm(&mut self, discard: bool, is_ime_composing: bool) -> bool {
+        self.confirm_in_flight = false;
+        if discard && !is_ime_composing {
+            self.discard_confirmed = true;
+            true
+        } else {
+            self.discard_confirmed = false;
+            false
+        }
+    }
+
+    /// Resets transient confirmation flags (e.g., when attaching a new sheet workspace).
+    pub fn reset(&mut self) {
+        self.confirm_in_flight = false;
+        self.discard_confirmed = false;
+    }
+}
+
 /// Single-source-of-truth workspace for one open character sheet, shared by both `MainWindow`
 /// and any detached non-modal `CompareWindow` (ADR 0016).
 pub struct SheetWorkspace {
@@ -174,6 +254,10 @@ impl SheetWorkspace {
         self.detached_window_token
     }
 
+    pub fn is_current_detached_token(&self, token: u64) -> bool {
+        self.detached_window_token == Some(token)
+    }
+
     pub fn is_detached_open_or_opening(&self) -> bool {
         self.opening_detached || self.detached_window_token.is_some()
     }
@@ -269,7 +353,9 @@ impl SheetWorkspace {
 
     /// Records closure of the detached window identified by `token`.
     /// Stale close notifications from an older window token are ignored so they cannot clear a newer
-    /// window's `DetachedWindow` state (AUD-92).
+    /// window's `DetachedWindow` state (AUD-92 / AUD-94). If the closing detached window still owned
+    /// an active IME lock (`DetachedLeft` / `DetachedRight`), that lock is cleared without modifying
+    /// `Session` or Undo/Redo history.
     pub fn on_detached_compare_closed(&mut self, token: u64) -> bool {
         if self.detached_window_token != Some(token) {
             return false;
@@ -278,7 +364,90 @@ impl SheetWorkspace {
         if self.compare_mode == ProfileCompareMode::DetachedWindow {
             self.compare_mode = ProfileCompareMode::Hidden;
         }
+        if matches!(
+            self.active_ime_lock,
+            Some((
+                ImeCompositionSource::DetachedLeft | ImeCompositionSource::DetachedRight,
+                _
+            ))
+        ) {
+            self.active_ime_lock = None;
+            self.ime_composing = false;
+            self.ime_preedit.clear();
+        }
         true
+    }
+
+    /// Starts an IME lock only if `token` matches the currently live detached compare window (AUD-94).
+    pub fn begin_ime_for_detached_token(
+        &mut self,
+        token: u64,
+        source: ImeCompositionSource,
+        target: ImeEditTarget,
+        preedit: impl Into<String>,
+    ) -> bool {
+        if !self.is_current_detached_token(token) {
+            return false;
+        }
+        self.begin_ime_for_target(source, target, preedit);
+        true
+    }
+
+    /// Ends an IME lock only if `token` matches the currently live detached compare window (AUD-94).
+    pub fn end_ime_for_detached_token(
+        &mut self,
+        token: u64,
+        source: ImeCompositionSource,
+    ) -> Option<ImeEditTarget> {
+        if !self.is_current_detached_token(token) {
+            return None;
+        }
+        self.end_ime_for_source(source)
+    }
+
+    /// Commits a finished IME composition only if `token` matches the currently live detached compare window (AUD-94).
+    pub fn commit_ime_for_detached_token(
+        &mut self,
+        token: u64,
+        source: ImeCompositionSource,
+        target: ImeEditTarget,
+        committed_value: impl Into<String>,
+    ) -> Result<bool, AppError> {
+        if !self.is_current_detached_token(token) {
+            return Ok(false);
+        }
+        self.commit_ime_target_edit(source, target, committed_value)?;
+        Ok(true)
+    }
+
+    /// Edits a profile field only if `token` matches the currently live detached compare window (AUD-94).
+    pub fn edit_profile_field_for_detached_token(
+        &mut self,
+        token: u64,
+        field: ProfileField,
+        new_value: impl Into<String>,
+    ) -> Result<bool, AppError> {
+        if !self.is_current_detached_token(token) {
+            return Ok(false);
+        }
+        self.edit_profile_field(field, new_value)?;
+        Ok(true)
+    }
+
+    /// Executes Undo only if `token` matches the currently live detached compare window (AUD-94).
+    pub fn undo_for_detached_token(&mut self, token: u64) -> Result<bool, AppError> {
+        if !self.is_current_detached_token(token) {
+            return Ok(false);
+        }
+        self.undo()
+    }
+
+    /// Executes Redo only if `token` matches the currently live detached compare window (AUD-94).
+    pub fn redo_for_detached_token(&mut self, token: u64) -> Result<bool, AppError> {
+        if !self.is_current_detached_token(token) {
+            return Ok(false);
+        }
+        self.redo()
     }
 
     /// Model-level helper for synchronous unit tests: reserves and immediately finishes a detached
@@ -1108,6 +1277,249 @@ mod tests {
         assert!(ws.redo().unwrap());
         assert_eq!(ws.session().name_reading_value(), Some("しろがね はなこ"));
         assert!(ws.dirty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn aud_94_compare_window_lifecycle_stale_events_and_rapid_toggle() {
+        let dir = temp_dir("aud94-lifecycle");
+        let ops = WindowsSaveOps;
+        let path = dir.join("sheet.html");
+        let html =
+            Session::create_blank_sheet_html(DEFAULT_MINIMAL_WEBP_ICON, &blank_inputs("aud94"))
+                .unwrap();
+        fs::write(&path, &html).unwrap();
+        let orig_sha = Sha256Digest::of(&html);
+
+        let mut ws = SheetWorkspace::open_file(&path, ProcessSaveGate::new(), &ops).unwrap();
+
+        // 1. Rapid open/close cycles keep monotonic tokens and reject duplicate open.
+        let tok1 = ws.begin_open_detached_compare().expect("open tok1");
+        assert!(ws.begin_open_detached_compare().is_none());
+        assert!(ws.finish_open_detached_compare(tok1));
+        assert!(ws.is_current_detached_token(tok1));
+        assert_eq!(ws.compare_mode(), ProfileCompareMode::DetachedWindow);
+        ws.edit_profile_field_for_detached_token(tok1, ProfileField::BasicSettings, "第1世代編集")
+            .unwrap();
+        assert!(ws.on_detached_compare_closed(tok1));
+        assert_eq!(ws.compare_mode(), ProfileCompareMode::Hidden);
+        assert_eq!(ws.detached_window_token(), None);
+
+        // 2. Reopen produces a strictly newer token; edits & Undo/Redo remain intact.
+        let tok2 = ws.begin_open_detached_compare().expect("reopen tok2");
+        assert_ne!(tok1, tok2);
+        assert!(ws.finish_open_detached_compare(tok2));
+        assert!(ws.is_current_detached_token(tok2));
+        assert_eq!(
+            ws.session().profile_value(ProfileField::BasicSettings),
+            Some("第1世代編集")
+        );
+
+        // 3. Delayed events carrying stale tok1 MUST NOT affect tok2, Session, or IME lock!
+        let gen_before_stale = ws.generation();
+        assert!(!ws.on_detached_compare_closed(tok1));
+        assert!(ws.is_current_detached_token(tok2));
+        assert_eq!(ws.compare_mode(), ProfileCompareMode::DetachedWindow);
+        assert!(
+            !ws.edit_profile_field_for_detached_token(
+                tok1,
+                ProfileField::BasicSettings,
+                "古い世代の遅延書込"
+            )
+            .unwrap()
+        );
+        assert!(!ws.begin_ime_for_detached_token(
+            tok1,
+            ImeCompositionSource::DetachedLeft,
+            ImeEditTarget::Profile(ProfileField::BasicSettings),
+            "ちえん",
+        ));
+        assert!(!ws.is_ime_composing());
+        assert!(
+            !ws.commit_ime_for_detached_token(
+                tok1,
+                ImeCompositionSource::DetachedLeft,
+                ImeEditTarget::Profile(ProfileField::BasicSettings),
+                "古いIME確定",
+            )
+            .unwrap()
+        );
+        assert!(
+            ws.end_ime_for_detached_token(tok1, ImeCompositionSource::DetachedLeft)
+                .is_none()
+        );
+        assert!(!ws.undo_for_detached_token(tok1).unwrap());
+        assert!(!ws.redo_for_detached_token(tok1).unwrap());
+        assert_eq!(ws.generation(), gen_before_stale);
+        assert_eq!(
+            ws.session().profile_value(ProfileField::BasicSettings),
+            Some("第1世代編集")
+        );
+
+        // 4. Unexpected close while tok2 owns a DetachedLeft IME lock clears the lock cleanly
+        //    without committing preedit or mutating Session/Undo history.
+        assert!(ws.begin_ime_for_detached_token(
+            tok2,
+            ImeCompositionSource::DetachedLeft,
+            ImeEditTarget::Profile(ProfileField::Appearance),
+            "みかくてい",
+        ));
+        assert!(ws.is_ime_composing());
+        assert!(ws.on_detached_compare_closed(tok2));
+        assert!(!ws.is_ime_composing());
+        assert_eq!(ws.active_ime_lock(), None);
+        assert_eq!(ws.compare_mode(), ProfileCompareMode::Hidden);
+        assert_eq!(ws.generation(), gen_before_stale);
+        assert_eq!(
+            ws.session().profile_value(ProfileField::Appearance),
+            Some("")
+        );
+
+        // 5. Reopen tok3 and verify shared Undo/Redo & untouched original file bytes.
+        let tok3 = ws.begin_open_detached_compare().expect("reopen tok3");
+        assert!(ws.finish_open_detached_compare(tok3));
+        assert!(ws.undo_for_detached_token(tok3).unwrap());
+        assert!(!ws.dirty());
+        assert!(ws.redo_for_detached_token(tok3).unwrap());
+        assert!(ws.dirty());
+        assert_eq!(Sha256Digest::of(&fs::read(&path).unwrap()), orig_sha);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn aud_95_main_close_guard_ime_unsaved_and_reentrancy() {
+        let dir = temp_dir("aud95-close-guard");
+        let ops = WindowsSaveOps;
+        let path = dir.join("sheet.html");
+        let html =
+            Session::create_blank_sheet_html(DEFAULT_MINIMAL_WEBP_ICON, &blank_inputs("aud95"))
+                .unwrap();
+        fs::write(&path, &html).unwrap();
+
+        let mut ws = SheetWorkspace::open_file(&path, ProcessSaveGate::new(), &ops).unwrap();
+        let mut guard = MainCloseGuardState::new();
+
+        // Clean & not composing -> AllowClose.
+        assert_eq!(
+            guard.evaluate(ws.is_ime_composing(), ws.dirty()),
+            CloseRequestDecision::AllowClose
+        );
+
+        // 1–3. MainWindow IME composing (close button / Alt+F4 / app quit all consult guard) -> blocked!
+        ws.begin_ime_for_target(
+            ImeCompositionSource::MainName,
+            ImeEditTarget::Name,
+            "なまえ",
+        );
+        assert_eq!(
+            guard.evaluate(ws.is_ime_composing(), ws.dirty()),
+            CloseRequestDecision::BlockImeComposing
+        );
+        // Cancel IME -> clean -> AllowClose (zero history added).
+        ws.end_ime_for_source(ImeCompositionSource::MainName);
+        assert!(!ws.dirty());
+        assert_eq!(
+            guard.evaluate(ws.is_ime_composing(), ws.dirty()),
+            CloseRequestDecision::AllowClose
+        );
+
+        // 4. CompareWindow IME composing -> MainWindow close also blocked!
+        let tok = ws.begin_open_detached_compare().unwrap();
+        assert!(ws.finish_open_detached_compare(tok));
+        assert!(ws.begin_ime_for_detached_token(
+            tok,
+            ImeCompositionSource::DetachedLeft,
+            ImeEditTarget::Profile(ProfileField::BasicSettings),
+            "べつまどへんかん",
+        ));
+        assert_eq!(
+            guard.evaluate(ws.is_ime_composing(), ws.dirty()),
+            CloseRequestDecision::BlockImeComposing
+        );
+        assert!(!ws.can_close_or_switch_context());
+        // Cancel CompareWindow IME -> clean -> AllowClose.
+        ws.end_ime_for_detached_token(tok, ImeCompositionSource::DetachedLeft);
+        assert!(!ws.dirty());
+        assert_eq!(
+            guard.evaluate(ws.is_ime_composing(), ws.dirty()),
+            CloseRequestDecision::AllowClose
+        );
+
+        // 5–6. Right after IME commit -> single history entry (dirty=true) -> ConfirmUnsavedDiscard.
+        ws.begin_ime_for_target(
+            ImeCompositionSource::MainName,
+            ImeEditTarget::Name,
+            "ゆうしゃ",
+        );
+        ws.commit_ime_target_edit(ImeCompositionSource::MainName, ImeEditTarget::Name, "勇者")
+            .unwrap();
+        assert!(ws.dirty());
+        assert_eq!(
+            guard.evaluate(ws.is_ime_composing(), ws.dirty()),
+            CloseRequestDecision::ConfirmUnsavedDiscard
+        );
+
+        // 7. Unsaved edits + IME coexisting -> BlockImeComposing takes priority over discard prompt!
+        ws.begin_ime_for_target(
+            ImeCompositionSource::MainProfile,
+            ImeEditTarget::Profile(ProfileField::BasicSettings),
+            "ついきちゅう",
+        );
+        assert_eq!(
+            guard.evaluate(ws.is_ime_composing(), ws.dirty()),
+            CloseRequestDecision::BlockImeComposing
+        );
+        // Even if discard confirmation returns while composing, close remains blocked!
+        assert!(guard.begin_unsaved_confirm());
+        assert!(!guard.resolve_unsaved_confirm(true, ws.is_ime_composing()));
+        assert_eq!(
+            guard.evaluate(ws.is_ime_composing(), ws.dirty()),
+            CloseRequestDecision::BlockImeComposing
+        );
+        ws.end_ime_for_source(ImeCompositionSource::MainProfile);
+        assert!(ws.dirty());
+
+        // 8. Rapid consecutive close requests -> IgnoreDuplicateInFlight (no recursive prompt).
+        assert_eq!(
+            guard.evaluate(ws.is_ime_composing(), ws.dirty()),
+            CloseRequestDecision::ConfirmUnsavedDiscard
+        );
+        assert!(guard.begin_unsaved_confirm());
+        assert!(guard.is_confirm_in_flight());
+        assert!(!guard.begin_unsaved_confirm());
+        assert_eq!(
+            guard.evaluate(ws.is_ime_composing(), ws.dirty()),
+            CloseRequestDecision::IgnoreDuplicateInFlight
+        );
+        // Cancel keeps window open and edits intact.
+        assert!(!guard.resolve_unsaved_confirm(false, ws.is_ime_composing()));
+        assert!(!guard.is_confirm_in_flight());
+        assert_eq!(
+            guard.evaluate(ws.is_ime_composing(), ws.dirty()),
+            CloseRequestDecision::ConfirmUnsavedDiscard
+        );
+        // Explicit discard allows close once; reset clears flag for next workspace.
+        assert!(guard.begin_unsaved_confirm());
+        assert!(guard.resolve_unsaved_confirm(true, ws.is_ime_composing()));
+        assert_eq!(
+            guard.evaluate(ws.is_ime_composing(), ws.dirty()),
+            CloseRequestDecision::AllowClose
+        );
+        guard.reset();
+        assert_eq!(
+            guard.evaluate(ws.is_ime_composing(), ws.dirty()),
+            CloseRequestDecision::ConfirmUnsavedDiscard
+        );
+
+        // Single Undo clears the single IME commit cleanly.
+        assert!(ws.undo().unwrap());
+        assert!(!ws.dirty());
+        assert_eq!(
+            guard.evaluate(ws.is_ime_composing(), ws.dirty()),
+            CloseRequestDecision::AllowClose
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -269,7 +269,7 @@ jobs:
               }
               $s5GroupsLine = ($s5Pairs -join ', ')
               $r4Pairs = @()
-              foreach ($g in 'R4-INIT','R4-G1','R4-G2','V3-NR') {
+              foreach ($g in 'R4-INIT','R4-G1','R4-G2','V3-NR','R4-G3-INIT') {
                 $st = $ts.groups.$g
                 if (-not $st) { $st = '結果取得不能' }
                 $r4Pairs += "$g=$st"

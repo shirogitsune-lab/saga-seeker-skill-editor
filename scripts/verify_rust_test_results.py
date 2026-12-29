@@ -143,6 +143,11 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "nr_07_new_sheet_and_markdown_roundtrip_with_and_without_name_reading",
         "nr_08_windows_web_roundtrip_and_fixture_parity",
     ),
+    "R4-G3-INIT": (
+        "g2_editor::tests::aud_94_compare_window_lifecycle_stale_events_and_rapid_toggle",
+        "g2_editor::tests::aud_95_main_close_guard_ime_unsaved_and_reentrancy",
+        "tests::aud_94_95_real_window_compare_lifecycle_and_ime_close_guard",
+    ),
 }
 
 S1_GROUPS = ("S1-01", "S1-02", "S1-03", "S1-04", "S1-05", "S1-06", "S1-07")
@@ -165,7 +170,7 @@ S2_GROUPS = (
 S3_GROUPS = ("S3-01", "S3-03", "S3-04", "S3-05", "S3-06", "S3-07", "S3-08", "S3-09")
 S4_GROUPS = ("S4-01", "S4-02", "S4-03", "S4-04", "S4-05")
 S5_GROUPS = ("S5-01", "S5-02", "S5-03")
-R4_GROUPS = ("R4-INIT", "R4-G1", "R4-G2", "V3-NR")
+R4_GROUPS = ("R4-INIT", "R4-G1", "R4-G2", "V3-NR", "R4-G3-INIT")
 
 REQUIRED_COMPILE_FAIL_DOCTESTS = 3
 DOCTEST_COMPILE_FAIL_RE = re.compile(
@@ -416,6 +421,9 @@ def run_self_test() -> int:
         ("nr_06_name_reading_recovery", "V3-NR"),
         ("nr_07_new_sheet_and_markdown", "V3-NR"),
         ("nr_08_windows_web_roundtrip", "V3-NR"),
+        ("aud_94_compare_window_lifecycle", "R4-G3-INIT"),
+        ("aud_95_main_close_guard", "R4-G3-INIT"),
+        ("aud_94_95_real_window_compare", "R4-G3-INIT"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -424,7 +432,7 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (38/38 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (41/41 cases passed)")
     return 0
 
 

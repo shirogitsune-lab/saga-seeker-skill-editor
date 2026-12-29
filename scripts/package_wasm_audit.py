@@ -938,6 +938,246 @@ def verify_publish_dir_and_sums(pub_dir: Path, expected_hashed_files: tuple[str,
     return errs
 
 
+def _expected_summary_metadata() -> tuple[list[str], dict[str, int]]:
+    return (
+        list(REQUIRED_BROWSERS),
+        {b: len(REQUIRED_CHECK_IDS_BY_BROWSER[b]) for b in REQUIRED_BROWSERS},
+    )
+
+
+def _validate_exact_check_counts(label: str, actual: Any, expected: dict[str, int]) -> list[str]:
+    if not isinstance(actual, dict):
+        return [f"{label}: checkCounts must be an object"]
+    if set(actual.keys()) != set(VALID_CHECK_STATUSES):
+        return [f"{label}: checkCounts keys mismatch ({sorted(actual.keys())})"]
+    errs: list[str] = []
+    for k in VALID_CHECK_STATUSES:
+        v = actual.get(k)
+        if not _is_exact_int(v):
+            errs.append(f"{label}: checkCounts.{k} must be int (got {type(v).__name__})")
+        elif v != expected[k]:
+            errs.append(f"{label}: checkCounts.{k}={v} contradicts re-validated count {expected[k]}")
+    return errs
+
+
+def _validate_exact_comparison_block(
+    label: str,
+    actual: Any,
+    expected: dict[str, Any] | None,
+    *,
+    required: bool,
+) -> list[str]:
+    if expected is None:
+        if required:
+            return [f"{label}: missing required comparison block"]
+        if actual is not None:
+            return [f"{label}: expected null comparison block, got {type(actual).__name__}"]
+        return []
+    if not isinstance(actual, dict):
+        return [f"{label}: missing or non-object comparison block"]
+    exp_keys = {"windowsBytes", "webBytes", "windowsSha256", "webSha256", "byteIdentical"}
+    if set(actual.keys()) != exp_keys:
+        return [f"{label}: comparison block keys mismatch ({sorted(actual.keys())})"]
+    errs: list[str] = []
+    wb = actual.get("windowsBytes")
+    if not _is_pos_int(wb):
+        errs.append(f"{label}: windowsBytes must be positive int (got {type(wb).__name__})")
+    elif wb != expected["windowsBytes"]:
+        errs.append(f"{label}: windowsBytes={wb} contradicts re-validated {expected['windowsBytes']}")
+    xb = actual.get("webBytes")
+    if not _is_pos_int(xb):
+        errs.append(f"{label}: webBytes must be positive int (got {type(xb).__name__})")
+    elif xb != expected["webBytes"]:
+        errs.append(f"{label}: webBytes={xb} contradicts re-validated {expected['webBytes']}")
+    ws = actual.get("windowsSha256")
+    if not _is_sha256(ws):
+        errs.append(f"{label}: windowsSha256 must be 64-hex string")
+    elif ws.upper() != expected["windowsSha256"].upper():
+        errs.append(f"{label}: windowsSha256 contradicts re-validated report")
+    xs = actual.get("webSha256")
+    if not _is_sha256(xs):
+        errs.append(f"{label}: webSha256 must be 64-hex string")
+    elif xs.upper() != expected["webSha256"].upper():
+        errs.append(f"{label}: webSha256 contradicts re-validated report")
+    ident = actual.get("byteIdentical")
+    if type(ident) is not bool:
+        errs.append(f"{label}: byteIdentical must be bool (got {type(ident).__name__})")
+    elif ident is not expected["byteIdentical"]:
+        errs.append(f"{label}: byteIdentical={ident} contradicts re-validated {expected['byteIdentical']}")
+    return errs
+
+
+def _validate_summary_against_revalidated(
+    summary: dict[str, Any],
+    reval_browsers: dict[str, dict[str, Any]],
+    expected_commit_sha: str,
+    expected_env_label: str,
+) -> list[str]:
+    errors: list[str] = []
+    exp_req_browsers, exp_req_counts = _expected_summary_metadata()
+
+    sv = summary.get("schemaVersion")
+    if not _is_exact_int(sv) or sv not in SUPPORTED_SCHEMA_VERSIONS:
+        errors.append(f"summary unsupported schemaVersion ({sv!r})")
+    if not isinstance(summary.get("commitSha"), str) or summary.get("commitSha") != expected_commit_sha:
+        errors.append(
+            f"summary commitSha mismatch (got={summary.get('commitSha')!r}, expected={expected_commit_sha!r})"
+        )
+    if (
+        not isinstance(summary.get("executionEnvironment"), str)
+        or summary.get("executionEnvironment") != expected_env_label
+    ):
+        errors.append(
+            f"summary executionEnvironment mismatch (got={summary.get('executionEnvironment')!r}, expected={expected_env_label!r})"
+        )
+    if not isinstance(summary.get("buildOutcome"), str) or summary.get("buildOutcome") != "success":
+        errors.append(f"summary buildOutcome is not success ({summary.get('buildOutcome')!r})")
+    ce = summary.get("chromiumExitCode")
+    if not _is_exact_int(ce) or ce != 0:
+        errors.append(f"summary chromiumExitCode is not int 0 ({ce!r})")
+    fe = summary.get("firefoxExitCode")
+    if not _is_exact_int(fe) or fe != 0:
+        errors.append(f"summary firefoxExitCode is not int 0 ({fe!r})")
+    if not isinstance(summary.get("artifactLayout"), str) or summary.get("artifactLayout") != "normal":
+        errors.append(f"summary artifactLayout is not normal ({summary.get('artifactLayout')!r})")
+    ehf = summary.get("expectedHashedFiles")
+    if (
+        not isinstance(ehf, list)
+        or any(not isinstance(x, str) for x in ehf)
+        or ehf != list(HASHED_PUBLIC_FILES_NORMAL)
+    ):
+        errors.append("summary expectedHashedFiles does not match normal allowlist")
+    op = summary.get("overallPassed")
+    if type(op) is not bool or op is not True:
+        errors.append(
+            f"overallPassed is not bool true (got={op!r}, overallStatus={summary.get('overallStatus')}, "
+            f"chromiumExit={ce}, firefoxExit={fe})"
+        )
+    if not isinstance(summary.get("overallStatus"), str) or summary.get("overallStatus") != "PASS":
+        errors.append(f"summary overallStatus is not PASS ({summary.get('overallStatus')!r})")
+    ie = summary.get("integrityErrors")
+    if not isinstance(ie, list) or any(not isinstance(x, str) for x in ie) or len(ie) != 0:
+        errors.append(f"summary integrityErrors invalid or non-empty: {ie!r}")
+
+    # AUD-105: top-level requiredBrowsers and requiredCheckCountsByBrowser.
+    if "requiredBrowsers" not in summary:
+        errors.append("summary missing requiredBrowsers")
+    else:
+        rb_list = summary.get("requiredBrowsers")
+        if not isinstance(rb_list, list) or any(not isinstance(x, str) for x in rb_list):
+            errors.append(f"summary requiredBrowsers must be array of strings ({rb_list!r})")
+        elif len(rb_list) != len(set(rb_list)):
+            errors.append(f"summary requiredBrowsers contains duplicates ({rb_list!r})")
+        elif rb_list != exp_req_browsers:
+            errors.append(
+                f"summary requiredBrowsers mismatch (got={rb_list!r}, expected={exp_req_browsers!r})"
+            )
+
+    if "requiredCheckCountsByBrowser" not in summary:
+        errors.append("summary missing requiredCheckCountsByBrowser")
+    else:
+        rcc = summary.get("requiredCheckCountsByBrowser")
+        if not isinstance(rcc, dict):
+            errors.append(f"summary requiredCheckCountsByBrowser must be object ({rcc!r})")
+        elif set(rcc.keys()) != set(exp_req_counts.keys()):
+            errors.append(
+                f"summary requiredCheckCountsByBrowser keys mismatch (got={sorted(rcc.keys())}, expected={sorted(exp_req_counts.keys())})"
+            )
+        else:
+            for b, exp_cnt in exp_req_counts.items():
+                got_cnt = rcc.get(b)
+                if not _is_exact_int(got_cnt):
+                    errors.append(
+                        f"summary requiredCheckCountsByBrowser.{b} must be int (got {type(got_cnt).__name__})"
+                    )
+                elif got_cnt != exp_cnt:
+                    errors.append(
+                        f"summary requiredCheckCountsByBrowser.{b}={got_cnt} contradicts expected {exp_cnt}"
+                    )
+
+    # AUD-105: per-browser strict type & value reconciliation.
+    sum_browsers = summary.get("browsers")
+    if not isinstance(sum_browsers, dict) or set(sum_browsers.keys()) != set(REQUIRED_BROWSERS):
+        errors.append("summary.browsers missing or contains unexpected browser keys")
+        return errors
+
+    for b in REQUIRED_BROWSERS:
+        sb = sum_browsers[b]
+        rb = reval_browsers[b]
+        if not isinstance(sb, dict):
+            errors.append(f"summary.browsers.{b} must be an object")
+            continue
+        if not isinstance(sb.get("browser"), str) or sb.get("browser") != b:
+            errors.append(f"summary.browsers.{b}.browser mismatch (got={sb.get('browser')!r}, expected={b!r})")
+        if not isinstance(sb.get("overallStatus"), str) or sb.get("overallStatus") != rb["overallStatus"]:
+            errors.append(
+                f"summary.browsers.{b}.overallStatus mismatch (got={sb.get('overallStatus')!r}, expected={rb['overallStatus']!r})"
+            )
+        sb_passed = sb.get("checksPassed")
+        if type(sb_passed) is not bool:
+            errors.append(
+                f"summary.browsers.{b}.checksPassed must be bool (got {type(sb_passed).__name__})"
+            )
+        elif sb_passed is not rb["checksPassed"]:
+            errors.append(
+                f"summary.browsers.{b}.checksPassed={sb_passed!r} contradicts re-validated {rb['checksPassed']!r}"
+            )
+        errors.extend(
+            _validate_exact_check_counts(
+                f"summary.browsers.{b}.checkCounts", sb.get("checkCounts"), rb["checkCounts"]
+            )
+        )
+        sb_exit = sb.get("exitCode")
+        if not _is_exact_int(sb_exit):
+            errors.append(
+                f"summary.browsers.{b}.exitCode must be int (got {type(sb_exit).__name__})"
+            )
+        elif sb_exit != rb["exitCode"]:
+            errors.append(
+                f"summary.browsers.{b}.exitCode={sb_exit} contradicts re-validated {rb['exitCode']}"
+            )
+        if "integrityErrors" not in sb:
+            errors.append(f"summary.browsers.{b} missing integrityErrors")
+        else:
+            sb_ie = sb.get("integrityErrors")
+            if not isinstance(sb_ie, list) or any(not isinstance(x, str) for x in sb_ie):
+                errors.append(f"summary.browsers.{b}.integrityErrors must be array of strings")
+            elif sb_ie != rb["integrityErrors"]:
+                errors.append(
+                    f"summary.browsers.{b}.integrityErrors contradicts re-validated report ({sb_ie!r})"
+                )
+        errors.extend(
+            _validate_exact_comparison_block(
+                f"summary.browsers.{b}.outputComparison",
+                sb.get("outputComparison"),
+                rb["outputComparison"],
+                required=True,
+            )
+        )
+        if b in CHROMIUM_REQUIRED_BROWSERS:
+            errors.extend(
+                _validate_exact_comparison_block(
+                    f"summary.browsers.{b}.uiInputComparison",
+                    sb.get("uiInputComparison"),
+                    rb["uiInputComparison"],
+                    required=True,
+                )
+            )
+        else:
+            errors.extend(
+                _validate_exact_comparison_block(
+                    f"summary.browsers.{b}.uiInputComparison",
+                    sb.get("uiInputComparison"),
+                    None,
+                    required=False,
+                )
+            )
+        if rb["overallStatus"] != "PASS" or rb["checksPassed"] is not True:
+            errors.append(f"required browser '{b}' did not pass re-validation")
+
+    return errors
+
+
 def package_audit(
     pub_dir: Path,
     commit_sha: str,
@@ -1047,6 +1287,7 @@ def package_audit(
     else:
         overall_status = "BLOCKED"
 
+    req_browsers_list, req_check_counts_map = _expected_summary_metadata()
     summary: dict[str, Any] = {
         "schemaVersion": 2,
         "commitSha": commit_sha,
@@ -1054,10 +1295,8 @@ def package_audit(
         "buildOutcome": build_outcome,
         "chromiumExitCode": chromium_exit,
         "firefoxExitCode": firefox_exit,
-        "requiredBrowsers": list(REQUIRED_BROWSERS),
-        "requiredCheckCountsByBrowser": {
-            b: len(REQUIRED_CHECK_IDS_BY_BROWSER[b]) for b in REQUIRED_BROWSERS
-        },
+        "requiredBrowsers": req_browsers_list,
+        "requiredCheckCountsByBrowser": req_check_counts_map,
         "artifactLayout": artifact_layout,
         "expectedHashedFiles": list(expected_hashed),
         "overallPassed": overall_passed,
@@ -1146,38 +1385,6 @@ def enforce_audit(
     ff_data = loaded["firefox-audit-report.json"]
     manifest_data = loaded["fixture_manifest.json"]
 
-    if summary.get("schemaVersion") not in SUPPORTED_SCHEMA_VERSIONS or not _is_exact_int(
-        summary.get("schemaVersion")
-    ):
-        errors.append(f"summary unsupported schemaVersion ({summary.get('schemaVersion')!r})")
-    if summary.get("commitSha") != expected_commit_sha:
-        errors.append(
-            f"summary commitSha mismatch (got={summary.get('commitSha')!r}, expected={expected_commit_sha!r})"
-        )
-    if summary.get("executionEnvironment") != expected_env_label:
-        errors.append(
-            f"summary executionEnvironment mismatch (got={summary.get('executionEnvironment')!r}, expected={expected_env_label!r})"
-        )
-    if summary.get("buildOutcome") != "success":
-        errors.append(f"summary buildOutcome is not success ({summary.get('buildOutcome')!r})")
-    if summary.get("chromiumExitCode") != 0 or not _is_exact_int(summary.get("chromiumExitCode")):
-        errors.append(f"summary chromiumExitCode is not 0 ({summary.get('chromiumExitCode')!r})")
-    if summary.get("firefoxExitCode") != 0 or not _is_exact_int(summary.get("firefoxExitCode")):
-        errors.append(f"summary firefoxExitCode is not 0 ({summary.get('firefoxExitCode')!r})")
-    if summary.get("artifactLayout") != "normal":
-        errors.append(f"summary artifactLayout is not normal ({summary.get('artifactLayout')!r})")
-    if summary.get("expectedHashedFiles") != list(HASHED_PUBLIC_FILES_NORMAL):
-        errors.append("summary expectedHashedFiles does not match normal allowlist")
-    if summary.get("overallPassed") is not True:
-        errors.append(
-            f"overallPassed is false (overallStatus={summary.get('overallStatus')}, "
-            f"chromiumExit={summary.get('chromiumExitCode')}, firefoxExit={summary.get('firefoxExitCode')})"
-        )
-    if summary.get("overallStatus") != "PASS":
-        errors.append(f"summary overallStatus is not PASS ({summary.get('overallStatus')!r})")
-    if summary.get("integrityErrors") != []:
-        errors.append(f"summary integrityErrors non-empty: {summary.get('integrityErrors')}")
-
     # Re-validate raw reports independently against caller-supplied expectations.
     reval_browsers, reval_errs = _validate_reports(
         chrom_data,
@@ -1190,25 +1397,11 @@ def enforce_audit(
         0,
     )
     errors.extend(reval_errs)
-
-    sum_browsers = summary.get("browsers")
-    if not isinstance(sum_browsers, dict) or set(sum_browsers.keys()) != set(REQUIRED_BROWSERS):
-        errors.append("summary.browsers missing or contains unexpected browser keys")
-    else:
-        for b in REQUIRED_BROWSERS:
-            sb = sum_browsers[b]
-            rb = reval_browsers[b]
-            if not isinstance(sb, dict):
-                errors.append(f"summary.browsers.{b} must be an object")
-                continue
-            if (
-                sb.get("overallStatus") != rb["overallStatus"]
-                or sb.get("checksPassed") != rb["checksPassed"]
-                or sb.get("checkCounts") != rb["checkCounts"]
-            ):
-                errors.append(f"summary.browsers.{b} contradicts re-validated report")
-            if rb["overallStatus"] != "PASS" or rb["checksPassed"] is not True:
-                errors.append(f"required browser '{b}' did not pass re-validation")
+    errors.extend(
+        _validate_summary_against_revalidated(
+            summary, reval_browsers, expected_commit_sha, expected_env_label
+        )
+    )
 
     return len(errors) == 0, errors
 
@@ -1577,9 +1770,45 @@ def run_self_test() -> int:
         assert v13 and len(list(dd13.iterdir())) == 0
         aud103_passed += 1
 
+        # ---- AUD-105 cases (14 independent summary-only tamper + regenerated SHA256SUMS.txt) ----
+        aud105_passed = 0
+
+        def expect_105_rejected(name: str, mut_fn: Any, expected_substr: str) -> None:
+            nonlocal aud105_passed
+            rr, dd = td / f"105_{name}_r", td / f"105_{name}_p"
+            _write_raw(rr, *_mk_passing_bundle(sha, env_label))
+            sm, vl = package_audit(dd, sha, env_label, "success", 0, 0, raw_dir=rr)
+            assert not vl and sm["overallPassed"], f"setup AUD-105 {name} failed: {vl}"
+            sp = dd / "wasm-verification-summary.json"
+            sum_obj = json.loads(sp.read_text(encoding="utf-8"))
+            mut_fn(sum_obj)
+            sp.write_text(json.dumps(sum_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            hash_lines = [f"{sha256_upper(dd / fn)}  {fn}" for fn in sorted(HASHED_PUBLIC_FILES_NORMAL)]
+            (dd / SUMS_FILENAME).write_text("\n".join(hash_lines) + "\n", encoding="utf-8")
+            ok, errs = enforce_audit(dd, sha, env_label)
+            assert not ok, f"AUD-105 {name} NOT rejected"
+            assert not any("SHA-256 mismatch" in e for e in errs), f"AUD-105 {name} fell back to hash mismatch: {errs}"
+            assert any(expected_substr in e for e in errs), f"AUD-105 {name} missing '{expected_substr}' in {errs}"
+            aud105_passed += 1
+
+        expect_105_rejected("ff_web_bytes", lambda s: s["browsers"]["firefox"]["outputComparison"].__setitem__("webBytes", 1), "webBytes")
+        expect_105_rejected("ff_req_check_count", lambda s: s["requiredCheckCountsByBrowser"].__setitem__("firefox", 0), "requiredCheckCountsByBrowser")
+        expect_105_rejected("ff_exit_code", lambda s: s["browsers"]["firefox"].__setitem__("exitCode", 1), "exitCode")
+        expect_105_rejected("checks_passed_int_1", lambda s: s["browsers"]["firefox"].__setitem__("checksPassed", 1), "checksPassed")
+        expect_105_rejected("check_counts_bool", lambda s: s["browsers"]["firefox"]["checkCounts"].__setitem__("FAIL", False), "checkCounts")
+        expect_105_rejected("required_browsers_missing", lambda s: s.__setitem__("requiredBrowsers", ["chrome", "edge"]), "requiredBrowsers")
+        expect_105_rejected("required_browsers_duplicate", lambda s: s.__setitem__("requiredBrowsers", ["chrome", "edge", "firefox", "firefox"]), "requiredBrowsers")
+        expect_105_rejected("req_check_counts_missing", lambda s: s.pop("requiredCheckCountsByBrowser", None), "requiredCheckCountsByBrowser")
+        expect_105_rejected("chrom_api_sha", lambda s: s["browsers"]["chrome"]["outputComparison"].__setitem__("webSha256", "F" * 64), "chrome.outputComparison")
+        expect_105_rejected("chrom_ui_sha", lambda s: s["browsers"]["chrome"]["uiInputComparison"].__setitem__("webSha256", "F" * 64), "chrome.uiInputComparison")
+        expect_105_rejected("byte_identical_tamper", lambda s: s["browsers"]["firefox"]["outputComparison"].__setitem__("byteIdentical", False), "byteIdentical")
+        expect_105_rejected("browser_integrity_errors", lambda s: s["browsers"]["firefox"].__setitem__("integrityErrors", ["injected"]), "integrityErrors")
+        expect_105_rejected("missing_comparison_block", lambda s: s["browsers"]["chrome"].__setitem__("uiInputComparison", None), "uiInputComparison")
+        expect_105_rejected("browser_id_mismatch", lambda s: s["browsers"]["firefox"].__setitem__("browser", "chrome"), "browser")
+
     print(
         f"PACKAGE_WASM_AUDIT_SELFTEST_OK "
-        f"(baseline={baseline_passed}/5, aud102={aud102_passed}/16, aud103={aud103_passed}/13, symlink_test_mode={symlink_mode})"
+        f"(baseline={baseline_passed}/5, aud102={aud102_passed}/16, aud103={aud103_passed}/13, aud105={aud105_passed}/14, symlink_test_mode={symlink_mode})"
     )
     return 0
 

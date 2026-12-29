@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Automated negative test suite + required-ID sync + workflow checker for AUD-99/100/101/102/103.
+"""Automated negative test suite + required-ID sync + workflow checker for AUD-99/100/101/102/103/104/105.
 
 Clearly separates each negative test assertion's PASS from the inspected target's non-zero exit code,
-and reports baseline 8-case counts separately from new AUD-102/AUD-103 CLI regression counts.
+and reports baseline 8-case counts separately from AUD-102/103/104/105 regression counts.
 
 Baseline cases (AUD-99/100, preserved):
   1. expected_html_1byte_tamper (Firefox & Chrome -> exit 1, nr08_windows_byte_parity=FAIL)
@@ -11,40 +11,28 @@ Baseline cases (AUD-99/100, preserved):
   4. bidi_exception (mock WebSocket BiDi returning exceptionDetails -> exit 1, saved, no {})
   5. missing_eval_result (mock WebSocket BiDi returning undefined -> exit 1, crossOriginIsolated=BLOCKED)
   6. missing_browser_executable (missing Firefox & missing Chrome w/ default edge -> exit 1, BLOCKED)
-  7. partial_browser_failure_preserves_evidence (package_wasm_audit keeps Chrome/Edge PASS + FF FAIL)
-  8. ci_failure_maintained_after_evidence_packaged (package_wasm_audit --enforce exits 1, keeps files)
+  7. partial_browser_failure_preserves_evidence (self-contained synthetic bundle: Chrome/Edge PASS + FF FAIL)
+  8. ci_failure_maintained_after_evidence_packaged (package_wasm_audit --enforce exits 1, keeps 5 files)
 
-AUD-102 CLI regression cases (synthetic bundle copied to temp dir; mutate -> package -> enforce):
-  - normal control (exit 0 / exit 0)
-  - Firefox checks empty
-  - Firefox svg_rejection removed
-  - commitSha mismatch in Firefox report
-  - commitSha mismatch in both reports (never adopted from reports)
-  - executionEnvironment mismatch
-  - unsupported schemaVersion (1)
-  - API parity contradiction (byteIdentical vs bytes/SHA)
-  - UI parity contradiction (byteIdenticalToWindows vs bytes/SHA)
-
-AUD-103 CLI regression cases (clean publish dir, allowlist, SHA256SUMS.txt, partial, privacy):
-  - SHA256SUMS.txt emptied
-  - SHA256SUMS.txt missing 1 line
-  - extra unlisted file added to pub_dir after packaging
-  - extra unlisted file placed in raw_dir BEFORE packaging (excluded, enforce PASS)
-  - unexpected subdirectory added to pub_dir after packaging
-  - hashed file modified after SHA256SUMS.txt generated
-  - build failure partial evidence (4 files without fixture_manifest.json; enforce FAIL keeps 4 files)
-  - privacy leak inside report / fixture_manifest.json (packager exit 1; pub_dir empty)
+AUD-102/103 CLI regression cases (8 + 8 + 1 control)
+AUD-104 regression cases (3 cases):
+  - same-origin real Chromium + aligned Firefox failure integration test
+  - mixed synthetic Chromium + real fixture_manifest.json rejected by AUD-102
+  - unaligned Firefox commitSha/executionEnvironment rejected by AUD-102
+AUD-105 CLI negative cases (14 cases):
+  - mutate ONLY wasm-verification-summary.json + regenerate SHA256SUMS.txt (NO package_audit rerun)
 
 Additional checks:
   - Required check ID sync check between JS verifiers and package_wasm_audit.py
   - Workflow trigger & structure check (rust-r0.yml manual-only; rust-product.yml uses --raw-dir/--pub-dir/--commit-sha/--env-label)
 
 Usage:
-  python scripts/test_wasm_audit_negative.py
+  python scripts/test_wasm_audit_negative.py [--verify-dir <dir>] [--real-raw-dir <dir>]
 """
 
 from __future__ import annotations
 
+import argparse
 import base64
 import hashlib
 import json
@@ -437,10 +425,284 @@ def run_aud102_103_cli_suite(td: Path, failures: list[str]) -> tuple[int, int, i
     return aud102_ok, aud102_total, aud103_ok, aud103_total, int(ok_ctrl)
 
 
+def _make_consistent_ff_failure(ff_obj: dict[str, Any], reason: str = "Simulated Firefox boot failure") -> dict[str, Any]:
+    """Mutate a synthetic Firefox report into a fully consistent FAIL state (AUD-104)."""
+    ff = json.loads(json.dumps(ff_obj))
+    ff["overallStatus"] = "FAIL"
+    ff["checksPassed"] = False
+    ff["checks"][0]["status"] = "FAIL"
+    ff["checks"][0]["actual"] = {"canvas": None, "stage": "waiting_window_ready", "timedOut": False}
+    ff["checks"][0]["detail"] = reason
+    for item in ff["checks"][2:]:
+        item["status"] = "BLOCKED"
+        item["actual"] = None
+        item["detail"] = f"Blocked by boot failure: {reason}"
+    ff["checkCounts"] = {"PASS": 1, "FAIL": 1, "BLOCKED": len(ff["checks"]) - 2, "SKIPPED": 0}
+    ff["failures"] = [f"gpui_boot_and_canvas: {reason}"]
+    ff["bootFailure"] = {
+        "kind": "gpui_graphics_unavailable",
+        "stage": "waiting_window_ready",
+        "reason": reason,
+        "exceptionDetails": None,
+    }
+    ff["outputComparison"] = None
+    ff["unexecutedReason"] = reason
+    return ff
+
+
+def run_aud104_regression_suite(
+    td: Path,
+    verify_dir: Path,
+    real_raw_dir: Path,
+    ff_installed: bool,
+    bad_site: Path | None,
+    failures: list[str],
+) -> tuple[int, int]:
+    """Verify AUD-104: same-origin real integration + mixed/unaligned rejections."""
+    passed = 0
+    total = 3
+
+    # 104a: Real same-origin Chromium + fixture_manifest.json + aligned Firefox failure report
+    raw_int = td / "aud104a_raw"
+    pub_int = td / "aud104a_pub"
+    raw_int.mkdir()
+    real_chrom_src = real_raw_dir / "browser-audit-report.json"
+    real_manifest_src = real_raw_dir / "fixture_manifest.json"
+    if real_chrom_src.is_file() and real_manifest_src.is_file():
+        chrom_obj = json.loads(real_chrom_src.read_text(encoding="utf-8"))
+        int_sha = str(chrom_obj.get("commitSha") or "")
+        int_env = str(chrom_obj.get("executionEnvironment") or "")
+        shutil.copyfile(real_chrom_src, raw_int / "browser-audit-report.json")
+        shutil.copyfile(real_manifest_src, raw_int / "fixture_manifest.json")
+        src_mode = "real-raw-dir"
+    else:
+        int_sha = "INTEGR104"
+        int_env = "integr-104"
+        p_chrom = run_cmd([
+            "node", str(CHROM_SCRIPT),
+            "--verify-dir", str(verify_dir),
+            "--commit-sha", int_sha,
+            "--env-label", int_env,
+            "--out-json", str(raw_int / "browser-audit-report.json"),
+        ])
+        if p_chrom.returncode != 0:
+            print(f"[AUD-104a] real_chromium_plus_ff_fail_integration: chrom_exit={p_chrom.returncode} assertion=FAIL")
+            failures.append("AUD-104a (fresh real Chromium run failed)")
+            int_sha = ""
+        manifest_fallback = verify_dir / "fixture_manifest.json"
+        if manifest_fallback.is_file():
+            shutil.copyfile(manifest_fallback, raw_int / "fixture_manifest.json")
+        src_mode = "fresh-local-chromium"
+
+    if int_sha and int_env and (raw_int / "fixture_manifest.json").is_file():
+        ff_int_path = raw_int / "firefox-audit-report.json"
+        if ff_installed and bad_site is not None:
+            run_cmd([
+                "node", str(FF_SCRIPT),
+                "--verify-dir", str(verify_dir),
+                "--site-root", str(bad_site),
+                "--boot-timeout-ms", "5000",
+                "--commit-sha", int_sha,
+                "--env-label", int_env,
+                "--out-json", str(ff_int_path),
+            ])
+        else:
+            srv_int = MockBidiServer("exception")
+            ws_int = srv_int.start()
+            try:
+                run_cmd([
+                    "node", str(FF_SCRIPT),
+                    "--verify-dir", str(verify_dir),
+                    "--bidi-ws-override", ws_int,
+                    "--commit-sha", int_sha,
+                    "--env-label", int_env,
+                    "--out-json", str(ff_int_path),
+                ])
+            finally:
+                srv_int.close()
+
+        p_pkg = run_cmd([
+            sys.executable, str(PACKAGER),
+            "--raw-dir", str(raw_int),
+            "--pub-dir", str(pub_int),
+            "--commit-sha", int_sha,
+            "--env-label", int_env,
+            "--build-outcome", "success",
+            "--chromium-exit", "0",
+            "--firefox-exit", "1",
+        ])
+        p_enf = run_cmd([
+            sys.executable, str(PACKAGER),
+            "--enforce",
+            "--pub-dir", str(pub_int),
+            "--commit-sha", int_sha,
+            "--env-label", int_env,
+        ])
+        sum_int = json.loads((pub_int / "wasm-verification-summary.json").read_text(encoding="utf-8")) if (pub_int / "wasm-verification-summary.json").is_file() else {}
+        files_int = sorted(f.name for f in pub_int.iterdir()) if pub_int.is_dir() else []
+        ok_int = (
+            p_pkg.returncode == 0
+            and p_enf.returncode != 0
+            and files_int == sorted((*pwa.HASHED_PUBLIC_FILES_NORMAL, pwa.SUMS_FILENAME))
+            and pwa.verify_publish_dir_and_sums(pub_int, pwa.HASHED_PUBLIC_FILES_NORMAL) == []
+            and sum_int.get("overallPassed") is False
+            and sum_int.get("integrityErrors") == []
+            and sum_int.get("browsers", {}).get("chrome", {}).get("overallStatus") == "PASS"
+            and sum_int.get("browsers", {}).get("edge", {}).get("overallStatus") == "PASS"
+            and sum_int.get("browsers", {}).get("firefox", {}).get("overallStatus") == "FAIL"
+        )
+        print(f"[AUD-104a] real_chromium_plus_ff_fail_integration ({src_mode}): pkg_exit={p_pkg.returncode} enf_exit={p_enf.returncode} assertion={'PASS' if ok_int else 'FAIL'}")
+        if ok_int:
+            passed += 1
+        else:
+            b_st = {b: sum_int.get("browsers", {}).get(b, {}).get("overallStatus") for b in ("chrome", "edge", "firefox")}
+            print(f"  diag: browsers={b_st} integrityErrors={sum_int.get('integrityErrors')}", file=sys.stderr)
+            failures.append("AUD-104a (real same-origin integration)")
+    elif "AUD-104a (fresh real Chromium run failed)" not in failures:
+        print("[AUD-104a] real_chromium_plus_ff_fail_integration: missing fixture_manifest.json assertion=FAIL")
+        failures.append("AUD-104a (missing fixture_manifest.json)")
+
+    # 104b: Mixed synthetic Chromium + real fixture_manifest.json MUST be rejected by AUD-102
+    raw_mix = td / "aud104b_raw"
+    pub_mix = td / "aud104b_pub"
+    c_mix, f_mix, _ = pwa._mk_passing_bundle("MIXTEST", "mix-test")
+    f_mix_fail = _make_consistent_ff_failure(f_mix)
+    raw_mix.mkdir()
+    (raw_mix / "browser-audit-report.json").write_text(json.dumps(c_mix), encoding="utf-8")
+    (raw_mix / "firefox-audit-report.json").write_text(json.dumps(f_mix_fail), encoding="utf-8")
+    manifest_src = verify_dir / "fixture_manifest.json"
+    if manifest_src.is_file():
+        shutil.copyfile(manifest_src, raw_mix / "fixture_manifest.json")
+        pm = run_cmd([
+            sys.executable, str(PACKAGER),
+            "--raw-dir", str(raw_mix), "--pub-dir", str(pub_mix),
+            "--commit-sha", "MIXTEST", "--env-label", "mix-test",
+            "--build-outcome", "success", "--chromium-exit", "0", "--firefox-exit", "1",
+        ])
+        em = run_cmd([
+            sys.executable, str(PACKAGER), "--enforce",
+            "--pub-dir", str(pub_mix), "--commit-sha", "MIXTEST", "--env-label", "mix-test",
+        ])
+        sm = json.loads((pub_mix / "wasm-verification-summary.json").read_text(encoding="utf-8")) if (pub_mix / "wasm-verification-summary.json").is_file() else {}
+        ok_mix = (
+            pm.returncode == 0
+            and em.returncode != 0
+            and sm.get("browsers", {}).get("chrome", {}).get("overallStatus") == "FAIL"
+            and sm.get("browsers", {}).get("edge", {}).get("overallStatus") == "FAIL"
+            and len(sm.get("integrityErrors", [])) > 0
+        )
+        print(f"[AUD-104b] mixed_syn_chrom_real_manifest_rejected: pkg_exit={pm.returncode} enf_exit={em.returncode} assertion={'PASS' if ok_mix else 'FAIL'}")
+        if ok_mix:
+            passed += 1
+        else:
+            failures.append("AUD-104b (mixed synthetic Chromium + real manifest not rejected)")
+    else:
+        print("[AUD-104b] mixed_syn_chrom_real_manifest_rejected: missing fixture_manifest.json assertion=FAIL")
+        failures.append("AUD-104b (missing fixture_manifest.json)")
+
+    # 104c: Unaligned Firefox commitSha/executionEnvironment MUST populate integrityErrors and fail enforce
+    raw_sha = td / "aud104c_raw"
+    pub_sha = td / "aud104c_pub"
+    c_u, f_u, m_u = pwa._mk_passing_bundle("UNALIGNED", "unaligned-env")
+    f_u_fail = _make_consistent_ff_failure(f_u)
+    f_u_fail["commitSha"] = "LOCAL"
+    f_u_fail["executionEnvironment"] = "local-windows-11-x64"
+    pwa._write_raw(raw_sha, c_u, f_u_fail, m_u)
+    pu = run_cmd([
+        sys.executable, str(PACKAGER),
+        "--raw-dir", str(raw_sha), "--pub-dir", str(pub_sha),
+        "--commit-sha", "UNALIGNED", "--env-label", "unaligned-env",
+        "--build-outcome", "success", "--chromium-exit", "0", "--firefox-exit", "1",
+    ])
+    eu = run_cmd([
+        sys.executable, str(PACKAGER), "--enforce",
+        "--pub-dir", str(pub_sha), "--commit-sha", "UNALIGNED", "--env-label", "unaligned-env",
+    ])
+    su = json.loads((pub_sha / "wasm-verification-summary.json").read_text(encoding="utf-8")) if (pub_sha / "wasm-verification-summary.json").is_file() else {}
+    ie_u = su.get("integrityErrors", [])
+    ok_u = (
+        pu.returncode == 0
+        and eu.returncode != 0
+        and any("commitSha mismatch" in x for x in ie_u)
+        and any("executionEnvironment mismatch" in x for x in ie_u)
+    )
+    print(f"[AUD-104c] unaligned_ff_sha_env_rejected: pkg_exit={pu.returncode} enf_exit={eu.returncode} assertion={'PASS' if ok_u else 'FAIL'}")
+    if ok_u:
+        passed += 1
+    else:
+        failures.append("AUD-104c (unaligned Firefox SHA/env not rejected)")
+
+    return passed, total
+
+
+def run_aud105_cli_suite(td: Path, failures: list[str]) -> tuple[int, int]:
+    """Run 14 independent AUD-105 summary-only tamper + regenerated SHA256SUMS.txt CLI tests."""
+    exp_sha = "abcdef1234567890abcdef1234567890abcdef12"
+    exp_env = "synthetic-aud105-env"
+    cases = [
+        ("ff_web_bytes", lambda s: s["browsers"]["firefox"]["outputComparison"].__setitem__("webBytes", 1), "webBytes"),
+        ("ff_req_check_count", lambda s: s["requiredCheckCountsByBrowser"].__setitem__("firefox", 0), "requiredCheckCountsByBrowser"),
+        ("ff_exit_code", lambda s: s["browsers"]["firefox"].__setitem__("exitCode", 1), "exitCode"),
+        ("checks_passed_int_1", lambda s: s["browsers"]["firefox"].__setitem__("checksPassed", 1), "checksPassed"),
+        ("check_counts_bool", lambda s: s["browsers"]["firefox"]["checkCounts"].__setitem__("FAIL", False), "checkCounts"),
+        ("required_browsers_missing", lambda s: s.__setitem__("requiredBrowsers", ["chrome", "edge"]), "requiredBrowsers"),
+        ("required_browsers_duplicate", lambda s: s.__setitem__("requiredBrowsers", ["chrome", "edge", "firefox", "firefox"]), "requiredBrowsers"),
+        ("req_check_counts_missing", lambda s: s.pop("requiredCheckCountsByBrowser", None), "requiredCheckCountsByBrowser"),
+        ("chrom_api_sha", lambda s: s["browsers"]["chrome"]["outputComparison"].__setitem__("webSha256", "F" * 64), "chrome.outputComparison"),
+        ("chrom_ui_sha", lambda s: s["browsers"]["chrome"]["uiInputComparison"].__setitem__("webSha256", "F" * 64), "chrome.uiInputComparison"),
+        ("byte_identical_tamper", lambda s: s["browsers"]["firefox"]["outputComparison"].__setitem__("byteIdentical", False), "byteIdentical"),
+        ("browser_integrity_errors", lambda s: s["browsers"]["firefox"].__setitem__("integrityErrors", ["injected"]), "integrityErrors"),
+        ("missing_comparison_block", lambda s: s["browsers"]["chrome"].__setitem__("uiInputComparison", None), "uiInputComparison"),
+        ("browser_id_mismatch", lambda s: s["browsers"]["firefox"].__setitem__("browser", "chrome"), "browser"),
+    ]
+    passed = 0
+    for name, mut_fn, expected_substr in cases:
+        rr = td / f"cli_105_{name}_raw"
+        pp = td / f"cli_105_{name}_pub"
+        pwa._write_raw(rr, *pwa._mk_passing_bundle(exp_sha, exp_env))
+        pr = run_cmd([
+            sys.executable, str(PACKAGER),
+            "--raw-dir", str(rr), "--pub-dir", str(pp),
+            "--commit-sha", exp_sha, "--env-label", exp_env,
+            "--build-outcome", "success", "--chromium-exit", "0", "--firefox-exit", "0",
+        ])
+        assert pr.returncode == 0, f"setup AUD-105 {name} failed: {pr.stderr}"
+        sp = pp / "wasm-verification-summary.json"
+        sum_obj = json.loads(sp.read_text(encoding="utf-8"))
+        mut_fn(sum_obj)
+        sp.write_text(json.dumps(sum_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        # Regenerate SHA256SUMS.txt WITHOUT re-running package_audit!
+        lines = [f"{pwa.sha256_upper(pp / fn)}  {fn}" for fn in sorted(pwa.HASHED_PUBLIC_FILES_NORMAL)]
+        (pp / pwa.SUMS_FILENAME).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        er = run_cmd([
+            sys.executable, str(PACKAGER), "--enforce",
+            "--pub-dir", str(pp), "--commit-sha", exp_sha, "--env-label", exp_env,
+        ])
+        ok = (
+            er.returncode != 0
+            and "SHA-256 mismatch" not in er.stderr
+            and expected_substr in er.stderr
+        )
+        print(f"[AUD-105] {name}: enf_exit={er.returncode} assertion={'PASS' if ok else 'FAIL'}")
+        if ok:
+            passed += 1
+        else:
+            print(f"  stderr: {er.stderr.strip()}", file=sys.stderr)
+            failures.append(f"AUD-105 {name}")
+    return passed, len(cases)
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Wasm audit negative & regression test suite")
+    parser.add_argument("--verify-dir", type=Path, default=VERIFY_DIR, help="Fixture directory (default: work/wasm-verify)")
+    parser.add_argument("--real-raw-dir", type=Path, default=REPO_ROOT / "work" / "wasm-raw-audit", help="Optional real CI raw audit dir")
+    args = parser.parse_args()
+    verify_dir = args.verify_dir.resolve()
+    real_raw_dir = args.real_raw_dir.resolve()
+
     for req in ("synthetic_in.html", "windows_expected.html", "windows_ui_reading_expected.html", "synthetic_icon.png"):
-        if not (VERIFY_DIR / req).is_file():
-            print(f"NEGATIVE_SUITE_ABORTED: missing fixture {req} in work/wasm-verify", file=sys.stderr)
+        if not (verify_dir / req).is_file():
+            print(f"NEGATIVE_SUITE_ABORTED: missing fixture {req} in {verify_dir.name}", file=sys.stderr)
             return 1
 
     failures: list[str] = []
@@ -452,12 +714,12 @@ def main() -> int:
 
         # Case 1: 1-byte tampered windows_expected.html
         bad_exp = td / "bad_expected_1byte.html"
-        raw = bytearray((VERIFY_DIR / "windows_expected.html").read_bytes())
+        raw = bytearray((verify_dir / "windows_expected.html").read_bytes())
         raw[-1] ^= 0x01
         bad_exp.write_bytes(bytes(raw))
 
         c1_json = td / "case1_chrome.json"
-        p1c = run_cmd(["node", str(CHROM_SCRIPT), "--required-browsers", "chrome", "--expected-override", str(bad_exp), "--out-json", str(c1_json)])
+        p1c = run_cmd(["node", str(CHROM_SCRIPT), "--verify-dir", str(verify_dir), "--required-browsers", "chrome", "--expected-override", str(bad_exp), "--out-json", str(c1_json)])
         c1_rep = json.loads(c1_json.read_text(encoding="utf-8"))
         c1_cm = check_map(c1_rep["results"][0])
         ok1c = p1c.returncode != 0 and c1_cm["nr08_windows_byte_parity"]["status"] == "FAIL" and c1_cm["nr08_windows_byte_parity"]["actual"]["bytes"] == len(raw)
@@ -468,7 +730,7 @@ def main() -> int:
         ok1f = True
         if ff_installed:
             f1_json = td / "case1_ff.json"
-            p1f = run_cmd(["node", str(FF_SCRIPT), "--expected-override", str(bad_exp), "--out-json", str(f1_json)])
+            p1f = run_cmd(["node", str(FF_SCRIPT), "--verify-dir", str(verify_dir), "--expected-override", str(bad_exp), "--out-json", str(f1_json)])
             f1_rep = json.loads(f1_json.read_text(encoding="utf-8"))
             f1_cm = check_map(f1_rep)
             ok1f = p1f.returncode != 0 and f1_cm["nr08_windows_byte_parity"]["status"] == "FAIL" and f1_cm["nr08_windows_byte_parity"]["actual"]["bytes"] == len(raw)
@@ -481,7 +743,7 @@ def main() -> int:
         # Case 2: Missing expected HTML
         missing_exp = td / "does_not_exist.html"
         c2_json = td / "case2_chrome.json"
-        p2c = run_cmd(["node", str(CHROM_SCRIPT), "--required-browsers", "chrome", "--expected-override", str(missing_exp), "--out-json", str(c2_json)])
+        p2c = run_cmd(["node", str(CHROM_SCRIPT), "--verify-dir", str(verify_dir), "--required-browsers", "chrome", "--expected-override", str(missing_exp), "--out-json", str(c2_json)])
         c2_rep = json.loads(c2_json.read_text(encoding="utf-8"))
         ok2c = p2c.returncode != 0 and c2_rep["overallStatus"] == "BLOCKED"
         print(f"[Case 2a] expected_html_missing (chrome): target_exit={p2c.returncode} assertion={'PASS' if ok2c else 'FAIL'}")
@@ -489,7 +751,7 @@ def main() -> int:
             failures.append("Case 2a (chrome missing expected)")
 
         f2_json = td / "case2_ff.json"
-        p2f = run_cmd(["node", str(FF_SCRIPT), "--expected-override", str(missing_exp), "--out-json", str(f2_json)])
+        p2f = run_cmd(["node", str(FF_SCRIPT), "--verify-dir", str(verify_dir), "--expected-override", str(missing_exp), "--out-json", str(f2_json)])
         f2_rep = json.loads(f2_json.read_text(encoding="utf-8"))
         f2_cm = check_map(f2_rep)
         ok2f = (
@@ -505,6 +767,7 @@ def main() -> int:
             baseline_passed += 1
 
         # Case 3: GPUI boot failure (graphics unavailable message) in real headless Firefox
+        bad_site: Path | None = None
         f3_json = td / "case3_boot_fail.json"
         if ff_installed:
             bad_site = td / "bad-site"
@@ -519,7 +782,7 @@ def main() -> int:
                 'const p = document.createElement("p"); p.textContent = "Failed to initialize browser graphics: Simulated adapter failure"; document.body.appendChild(p);',
                 encoding="utf-8",
             )
-            p3 = run_cmd(["node", str(FF_SCRIPT), "--site-root", str(bad_site), "--boot-timeout-ms", "5000", "--out-json", str(f3_json)])
+            p3 = run_cmd(["node", str(FF_SCRIPT), "--verify-dir", str(verify_dir), "--site-root", str(bad_site), "--boot-timeout-ms", "5000", "--out-json", str(f3_json)])
             f3_rep = json.loads(f3_json.read_text(encoding="utf-8"))
             f3_cm = check_map(f3_rep)
             ok3 = (
@@ -545,7 +808,7 @@ def main() -> int:
         ws4 = srv4.start()
         f4_json = td / "case4_bidi_exc.json"
         try:
-            p4 = run_cmd(["node", str(FF_SCRIPT), "--bidi-ws-override", ws4, "--out-json", str(f4_json)])
+            p4 = run_cmd(["node", str(FF_SCRIPT), "--verify-dir", str(verify_dir), "--bidi-ws-override", ws4, "--out-json", str(f4_json)])
         finally:
             srv4.close()
         f4_rep = json.loads(f4_json.read_text(encoding="utf-8"))
@@ -569,7 +832,7 @@ def main() -> int:
         ws5 = srv5.start()
         f5_json = td / "case5_missing_eval.json"
         try:
-            p5 = run_cmd(["node", str(FF_SCRIPT), "--bidi-ws-override", ws5, "--out-json", str(f5_json)])
+            p5 = run_cmd(["node", str(FF_SCRIPT), "--verify-dir", str(verify_dir), "--bidi-ws-override", ws5, "--out-json", str(f5_json)])
         finally:
             srv5.close()
         f5_rep = json.loads(f5_json.read_text(encoding="utf-8"))
@@ -589,7 +852,7 @@ def main() -> int:
 
         # Case 6: Missing browser executable (both Firefox and Chrome w/ default chrome,edge required)
         f6_json = td / "case6_missing_ff.json"
-        p6f = run_cmd(["node", str(FF_SCRIPT), "--firefox-bin", str(td / "no_firefox.exe"), "--out-json", str(f6_json)])
+        p6f = run_cmd(["node", str(FF_SCRIPT), "--verify-dir", str(verify_dir), "--firefox-bin", str(td / "no_firefox.exe"), "--out-json", str(f6_json)])
         f6_rep = json.loads(f6_json.read_text(encoding="utf-8"))
         ok6f = p6f.returncode != 0 and f6_rep["overallStatus"] == "BLOCKED"
         print(f"[Case 6a] missing_browser_executable (firefox): target_exit={p6f.returncode} assertion={'PASS' if ok6f else 'FAIL'}")
@@ -597,7 +860,7 @@ def main() -> int:
             failures.append("Case 6a (missing firefox)")
 
         c6_json = td / "case6_missing_chrome.json"
-        p6c = run_cmd(["node", str(CHROM_SCRIPT), "--chrome-bin", str(td / "no_chrome.exe"), "--out-json", str(c6_json)])
+        p6c = run_cmd(["node", str(CHROM_SCRIPT), "--verify-dir", str(verify_dir), "--chrome-bin", str(td / "no_chrome.exe"), "--out-json", str(c6_json)])
         c6_rep = json.loads(c6_json.read_text(encoding="utf-8"))
         by_b = {r["browser"]: r["overallStatus"] for r in c6_rep.get("results", [])}
         ok6c = p6c.returncode != 0 and by_b.get("chrome") == "BLOCKED" and not c6_rep["checksPassed"]
@@ -607,26 +870,13 @@ def main() -> int:
         if ok6f and ok6c:
             baseline_passed += 1
 
-        # Case 7: Partial browser failure preserves Chrome/Edge PASS + Firefox FAIL evidence
+        # Case 7 (AUD-104): Self-contained synthetic bundle (Chrome/Edge PASS + consistent Firefox FAIL)
+        # Never depends on external/stale VERIFY_DIR reports or real fixture_manifest.json.
         raw7 = td / "raw7"
         pub7 = td / "pub7"
-        raw7.mkdir()
-        chrom_src = VERIFY_DIR / "browser-audit-report.json"
-        if chrom_src.is_file():
-            shutil.copyfile(chrom_src, raw7 / "browser-audit-report.json")
-        else:
-            chrom_syn, _, _ = pwa._mk_passing_bundle("NEGTEST", "neg-test")
-            (raw7 / "browser-audit-report.json").write_text(json.dumps(chrom_syn), encoding="utf-8")
-        # Align commitSha / env-label on copied Chromium report so Case 7 specifically tests partial FF failure.
-        c7_obj = json.loads((raw7 / "browser-audit-report.json").read_text(encoding="utf-8"))
-        c7_obj["commitSha"] = "NEGTEST"
-        c7_obj["executionEnvironment"] = "neg-test"
-        (raw7 / "browser-audit-report.json").write_text(json.dumps(c7_obj), encoding="utf-8")
-        ff_src = f3_json if f3_json.is_file() else f4_json
-        shutil.copyfile(ff_src, raw7 / "firefox-audit-report.json")
-        manifest_src = VERIFY_DIR / "fixture_manifest.json"
-        if manifest_src.is_file():
-            shutil.copyfile(manifest_src, raw7 / "fixture_manifest.json")
+        chrom7, ff7_base, manifest7 = pwa._mk_passing_bundle("NEGTEST", "neg-test")
+        ff7_fail = _make_consistent_ff_failure(ff7_base)
+        pwa._write_raw(raw7, chrom7, ff7_fail, manifest7)
 
         p7 = run_cmd([
             sys.executable, str(PACKAGER),
@@ -639,25 +889,29 @@ def main() -> int:
             "--firefox-exit", "1",
         ])
         sum7 = json.loads((pub7 / "wasm-verification-summary.json").read_text(encoding="utf-8")) if (pub7 / "wasm-verification-summary.json").is_file() else {}
-        ok7 = (
-            p7.returncode == 0
-            and (pub7 / "browser-audit-report.json").is_file()
-            and (pub7 / "firefox-audit-report.json").is_file()
-            and (pub7 / "wasm-verification-summary.json").is_file()
-            and (pub7 / "SHA256SUMS.txt").is_file()
-            and sum7.get("browsers", {}).get("chrome", {}).get("overallStatus") == "PASS"
-            and sum7.get("browsers", {}).get("edge", {}).get("overallStatus") == "PASS"
-            and sum7.get("browsers", {}).get("firefox", {}).get("overallStatus") == "FAIL"
-            and sum7.get("overallPassed") is False
-        )
-        print(f"[Case 7] partial_browser_failure_preserves_evidence: packager_exit={p7.returncode} assertion={'PASS' if ok7 else 'FAIL'}")
+        files7 = sorted(f.name for f in pub7.iterdir()) if pub7.is_dir() else []
+        sums_errs7 = pwa.verify_publish_dir_and_sums(pub7, pwa.HASHED_PUBLIC_FILES_NORMAL) if pub7.is_dir() else ["pub7 missing"]
+        case7_checks = {
+            "pkg_exit_0": p7.returncode == 0,
+            "exact_5_files": files7 == sorted((*pwa.HASHED_PUBLIC_FILES_NORMAL, pwa.SUMS_FILENAME)),
+            "sums_4_valid": len(sums_errs7) == 0,
+            "chrome_pass": sum7.get("browsers", {}).get("chrome", {}).get("overallStatus") == "PASS" and sum7.get("browsers", {}).get("chrome", {}).get("checksPassed") is True and sum7.get("browsers", {}).get("chrome", {}).get("integrityErrors") == [],
+            "edge_pass": sum7.get("browsers", {}).get("edge", {}).get("overallStatus") == "PASS" and sum7.get("browsers", {}).get("edge", {}).get("checksPassed") is True and sum7.get("browsers", {}).get("edge", {}).get("integrityErrors") == [],
+            "firefox_fail": sum7.get("browsers", {}).get("firefox", {}).get("overallStatus") == "FAIL" and sum7.get("browsers", {}).get("firefox", {}).get("checksPassed") is False and sum7.get("browsers", {}).get("firefox", {}).get("integrityErrors") == [],
+            "overall_false": sum7.get("overallPassed") is False,
+            "no_integrity_errors": sum7.get("integrityErrors") == [],
+        }
+        ok7 = all(case7_checks.values())
+        print(f"[Case 7] partial_browser_failure_preserves_evidence (self-contained): packager_exit={p7.returncode} assertion={'PASS' if ok7 else 'FAIL'}")
         if ok7:
             baseline_passed += 1
         else:
-            print("  stdout:", p7.stdout, "stderr:", p7.stderr, file=sys.stderr)
+            b_st7 = {b: sum7.get("browsers", {}).get(b, {}).get("overallStatus") for b in ("chrome", "edge", "firefox")}
+            failed_conds7 = [k for k, v in case7_checks.items() if not v]
+            print(f"  diag: browsers={b_st7} failed_conditions={failed_conds7} integrityErrors={sum7.get('integrityErrors')} sumsErrs={sums_errs7}", file=sys.stderr)
             failures.append("Case 7 (partial failure evidence preservation)")
 
-        # Case 8: CI failure maintained AFTER evidence is packaged
+        # Case 8: CI failure maintained AFTER evidence is packaged (5 files & 4 hashes preserved)
         p8 = run_cmd([
             sys.executable, str(PACKAGER),
             "--enforce",
@@ -665,11 +919,12 @@ def main() -> int:
             "--commit-sha", "NEGTEST",
             "--env-label", "neg-test",
         ])
+        files8 = sorted(f.name for f in pub7.iterdir()) if pub7.is_dir() else []
+        sums_errs8 = pwa.verify_publish_dir_and_sums(pub7, pwa.HASHED_PUBLIC_FILES_NORMAL) if pub7.is_dir() else ["pub7 missing"]
         ok8 = (
             p8.returncode != 0
-            and (pub7 / "browser-audit-report.json").is_file()
-            and (pub7 / "firefox-audit-report.json").is_file()
-            and (pub7 / "SHA256SUMS.txt").is_file()
+            and files8 == sorted((*pwa.HASHED_PUBLIC_FILES_NORMAL, pwa.SUMS_FILENAME))
+            and len(sums_errs8) == 0
         )
         print(f"[Case 8] ci_failure_maintained_after_evidence_packaged: enforce_exit={p8.returncode} assertion={'PASS' if ok8 else 'FAIL'}")
         if ok8:
@@ -677,8 +932,10 @@ def main() -> int:
         else:
             failures.append("Case 8 (enforce non-zero exit after packaging)")
 
-        # New AUD-102 / AUD-103 CLI end-to-end suite
+        # AUD-102 / AUD-103 / AUD-104 / AUD-105 regression suites
         a102_ok, a102_tot, a103_ok, a103_tot, ctrl_ok = run_aud102_103_cli_suite(td, failures)
+        a104_ok, a104_tot = run_aud104_regression_suite(td, verify_dir, real_raw_dir, ff_installed, bad_site, failures)
+        a105_ok, a105_tot = run_aud105_cli_suite(td, failures)
 
     # Required check ID sync check (JS <-> Python)
     sync_errs = verify_required_id_sync()
@@ -704,7 +961,8 @@ def main() -> int:
     print(
         f"WASM_NEGATIVE_SUITE_OK "
         f"(baseline={baseline_passed}/8, ctrl={ctrl_ok}/1, aud102_cli={a102_ok}/{a102_tot}, "
-        f"aud103_cli={a103_ok}/{a103_tot}, id_sync=1/1, workflow_check=1/1)"
+        f"aud103_cli={a103_ok}/{a103_tot}, aud104_reg={a104_ok}/{a104_tot}, aud105_cli={a105_ok}/{a105_tot}, "
+        f"id_sync=1/1, workflow_check=1/1)"
     )
     return 0
 

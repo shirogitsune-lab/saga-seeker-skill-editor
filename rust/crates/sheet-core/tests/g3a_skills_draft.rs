@@ -558,7 +558,9 @@ fn aud_111_unedited_vacant_li_byte_preservation() {
     let r3 = render_and_verify(&sheet, &d3).unwrap();
     let out3 = std::str::from_utf8(r3.bytes()).unwrap();
     assert!(
-        out3.contains("<li>&nbsp;</li><li></li><li> </li><li>&nbsp;</li><li>\u{00A0}</li><li>\t\r\n</li>"),
+        out3.contains(
+            "<li>&nbsp;</li><li></li><li> </li><li>&nbsp;</li><li>\u{00A0}</li><li>\t\r\n</li>"
+        ),
         "AUD-111: tail delete must only reset freed slot 2 and preserve original vacant slots"
     );
 
@@ -668,7 +670,10 @@ fn aud_112_rejected_operations_preserve_draft_invariance() {
         check(d, "edit-default");
         assert!(d.edit_empty_skill(&sheet, 0, "改", "d").is_err());
         check(d, "edit-empty-on-orig");
-        assert!(d.edit_original_skill(&sheet, 2, "修復", "d", false).is_err());
+        assert!(
+            d.edit_original_skill(&sheet, 2, "修復", "d", false)
+                .is_err()
+        );
         check(d, "missing-id-repair-consent");
         assert!(
             d.replace_default_skill_with_original(&sheet, 1, "置換", "d", true, false)

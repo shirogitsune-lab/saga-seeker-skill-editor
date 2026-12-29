@@ -1063,7 +1063,8 @@ impl CharacterSheetDraft {
                 } else {
                     next_id
                 };
-                let preserve_li_attrs = !matches!(edit, Some(ExistingSkillEdit::MiddleDeleteToEmpty));
+                let preserve_li_attrs =
+                    !matches!(edit, Some(ExistingSkillEdit::MiddleDeleteToEmpty));
                 *edit = Some(ExistingSkillEdit::EditEmptySlot {
                     name,
                     description,
@@ -1447,11 +1448,10 @@ impl CharacterSheetDraft {
                 "skill slot {slot_index} is already registered (current length {current_len})"
             )));
         }
-        let id_taken = (0..current_len).any(|i| self.effective_skill_id(baseline, i) == Some(id.as_str()));
+        let id_taken =
+            (0..current_len).any(|i| self.effective_skill_id(baseline, i) == Some(id.as_str()));
         if id_taken {
-            return Err(CoreError::InvalidEdit(format!(
-                "duplicate skill id '{id}'"
-            )));
+            return Err(CoreError::InvalidEdit(format!("duplicate skill id '{id}'")));
         }
         let items = self.ensure_skill_items(baseline)?;
         items.push(SkillDraftItem::New(NewSkillValue::Original {
@@ -1506,9 +1506,7 @@ impl CharacterSheetDraft {
         let id_taken = (0..current_len)
             .any(|i| i != index && self.effective_skill_id(baseline, i) == Some(id.as_str()));
         if id_taken {
-            return Err(CoreError::InvalidEdit(format!(
-                "duplicate skill id '{id}'"
-            )));
+            return Err(CoreError::InvalidEdit(format!("duplicate skill id '{id}'")));
         }
         if let Some(src) = self.skill_source_index(baseline, index) {
             let base = &baseline.skills()[src];

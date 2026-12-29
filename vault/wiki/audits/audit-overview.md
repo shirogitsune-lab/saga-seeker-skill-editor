@@ -1,5 +1,5 @@
 ---
-title: "AUD-01〜98 全体台帳"
+title: "AUD-01〜101 全体台帳"
 type: concept
 status: active
 generated: 2026-12-26
@@ -15,9 +15,9 @@ sources:
     resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/135d070"
 ---
 
-# AUD-01〜98 全体台帳
+# AUD-01〜101 全体台帳
 
-確認日: 2026-12-29（R4-G2 正式合格基点 SHA `022bb0781b7a36fca910a61f9331eb4ca7b3f45a`・前回監査基点 `e146d35e2683fa7b9834f66f51144d4e0d2c04ce`・AUD-96〜98 修正反映時点）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
+確認日: 2026-12-29（R4-G2 正式合格基点 SHA `022bb0781b7a36fca910a61f9331eb4ca7b3f45a`・確定監査基点 `6f883c3f022aac5e6290a0a8a54bc5a23bea2643`・`AUD-97` 継続および `AUD-99`〜`101` 改修反映時点）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
 
 ## 監査フェーズ別サマリー
 
@@ -49,9 +49,12 @@ sources:
 | `AUD-91`〜`93` | 通常起動「開く…」単独有効化・読込保護・全 7＋6 項目往復（AUD-91）、比較別窓トークン管理・実二窓フォーカス中 `Ctrl+Z`/`Ctrl+Y` 共有（AUD-92）、両窓共有 IME 変換対象ロックと取消・単一確定（AUD-93） | `60fe9b1`・`022bb07`・`shell.rs`・`g2_editor.rs`・`lib.rs` | **独立監査確認済み・R4-G2 正式合格（`022bb07`、CI #37・#38 各 83 件合格、CI #109 Python 498×2 合格）** | `docs/rust-migration/r4-g2-plan-and-matrix.md` |
 | `AUD-94` | 比較別窓を OS の閉じるボタンや `Alt+F4` で閉じた後の再表示と、古いハンドルの扱い | `docs/rust-migration/r4-g2-plan-and-matrix.md` | **R4-G3 初期未対応移管維持**（`e146d35` での誤記を `AUD-98` で原典どおり訂正） | `docs/rust-migration/r4-g2-plan-and-matrix.md` |
 | `AUD-95` | CI と実窓試験の実行区分、IME 変換中のメインウィンドウ閉窓保護 | `docs/rust-migration/r4-g2-plan-and-matrix.md` | **R4-G3 初期未対応移管維持**（`e146d35` での誤記を `AUD-98` で原典どおり訂正。軽微な表示文言・未接続タブ表記は別件として分離） | `docs/rust-migration/r4-g2-plan-and-matrix.md` |
-| `AUD-96` | `RUSTSEC-2026-0724`（`zbus 5.19.0`・`gpui` の `6.6.0`）の最小パッチ更新（`rust`・`experiments/{gpui,egui,slint}`）と `scripts/check_cargo_audit.py` による終了コード保持・異常区分 | `rust/Cargo.lock`・`experiments/{gpui,egui,slint}/Cargo.lock`・`scripts/check_cargo_audit.py`・`.github/workflows/rust-product.yml` | **修正済み・ローカル検証済み（独立再監査待ち）**（全ルート `cargo audit` 終了 0、`check_cargo_audit.py --self-test` 5/5 合格） | `docs/rust-migration/v3-wasm-plan-and-report.md` |
-| `AUD-97` | Wasm 試験の厳格非ゼロ終了化（欠落・不一致・1 バイト差）、Chrome/Edge 実画面入力（`uiInputMode`）とテスト API（`apiMode`）分離、Firefox 個別検証（再読込・SVG・XSS・Canvas WebP）、非公開 Wasm CI ビルド/検証 | `rust/crates/sheet-app/examples/generate_wasm_fixture.rs`・`experiments/wasm-gpui/{verify_browsers.mjs,verify_firefox.mjs,src/lib.rs,web/app.js}`・`.github/workflows/rust-product.yml` | **修正済み・ローカル検証済み（独立再監査待ち）**（3 ブラウザ合格・1 バイト差/欠落否定試験全件非ゼロ終了） | `docs/rust-migration/v3-wasm-plan-and-report.md` |
-| `AUD-98` | `AUD-94`・`AUD-95` 移管記録の誤記訂正（原典の 2 件へ戻し、表示文言・未接続タブ表記を別件分離） | `docs/rust-migration/{r4-g2-plan-and-matrix.md,v3-wasm-plan-and-report.md,README.md}`・`docs/HANDOFF.md`・`vault/` | **訂正済み（独立再監査待ち）** | `docs/rust-migration/r4-g2-plan-and-matrix.md` |
+| `AUD-96` | `RUSTSEC-2026-0724`（`zbus 5.19.0`・`gpui` の `6.6.0`）の最小パッチ更新（`rust`・`experiments/{gpui,egui,slint}`）と `scripts/check_cargo_audit.py` による終了コード保持・異常区分 | `3744fca`、`rust/Cargo.lock`・`experiments/{gpui,egui,slint}/Cargo.lock`・`scripts/check_cargo_audit.py`・`.github/workflows/rust-product.yml` | **正式合格済み（`6f883c3`、CI `52462212185`/`52462219413`/`52462212163`）**（脆弱性 0 件、unmaintained 警告 5 件） | `docs/rust-migration/v3-wasm-plan-and-report.md` |
+| `AUD-97` | Wasm 試験の厳格非ゼロ終了化（欠落・不一致・1 バイト差）、Chrome/Edge 実画面入力（`uiInputMode`）とテスト API（`apiMode`）分離、Firefox 個別検証、非公開 Wasm CI ビルド/検証 | `346fbff`、`rust/crates/sheet-app/examples/generate_wasm_fixture.rs`・`experiments/wasm-gpui/{verify_browsers.mjs,verify_firefox.mjs,src/lib.rs,web/app.js}`・`.github/workflows/rust-product.yml` | **部分合格・継続対応（`6f883c3` で Chrome/Edge 合格、Firefox 両 CI 失敗・Wasm Artifact 未保存）**。継続修正を `AUD-99`・`AUD-100` で実施（独立再監査待ち） | `docs/rust-migration/v3-wasm-plan-and-report.md` |
+| `AUD-98` | `AUD-94`・`AUD-95` 移管記録の誤記訂正（原典の 2 件へ戻し、表示文言・未接続タブ表記を別件分離） | `6f883c3`、`docs/rust-migration/{r4-g2-plan-and-matrix.md,v3-wasm-plan-and-report.md,README.md}`・`docs/HANDOFF.md`・`vault/` | **正式合格済み（`6f883c3`）** | `docs/rust-migration/r4-g2-plan-and-matrix.md` |
+| `AUD-99` | Firefox CI 起動タイムアウト原因調査、段階別起動テレメトリ・有界 WebGPU/WebGL2 事前プローブ、一時プロファイル `user.js` ソフト WebGL 設定、4 状態判定（`PASS`/`FAIL`/`BLOCKED`/`SKIPPED`）、`unwrapBidiEval`、必須ブラウザ化（`--allow-missing-browser` 廃止） | `experiments/wasm-gpui/{src/lib.rs,web/app.js,verify_firefox.mjs,verify_browsers.mjs}` | **修正済み・ローカル検証済み（独立再監査待ち）**（Chrome 17/17・Edge 17/17・Firefox 16/16 合格、`Cargo.lock` 無変更） | `docs/rust-migration/v3-wasm-plan-and-report.md` |
+| `AUD-100` | Wasm ブラウザ独立実行・直後終了コード保持、`scripts/package_wasm_audit.py`（代替 JSON・禁止文字列検査・`SHA256SUMS.txt`・`--enforce`）、`if: always()` Artifact 保全、`scripts/test_wasm_audit_negative.py`（8 ケース否定試験＋ワークフロー検査） | `scripts/{package_wasm_audit.py,test_wasm_audit_negative.py}`・`.github/workflows/rust-product.yml` | **修正済み・ローカル検証済み（独立再監査待ち）**（`package_wasm_audit.py --self-test` 5/5・否定試験 8/8＋検査 1 件合格） | `docs/rust-migration/v3-wasm-plan-and-report.md` |
+| `AUD-101` | `.github/workflows/rust-r0.yml` の `on: workflow_dispatch:` 限定化、`experiments/{iced,egui,slint,gpui}` と各 `Cargo.lock` の無変更保持 | `.github/workflows/rust-r0.yml` | **`workflow_dispatch` 限定化済み。既定ブランチ未反映のため手動起動未確認（独立再監査待ち）** | `docs/rust-migration/v3-wasm-plan-and-report.md` |
 
 ## 公開根拠が残る初期監査（AUD-01〜33）の要点
 

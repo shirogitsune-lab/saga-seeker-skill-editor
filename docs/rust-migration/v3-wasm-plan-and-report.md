@@ -45,7 +45,9 @@ GUI コードを二重保守せずに済む **案 1（GPUI Kit 共通 GUI の Wa
   - `AUD-95`（R4-G3 初期移管・未対応）: CI と実窓試験の実行区分、および IME 変換中のメインウィンドウ閉窓保護。
   - 別件（R4-G3 初期整理）: 軽微な表示文言整理と未接続タブ（Tab 3〜6）の選択可否表記統一（`e146d35` で誤って `AUD-94`・`AUD-95` を当てていたため `AUD-98` で訂正）。
   - `AUD-89`（R6 配布前再確認）: `cargo audit` 保守終了警告 5 件（Windows 有効 `paste`・`ttf-parser` 優先、非 Windows 3 件）。
-  - `AUD-96`（依存監査復旧・修正済み、独立監査待ち）: `e146d35` 時点の `Rust R0 #30`（`gpui`・`egui`・`slint`）および `Rust Product #39・#40` で、`RUSTSEC-2026-0724`（`zbus v5.19.0` および `gpui` の `zbus v6.6.0`）により `cargo audit` が終了コード 1 を返した。更新前再現で検出された全 ID・依存経路（いずれも `gpui_platform_linux` 配下の Linux 専用依存であり、Windows x64 および Wasm の解決グラフには不在）を確認のうえ、`rust`・`experiments/{gpui,egui,slint}` で該当の `zbus` のみ最小パッチ更新（`5.19.0 -> 5.19.1`、`gpui` のみ `6.6.0 -> 6.9.0`）を実施し、全ルートで `cargo audit` 終了コード 0 を確認した。あわせて `scripts/check_cargo_audit.py`（自己試験 5/5）を新設し、`rust-product.yml` で終了コードを直ちに保持して脆弱性検出（終了 1）とツール/JSON 異常（終了 2）を区別する構成へ修正した。
+- `AUD-96`（**正式合格**）: `e146d35` 時点の `Rust R0 #30`（`gpui`・`egui`・`slint`）および `Rust Product #39・#40` で、`RUSTSEC-2026-0724`（`zbus v5.19.0` および `gpui` の `zbus v6.6.0`）により `cargo audit` が終了コード 1 を返した。`3744fca` で該当 `zbus` のみ最小パッチ更新（`5.19.0 -> 5.19.1`、`gpui` のみ `6.6.0 -> 6.9.0`）し、`scripts/check_cargo_audit.py`（自己試験 5/5）を新設して `rust-product.yml` で終了コードを保持する構成へ修正した。基点 `6f883c3` の独立再監査（[Rust Product push `52462212185`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52462212185) / [PR `52462219413`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52462219413)、[Rust R0 `52462212163`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52462212163)、[Python CI `52462219423`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52462219423)）で脆弱性 0 件・unmaintained 警告 5 件が確認され、**正式合格**が確定した。
+  - `AUD-98`（**正式合格**）: `e146d35` で誤って `AUD-94`・`AUD-95` を当てていた記録を原典どおり訂正し、基点 `6f883c3` の独立再監査で**正式合格**が確定した。
+  - `AUD-97`（部分合格・継続対応）と `AUD-99`〜`101`（修正済み・独立再監査待ち）: 基点 `6f883c3` の両 CI で Windows 製品・Vault（Rust 92/92、必須 89/89、R4 必須 23/23、変異 4/4、製品 Artifact 13/13 SHA-256 一致）、R0 全 4 候補、Python 3.11・3.13 各 498 件、Wasm Chrome/Edge は合格した一方、Wasm Firefox が 25 秒起動タイムアウトで 18 件失敗し、両実行で Wasm 監査 Artifact が未保存となった。原因調査と修正内容は第 4.3 節（ローカルと CI の比較）・第 4.5 節（AUD-99〜101）に記録する。
   - 物理日本語 IME、マウス/Tab 目視、代表 4 表示条件の画面目視は引き続き未判定とする。
 
 ---
@@ -108,40 +110,74 @@ GUI コードを二重保守せずに済む **案 1（GPUI Kit 共通 GUI の Wa
 
 `rust/crates/sheet-app/examples/generate_wasm_fixture.rs`（`cargo run -p sheet-app --example generate_wasm_fixture --locked -- ../work/wasm-verify`）で決定的な合成入力・Windows 期待出力（API 用 `windows_expected.html` `7,817 B` および UI 入力用 `windows_ui_reading_expected.html` `7,613 B`）・合成 64×64 PNG を生成し、`experiments/wasm-gpui` を `cargo build --release --target wasm32-unknown-unknown --locked` および `wasm-bindgen 0.2.131` でビルドして、ローカル HTTP サーバーのサブパス `http://127.0.0.1:<port>/saga-seeker-skill-editor/`（標準 GitHub Pages 相当ヘッダー、`COOP`/`COEP` なし、`crossOriginIsolated: false`、厳格 CSP）上で 3 ブラウザを実測した。
 
-`verify_browsers.mjs`（Chrome/Edge）および `verify_firefox.mjs`（Firefox）は、期待ファイル欠落・起動失敗・編集/Undo/Redo/再読込の不一致・1 バイト以上の出力差をすべて非ゼロ終了で失敗させる。実際に期待ファイルを 1 バイト改変した否定試験および欠落試験で、両スクリプトが終了コード 1 を返すことを確認済みである。また、テスト用 API 経路（`apiMode`）と画面入力経路（`uiInputMode`: 実 `<input type="file">` 読込 → `focus_name_reading_input()` → GPUI `ImeMirror` へ実ブラウザ `CDP Input.insertText("かな入力テスト")` 入力 → 出力・Windows 期待値全 7,613 B 完全一致・再読込）を分離して検証した。
+`verify_browsers.mjs`（Chrome/Edge）および `verify_firefox.mjs`（Firefox）は、4 状態判定（`PASS` / `FAIL` / `BLOCKED` / `SKIPPED`）を採用し、期待ファイル欠落・起動失敗・必須ブラウザ不在・編集/Undo/Redo/再読込の不一致・1 バイト以上の出力差・BiDi 例外や評価結果欠落をすべて非ゼロ終了で失敗させる。テスト用 API 経路（`apiMode`）と画面入力経路（`uiInputMode`: 実 `<input type="file">` 読込 → `focus_name_reading_input()` → GPUI `ImeMirror` へ実ブラウザ `CDP Input.insertText("かな入力テスト")` 入力 → 出力・Windows 期待値全 7,613 B 完全一致・再読込）を分離して検証した。
 
 #### 段階別の到達可否
 
 | 到達段階 | 結果 | 確認した事実 |
 |---|---|---|
 | 1. コンパイル | **達成** | `rust/`（`--no-default-features`）および `experiments/wasm-gpui` が `wasm32-unknown-unknown` で release ビルド完遂 |
-| 2. ブラウザ起動 | **達成** | Chrome 159・Edge 159（`BrowserWebGpu`）、Firefox 162（`WebGL2 (Gl)` 自動フォールバック）で GPUI Kit `<canvas>` が起動・描画 |
+| 2. ブラウザ起動 | **達成（ローカル）／Firefox CI 未解決確認待ち** | ローカル Windows 11 x64 では Chrome 159・Edge 159（WebGPU）・Firefox 162（`requested=WebGl`, `selected=Gl`）で GPUI Kit `<canvas>` が起動・描画。基点 `6f883c3` の GitHub Actions 両実行では Chrome/Edge 成功・Firefox 25 秒起動タイムアウト失敗（AUD-99 で計測・事前プローブ・ソフト WebGL 設定・4 状態判定を修正、CI 再実行後の独立監査待ち） |
 | 3. 共通 GUI の操作 | **達成** | **画面入力経路（`uiInputMode`）**: Chrome/Edge で GPUI 画面の `読み仮名（任意）` 入力欄へ実テキスト入力（`かな入力テスト`）し、出力 HTML が Windows 期待値と全 7,613 B 完全一致・再読込一致。<br>**テスト用 API 経路（`apiMode`）**: 3 ブラウザで名前・読み仮名・プロフィール・能力値編集、インライン 3 ペイン比較切替（`InlineThreePane`↔`Hidden`）、Undo/Redo、読取専用保護、不正 HTML 拒否を確認 |
 | 4. 編集と再読込 | **達成** | 3 ブラウザすべてで出力 HTML の再読込、XSS 非実行、SVG 拒否、PNG→512×512 RGBA→Canvas WebP q=0.90 を個別に検証。`NR-08` 出力は Windows 期待値と **全 7,817 B 完全一致**（SHA-256 `A5DE60C1DD655762B1025B4050AE8B576D870A1FE92067F8C977D37C7EC9472C`） |
-| 5. GitHub Pages 配信条件 | **達成** | サブパス `/saga-seeker-skill-editor/`、COOP/COEP なし、厳格 CSP 下で起動し、ローカル単一オリジン（ヘッドレス）の観測範囲で編集・出力・再読込中の外部通信 0 件・サーバー送信 0 件を確認。非公開 CI（`wasm-prototype-verify`）でも Wasm ビルド・ブラウザ検証・匿名化 JSON 証跡保存を実行 |
+| 5. GitHub Pages 配信条件 | **達成（ローカル）／CI 証跡保存強化済み** | サブパス `/saga-seeker-skill-editor/`、COOP/COEP なし、厳格 CSP 下で起動し、ローカル単一オリジン（ヘッドレス）の観測範囲で編集・出力・再読込中の外部通信 0 件・サーバー送信 0 件を確認。非公開 CI（`rust-product.yml`）の Wasm 検証は AUD-100 で失敗時も匿名化証跡を保存する構成へ改修済み（独立再監査待ち） |
 
-#### ブラウザ別実測値（2026-12-29 ローカル Windows 11 x64 ヘッドレス実測）
+#### ブラウザ別実測値（2026-12-29 AUD-99 改修後ローカル Windows 11 x64 ヘッドレス実測）
 
 | 項目 | Chrome `159.0.8154.113` | Edge `159.0.4402.78` | Firefox `162.0.2` |
 |---|---:|---:|---:|
-| グラフィックス経路 | `BrowserWebGpu` | `BrowserWebGpu` | `WebGL2 (Gl)` 自動フォールバック（`dual_source_blending=false`） |
+| グラフィックス事前プローブ / 要求 | `auto`（WebGPU あり・WebGL2 あり） | `auto`（WebGPU あり・WebGL2 あり） | `webgl`（WebGPU adapter `null` → `WebGL2 / selected=Gl`） |
 | `crossOriginIsolated` | `false` | `false` | `false` |
-| 起動時間（ページ読込〜GPUI 準備完了） | `601 ms` | 実測合格（`checksPassed=true`） | `1,386 ms` |
+| 起動合計 `totalBootMs` | `771 ms` | `613 ms` | `1,492 ms` |
+| 段階内訳（ms: Wasm / Font / WebGPU / WebGL2 / start / ready / frame） | `85 / 11 / 61 / 73 / 4 / 534 / 3` | `78 / 102 / 52 / 228 / 4 / 149 / 1` | `70 / 7 / 0 / 181 / 1 / 1,229 / 4` |
+| Rust 側テレメトリ（ms: start / launch / dispatch / resolved / frame） | `271.3 / 661 / 692.8 / 807 / 807` | `489.8 / 523.9 / 545 / 640.6 / 640.7` | `351 / 624 / 628 / 1,580 / 1,580` |
+| 必須試験件数（4 状態） | `PASS=17 / FAIL=0 / BLOCKED=0 / SKIPPED=0` | `PASS=17 / FAIL=0 / BLOCKED=0 / SKIPPED=0` | `PASS=16 / FAIL=0 / BLOCKED=0 / SKIPPED=0` |
 | 画面入力経路（`uiInputMode`: 読み仮名入力→出力→再読込） | **合格**（Windows 全 `7,613 B` 一致） | **合格**（Windows 全 `7,613 B` 一致） | 未実施（WebDriver BiDi API 経路のみ） |
 | テスト用 API 経路（編集・Undo/Redo・比較切替・NR-08 一致） | **合格**（`7,817 B` 一致） | **合格**（`7,817 B` 一致） | **合格**（`7,817 B` 一致） |
 | 出力再読込・不正 HTML 拒否・XSS 非実行・読取専用保護 | **個別合格**（`xssFired: false`） | **個別合格**（`xssFired: false`） | **個別合格**（`xssFired: false`） |
-| 画像処理（PNG→512×512 RGBA Wasm / WebP q90 Canvas・SVG 拒否） | **個別合格**（`RIFF..WEBP`・SVG 拒否） | **個別合格**（`RIFF..WEBP`・SVG 拒否） | **個別合格**（`30 ms` / `28 ms`、`1,472 B` `RIFF..WEBP`・SVG 拒否） |
+| 画像処理（PNG→512×512 RGBA Wasm / WebP q90 Canvas・SVG 拒否） | **個別合格**（`39 ms` / `34 ms`、`1,934 B` `RIFF..WEBP`・SVG 拒否） | **個別合格**（`45 ms` / `32 ms`、`1,934 B` `RIFF..WEBP`・SVG 拒否） | **個別合格**（`41 ms` / `37 ms`、`1,472 B` `RIFF..WEBP`・SVG 拒否） |
 | 編集中のサーバー送信・外部通信（ローカル観測範囲） | `0 件` / `0 件` | `0 件` / `0 件` | サーバー送信 `0 件` |
 
-#### 配信サイズ実測（`experiments/wasm-gpui` release 構成・ローカル計測）
+#### Firefox ローカル実測と基点 `6f883c3` GitHub Actions 結果の対比
+
+ローカルの成功結果と GitHub Actions 上の失敗結果は別環境の事実として区別する。
+
+| 項目 | ローカル Windows 11 x64（AUD-99 改修後） | 基点 `6f883c3` GitHub Actions（`windows-2025`） |
+|---|---|---|
+| 対象実行 | ローカル `task-2755`（`LOCAL-AUD99`） | [Rust Product push `52462212185`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52462212185) / [PR `52462219413`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52462219413)（job `162304123873`） |
+| Firefox 結果 | `PASS=16 / FAIL=0 / BLOCKED=0 / SKIPPED=0`（起動 `1,492 ms`、`requested=WebGl`, `selected=Gl`） | **失敗**（25 秒起動タイムアウトで 18 件失敗、`<canvas>` 未生成、status=`起動中…` のまま） |
+| 後続項目の扱い | 個別に評価して合格 | 旧版 `verify_firefox.mjs` が BiDi 例外を `|| "{}"` で握り潰し、誤った `XSS 発火`・`0 B vs 7,817 B` を出力した |
+| Wasm 監査 Artifact | `browser-audit-report.json`・`firefox-audit-report.json`・`wasm-verification-summary.json`・`SHA256SUMS.txt` を生成・検証 | **両実行とも未保存**（後続 AUD-100 で `if: always()` 保存・`--enforce` 失敗維持へ修正） |
+
+#### 配信サイズ実測（`experiments/wasm-gpui` release 構成・AUD-99 計測コード反映後ローカル計測）
 
 | ファイル | 生サイズ（バイト） | gzip 圧縮後（バイト / 目安） | 備考 |
 |---|---:|---:|---|
-| `pkg/wasm_gpui_bg.wasm` | `17,768,131 B`（16.95 MiB） | `5,094,569 B`（**4.86 MiB**） | `opt-level = "z"`, `lto = true`, `codegen-units = 1`（`wasm-opt` 未適用） |
-| `pkg/wasm_gpui.js` | `169,925 B` | `25,468 B`（0.02 MiB） | `wasm-bindgen 0.2.131` 生成 |
-| `index.html` ＋ `app.js` | `5,514 B`（`1,921` + `3,593`） | `2,547 B`（< 0.01 MiB） | CSP 準拠の外部モジュール構成 |
+| `pkg/wasm_gpui_bg.wasm` | `17,774,597 B`（16.95 MiB） | `5,098,639 B`（**4.86 MiB**） | `opt-level = "z"`, `lto = true`, `codegen-units = 1`（`wasm-opt` 未適用） |
+| `pkg/wasm_gpui.js` | `170,968 B` | `25,674 B`（0.02 MiB） | `wasm-bindgen 0.2.131` 生成 |
+| `index.html` ＋ `app.js` | `12,852 B`（`1,921` + `10,931`） | `4,549 B`（< 0.01 MiB） | CSP 準拠の外部モジュール＋起動段階計測構成 |
 | 試作フォント（`fonts/latin.ttf`、非コミット） | `2,049,096 B`（1.95 MiB） | `1,211,231 B`（**1.16 MiB**） | ローカル SIL OFL `NotoSans[wdth,wght].ttf` を試作配信 |
-| **初回転送合計（試作時点）** | **19,992,666 B**（19.07 MiB） | **6,333,815 B（約 6.04 MiB）** | 本番では日本語サブセットフォントへ置換＋`wasm-opt` 適用で最適化余地あり |
+| **初回転送合計（試作時点）** | **20,007,513 B**（19.08 MiB） | **6,340,093 B（約 6.05 MiB）** | 本番では日本語サブセットフォントへ置換＋`wasm-opt` 適用で最適化余地あり |
+
+### 4.5 AUD-99〜101 の原因整理と改修内容（独立再監査待ち）
+
+#### AUD-99: Firefox 起動障害調査・段階計測・4 状態判定・必須ブラウザ化
+
+基点 `6f883c3` の CI ログ（job `162304123873`）では、Chrome/Edge が `--enable-unsafe-swiftshader` 付きで 24.5 秒に完了した後、Firefox が 25 秒でタイムアウトし `<canvas>` 未生成のまま終了した。`gpui_platform_web = 0.3.0` は `WebPlatform::run` 内で非同期に `initialize_graphics` を実行し完了するまで `on_finish_launching` を呼ばないため、GPU のない `windows-2025` ランナー上で `navigator.gpu.requestAdapter()` が応答しないか、ソフトウェア WebGL 設定不足でグラフィック初期化が失敗・停滞した可能性がある（特定バックエンド不足とは断定せず、CI 再実行時の段階計測で確認する）。
+
+実施した改修は次のとおりである（`Cargo.lock` は無変更、`perf_now_ms()` は `js_sys::Reflect` で取得）。
+
+- `experiments/wasm-gpui/src/lib.rs`: `BootTelemetry`（`start_called_ms`、`on_finish_launching_ms`、`open_window_dispatched_ms`、`open_window_resolved_ms`、`first_frame_ms`、`requested_backend`、`open_window_error`、`wasm_panic`）とサニタイズ済み panic hook、`backend_pref: Option<String>` 引数、`get_boot_telemetry_json()` を追加した。
+- `experiments/wasm-gpui/web/app.js`: `window.__ssseBootDiag` へ各段階時刻・HTTP 取得結果・`webgl2Probe`・3,000 ms 上限付き `webgpuProbe`（`null`/タイムアウト/例外時は `webgl` を要求）・`jsErrors`・`unhandledRejections` を記録し、`wasmPanic`・`openWindowError`・`Failed to initialize browser graphics:` 表示を即時失敗として捕捉する。
+- `experiments/wasm-gpui/verify_firefox.mjs`（16 項目）と `verify_browsers.mjs`（17 項目）: 4 状態モデル（`PASS` / `FAIL` / `BLOCKED` / `SKIPPED`）を導入し、BiDi 例外や評価結果欠落を `{}` へ変換しない `unwrapBidiEval` を実装した。起動失敗時は `gpui_boot_and_canvas=FAIL`・後続 14 項目を `BLOCKED` とし、Firefox の一時プロファイル `user.js` へソフトウェア WebGL/WebRender 設定（`webgl.force-enabled=true`、`gfx.webrender.software=true`）を投入した。`--allow-missing-browser` は廃止し、`chrome`・`edge`・`firefox` のいずれかが不在なら `BLOCKED` で終了コード `1` とする。タイムアウト上限は 30,000 ms（既定は 25,000 ms を維持）。
+
+#### AUD-100: Wasm 監査 Artifact の失敗時保存と 8 ケース否定試験
+
+`.github/workflows/rust-product.yml` の `wasm-prototype-verify` を再構成し、Chromium と Firefox を独立に実行して直後に終了コードを `GITHUB_ENV` へ保持する方式へ改めた。`scripts/package_wasm_audit.py`（自己試験 5/5 合格）はレポート欠落・破損時も安全な代替 JSON を合成し、個人パス等の禁止文字列検査（`sanitize_rust_audit.check_no_forbidden_content` 再利用）を通して `browser-audit-report.json`・`firefox-audit-report.json`・`wasm-verification-summary.json`・`SHA256SUMS.txt` を `if: always()` でアップロードし、最後に `--enforce`（`continue-on-error` なし）で失敗を維持する。あわせて `scripts/test_wasm_audit_negative.py` を新設し、期待 HTML 1 バイト改変・欠落・実 Firefox 起動失敗・模擬 BiDi 例外・模擬評価結果欠落・Firefox/Chrome 不在・片側失敗時の証跡保全・証跡保存後の CI 失敗維持の 8 ケースとワークフロー検査（計 8/8＋検査 1 件）がローカルで合格した。
+
+#### AUD-101: `rust-r0.yml` の手動起動限定化
+
+`.github/workflows/rust-r0.yml` のトリガーを `on: workflow_dispatch:` のみに変更し、`experiments/{iced,egui,slint,gpui}` と各 `Cargo.lock` はアーカイブとして無変更で保持した。製品ワークスペース（`rust/`）・`experiments/wasm-gpui/`・`rust-product.yml`・Python CI の自動実行は維持する。なお、読取専用の確認（`git cat-file -t origin/main:.github/workflows/rust-r0.yml` が終了コード 128）により `origin/main` には当該ワークフローが存在しないことを確認したため、状態は **`workflow_dispatch` 限定化済み。既定ブランチ未反映のため手動起動未確認** と記録する。
 
 ### 4.4 確認した制約・未確定事項と代替案（案 1・案 2・案 3）の比較
 

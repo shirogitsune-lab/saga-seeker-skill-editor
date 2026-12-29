@@ -57,6 +57,8 @@ lock のレコード数は依存名の一意数や最終 EXE の DLL 数では�
 - 実験パッケージのライセンス欄は MIT だが、依存を MIT とみなしてはいけない。GPUI Kit/GPUI は Apache-2.0、iced は MIT、eframe は MIT OR Apache-2.0 である。Slint は GPL-3.0-only、Slint Royalty-free 2.0、Slint Software 3.0 の選択制で、単純な MIT/Apache/BSD 互換ではない（[Slint のライセンス説明](https://github.com/slint-ui/slint/blob/master/README.md?plain=1)、[Royalty-free 条件](https://github.com/slint-ui/slint/blob/master/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md)）。商用配布で AboutSlint/badge 等の条件を受け入れられるか、または商用契約が必要かを R2 前に法務確認する。
 - lock は crates.io 固定だが、ロックだけでは全推移依存の SPDX、NOTICE、build script 生成物、フォント、画像、shader の再配布条件を確認できない。[R0の検査結果](supply.md)を基準に、R1では依存変更時に再検査し、未知ライセンス、copyleft、禁止ライセンス、著作権表示を停止条件にする。ゲーム由来のシート、画像、音声カタログの権利は GUI crate のライセンスと別であり、依存に追加してよい根拠にはならない。
 
+**2026-12-29 追記（AUD-101）**: 4 候補比較プロジェクト（`experiments/{iced,egui,slint,gpui}` および各 `Cargo.lock`）と比較記録は歴史的選定資料として保管し、削除・移動しない。`.github/workflows/rust-r0.yml` のトリガーは `workflow_dispatch` のみへ限定した（通常の製品開発では継続的な依存更新対象外とし、R0 単独の失敗で製品版を不合格としない）。既定ブランチ（`main`）上に `.github/workflows/rust-r0.yml` は未配置のため、**`workflow_dispatch` 限定化済み。既定ブランチ未反映のため手動起動未確認**。
+
 ## 5. 工数見積り（未検証の仮置き）
 
 R1 の薄い試作（合成シート 1 枚、プロフィール 1 項目、別名保存、同じ入力で比較）を、Windows 実機・IME・Narrator・3 DPI・3テーマ・画像操作まで含めた場合の**見積り**である。全機能移植の見積りではない。

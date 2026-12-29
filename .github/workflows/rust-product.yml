@@ -346,10 +346,58 @@ jobs:
           persist-credentials: false
 
       - name: Cache Cargo registry (Wasm)
+        id: wasm-reg-cache
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.cargo/registry/cache
           key: wasm-proto-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'experiments/wasm-gpui/Cargo.lock') }}
+
+      - name: Cache third-party Wasm compiled dependencies (PERF-CI-01)
+        id: wasm-target-cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            rust/target
+            experiments/wasm-gpui/target
+          key: wasm-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.event_name }}-rust1.100.1-wasm32-nodef-dbg0-inc0-optz-lto1-cgu1-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock', 'rust/Cargo.toml', 'rust/crates/*/Cargo.toml', 'experiments/wasm-gpui/Cargo.lock', 'experiments/wasm-gpui/Cargo.toml') }}
+
+      - name: Prune project-owned artifacts after target cache restore (PERF-CI-01)
+        id: wasm-cache-prune-pre
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $prefixes = @(
+            'sheet_core*', 'libsheet_core*', 'sheet-core*',
+            'sheet_app*', 'libsheet_app*', 'sheet-app*',
+            'sheet_desktop*', 'libsheet_desktop*', 'sheet-desktop*',
+            'wasm_gpui*', 'libwasm_gpui*', 'wasm-gpui*',
+            'generate_wasm_fixture*'
+          )
+          $removed = 0
+          foreach ($root in @('rust/target', 'experiments/wasm-gpui/target')) {
+            if (-not (Test-Path -LiteralPath $root)) { continue }
+            foreach ($d in @(Get-ChildItem -LiteralPath $root -Recurse -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -in @('incremental', 'examples') })) {
+              if (Test-Path -LiteralPath $d.FullName) { Remove-Item -LiteralPath $d.FullName -Recurse -Force; $removed++ }
+            }
+            foreach ($w in @(Get-ChildItem -LiteralPath $root -Recurse -File -Force -Filter '*.wasm' -ErrorAction SilentlyContinue)) {
+              if (Test-Path -LiteralPath $w.FullName) { Remove-Item -LiteralPath $w.FullName -Force; $removed++ }
+            }
+            foreach ($item in @(Get-ChildItem -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue | Where-Object {
+              $parent = $_.Directory.Name
+              if (-not $parent) { $parent = $_.Parent.Name }
+              $parent -in @('deps', '.fingerprint', 'build', 'debug', 'release')
+            })) {
+              $hit = $false
+              foreach ($p in $prefixes) {
+                if ($item.Name -like $p) { $hit = $true; break }
+              }
+              if ($hit -and (Test-Path -LiteralPath $item.FullName)) {
+                Remove-Item -LiteralPath $item.FullName -Recurse -Force
+                $removed++
+              }
+            }
+          }
+          Write-Output "Pruned $removed project-owned target entries before build"
 
       - name: Install wasm32-unknown-unknown target on pinned 1.100.1
         id: wasm-toolchain
@@ -368,7 +416,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
           cargo check -p sheet-core -p sheet-app -p sheet-desktop --no-default-features --target wasm32-unknown-unknown --locked
+          $sw.Stop()
+          "WASM_SEC_SHARED=$([math]::Round($sw.Elapsed.TotalSeconds, 1))" >> $env:GITHUB_ENV
           git diff --exit-code -- Cargo.lock ../LICENSE LICENSE-AGPL-3.0
 
       - name: Install pinned wasm-bindgen-cli 0.2.131
@@ -396,16 +447,27 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          $swFix = [System.Diagnostics.Stopwatch]::StartNew()
           Push-Location rust
           try {
             cargo run -p sheet-app --example generate_wasm_fixture --locked -- ..\work\wasm-verify
           } finally { Pop-Location }
+          $swFix.Stop()
+          "WASM_SEC_FIXTURE=$([math]::Round($swFix.Elapsed.TotalSeconds, 1))" >> $env:GITHUB_ENV
 
           Push-Location experiments/wasm-gpui
           try {
             cargo fmt --all -- --check
+            $swChk = [System.Diagnostics.Stopwatch]::StartNew()
             cargo check --target wasm32-unknown-unknown --locked
+            $swChk.Stop()
+            "WASM_SEC_CHECK=$([math]::Round($swChk.Elapsed.TotalSeconds, 1))" >> $env:GITHUB_ENV
+
+            $swRel = [System.Diagnostics.Stopwatch]::StartNew()
             cargo build --release --target wasm32-unknown-unknown --locked
+            $swRel.Stop()
+            "WASM_SEC_RELEASE=$([math]::Round($swRel.Elapsed.TotalSeconds, 1))" >> $env:GITHUB_ENV
+
             $siteDir = New-Item -Force -ItemType Directory -Path '..\..\work\wasm-site\saga-seeker-skill-editor'
             $pkgDir = New-Item -Force -ItemType Directory -Path (Join-Path $siteDir.FullName 'pkg')
             $fontDir = New-Item -Force -ItemType Directory -Path (Join-Path $siteDir.FullName 'fonts')
@@ -426,6 +488,45 @@ jobs:
           $rawDir = New-Item -Force -ItemType Directory -Path 'work/wasm-raw-audit'
           Copy-Item 'work/wasm-verify/fixture_manifest.json' (Join-Path $rawDir.FullName 'fixture_manifest.json') -Force
 
+      - name: Prune project-owned artifacts before target cache save (PERF-CI-01)
+        id: wasm-cache-prune-post
+        if: steps.wasm-build.outcome == 'success'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $prefixes = @(
+            'sheet_core*', 'libsheet_core*', 'sheet-core*',
+            'sheet_app*', 'libsheet_app*', 'sheet-app*',
+            'sheet_desktop*', 'libsheet_desktop*', 'sheet-desktop*',
+            'wasm_gpui*', 'libwasm_gpui*', 'wasm-gpui*',
+            'generate_wasm_fixture*'
+          )
+          $removed = 0
+          foreach ($root in @('rust/target', 'experiments/wasm-gpui/target')) {
+            if (-not (Test-Path -LiteralPath $root)) { continue }
+            foreach ($d in @(Get-ChildItem -LiteralPath $root -Recurse -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -in @('incremental', 'examples') })) {
+              if (Test-Path -LiteralPath $d.FullName) { Remove-Item -LiteralPath $d.FullName -Recurse -Force; $removed++ }
+            }
+            foreach ($w in @(Get-ChildItem -LiteralPath $root -Recurse -File -Force -Filter '*.wasm' -ErrorAction SilentlyContinue)) {
+              if (Test-Path -LiteralPath $w.FullName) { Remove-Item -LiteralPath $w.FullName -Force; $removed++ }
+            }
+            foreach ($item in @(Get-ChildItem -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue | Where-Object {
+              $parent = $_.Directory.Name
+              if (-not $parent) { $parent = $_.Parent.Name }
+              $parent -in @('deps', '.fingerprint', 'build', 'debug', 'release')
+            })) {
+              $hit = $false
+              foreach ($p in $prefixes) {
+                if ($item.Name -like $p) { $hit = $true; break }
+              }
+              if ($hit -and (Test-Path -LiteralPath $item.FullName)) {
+                Remove-Item -LiteralPath $item.FullName -Recurse -Force
+                $removed++
+              }
+            }
+          }
+          Write-Output "Pruned $removed project-owned target entries before cache save"
+
       - name: Run Chromium and Firefox Wasm verifications independently (AUD-99 / AUD-100)
         id: wasm-browsers
         if: steps.wasm-build.outcome == 'success'
@@ -433,12 +534,15 @@ jobs:
         run: |
           $ErrorActionPreference = 'Continue'
           $PSNativeCommandUseErrorActionPreference = $false
+          $swBr = [System.Diagnostics.Stopwatch]::StartNew()
           $rawDir = 'work/wasm-raw-audit'
           New-Item -Force -ItemType Directory -Path $rawDir | Out-Null
           node experiments/wasm-gpui/verify_browsers.mjs --commit-sha "${{ github.sha }}" --env-label "github-actions-windows-2025" --out-json "$rawDir/browser-audit-report.json"
           $chromExit = $LASTEXITCODE
           node experiments/wasm-gpui/verify_firefox.mjs --commit-sha "${{ github.sha }}" --env-label "github-actions-windows-2025" --out-json "$rawDir/firefox-audit-report.json"
           $ffExit = $LASTEXITCODE
+          $swBr.Stop()
+          "WASM_SEC_BROWSERS=$([math]::Round($swBr.Elapsed.TotalSeconds, 1))" >> $env:GITHUB_ENV
           "CHROMIUM_EXIT=$chromExit" >> $env:GITHUB_ENV
           "FIREFOX_EXIT=$ffExit" >> $env:GITHUB_ENV
           Write-Output "Captured browser exits: chromium=$chromExit firefox=$ffExit"
@@ -451,8 +555,11 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          $swNeg = [System.Diagnostics.Stopwatch]::StartNew()
           python scripts/package_wasm_audit.py --self-test
           python scripts/test_wasm_audit_negative.py
+          $swNeg.Stop()
+          "WASM_SEC_NEG=$([math]::Round($swNeg.Elapsed.TotalSeconds, 1))" >> $env:GITHUB_ENV
 
       - name: Package anonymized Wasm audit evidence regardless of browser failure (AUD-100 / AUD-102 / AUD-103)
         id: wasm-package
@@ -494,6 +601,8 @@ jobs:
           OUTCOME_NEG: ${{ steps.wasm-neg-tests.outcome }}
           OUTCOME_PKG: ${{ steps.wasm-package.outcome }}
           OUTCOME_UPLOAD: ${{ steps.wasm-upload.outcome }}
+          REG_CACHE_HIT: ${{ steps.wasm-reg-cache.outputs.cache-hit }}
+          TARGET_CACHE_HIT: ${{ steps.wasm-target-cache.outputs.cache-hit }}
         run: |
           $summaryLine = '結果取得不能'
           $sumPath = 'work/wasm-public-audit/wasm-verification-summary.json'
@@ -508,11 +617,21 @@ jobs:
               $summaryLine = '結果取得不能（JSON解析失敗）'
             }
           }
+          $regHit = if ($env:REG_CACHE_HIT) { $env:REG_CACHE_HIT } else { 'n/a' }
+          $tgtHit = if ($env:TARGET_CACHE_HIT) { $env:TARGET_CACHE_HIT } else { 'n/a' }
+          $tShared = if ($env:WASM_SEC_SHARED) { "$($env:WASM_SEC_SHARED)s" } else { 'n/a' }
+          $tFixture = if ($env:WASM_SEC_FIXTURE) { "$($env:WASM_SEC_FIXTURE)s" } else { 'n/a' }
+          $tCheck = if ($env:WASM_SEC_CHECK) { "$($env:WASM_SEC_CHECK)s" } else { 'n/a' }
+          $tRel = if ($env:WASM_SEC_RELEASE) { "$($env:WASM_SEC_RELEASE)s" } else { 'n/a' }
+          $tBr = if ($env:WASM_SEC_BROWSERS) { "$($env:WASM_SEC_BROWSERS)s" } else { 'n/a' }
+          $tNeg = if ($env:WASM_SEC_NEG) { "$($env:WASM_SEC_NEG)s" } else { 'n/a' }
           @"
           ## Wasm Prototype Verification Summary (Non-Publishing)
 
           - **Target SHA**: ``${{ github.sha }}``
           - **Publishing / GitHub Pages**: **Disabled** (verification only; no Pages deploy, no Release artifact)
+          - **Cache Hits (`PERF-CI-01`)**: registry=``$regHit``, deps-target=``$tgtHit`` (project-owned crates/wasm/incremental pruned pre-build and pre-save; no ``restore-keys``)
+          - **Stage Timings (`PERF-CI-01`)**: shared=``$tShared``, fixture=``$tFixture``, check=``$tCheck``, release=``$tRel``, browsers=``$tBr``, neg-tests=``$tNeg``
           - **Toolchain (`1.100.1` + `wasm32-unknown-unknown`)**: $env:OUTCOME_TOOLCHAIN
           - **Shared Crates (`sheet-core` / `sheet-app` / `sheet-desktop` `--no-default-features`)**: $env:OUTCOME_SHARED
           - **Wasm Release Build & Fixtures**: $env:OUTCOME_BUILD

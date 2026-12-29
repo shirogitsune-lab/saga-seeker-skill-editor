@@ -228,7 +228,8 @@ Wasm 監査スクリプトの独立確認結果は、既存自己試験 `5/5`・
 - **完全一致キー**: `wasm-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.event_name }}-rust1.100.1-wasm32-nodef-dbg0-inc0-optz-lto1-cgu1-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock', 'rust/Cargo.toml', 'rust/crates/*/Cargo.toml', 'experiments/wasm-gpui/Cargo.lock', 'experiments/wasm-gpui/Cargo.toml') }}`（OS・アーキテクチャ・push/PR 信頼境界・ツールチェーン・プロファイル・features・ロック/マニフェスト変更時に自動無効化）。
 - **プロジェクト生成物の混入防止**: キャッシュ復元直後（ビルド前）と `wasm-build` 成功直後（キャッシュ保存前）の双方で、`incremental`・`examples`・`*.wasm` およびプロジェクト自身のクレート生成物（`sheet_core*`・`sheet_app*`・`sheet_desktop*`・`wasm_gpui*`・`generate_wasm_fixture*` と各 `lib*`/ハイフン表記）を削除し、製品・試作クレートは常に `HEAD` から再コンパイルする。
 - **維持した品質条件**: `opt-level = "z"`・`lto = true`・`codegen-units = 1`・`cargo fmt`・`cargo check`・`cargo build --release`・ブラウザ 3 種・否定試験・`if: always()` Artifact 保全・`--enforce`・新規外部 Action/sccache 不使用をすべて維持した。
-- **計測出力と現状**: `Wasm Prototype Job Summary` にキャッシュ命中有無（`registry` / `deps-target`）と主要 6 工程の実測秒数（`shared`・`fixture`・`check`・`release`・`browsers`・`neg-tests`）を出力する。**キャッシュ命中時の短縮効果（目標 10 分以内）は CI 未実測のため未達成扱い**とし、後続 CI 実測で初回・命中時を比較する。
+- **計測出力と現状**: `Wasm Prototype Job Summary` にキャッシュ命中有無（`registry` / `deps-target`）と主要 6 工程の実測秒数（`shared`・`fixture`・`check`・`release`・`browsers`・`neg-tests`）を出力する。
+- **初回実測記録（基点 `da900cb`、2026-12-29 独立監査確認）**: push #51 `15m21s` → **push #53（`52535673833`）約 `10m17s`**、PR #52 `16m53s` → **PR #54（`52535680599`）約 `11m57s`**（約 29〜33% の実測時間短縮）。ただし新設 `deps-target` キャッシュは push・PR ともに**未命中**で各約 900 MB の初回保存に成功した段階のため、**キャッシュ命中による短縮効果は未判定**（後続の通常修正 push で測定継続）。
 
 #### 必須試験 ID の更新手順（AUD-102）
 

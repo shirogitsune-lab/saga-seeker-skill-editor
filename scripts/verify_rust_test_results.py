@@ -159,6 +159,11 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "g3a_07_variable_count_undo_redo_and_post_save_rebuild",
         "g3a_08_ssse_draft2_recovery_roundtrip_all_13_scenarios",
         "g3a_09_ssse_draft2_legacy_compat_and_corruption_negative_tests",
+        "aud_111_unedited_vacant_li_byte_preservation",
+        "aud_112_rejected_operations_preserve_draft_invariance",
+        "aud_108_readonly_skills_does_not_block_other_section_recovery",
+        "aud_109_pending_confirm_composite_recovery_and_saved_default_protection",
+        "aud_110_post_save_undo_redo_recovery_roundtrip_and_meta_sync",
     ),
 }
 
@@ -446,6 +451,11 @@ def run_self_test() -> int:
         ("g3a_07_variable_count_undo_redo", "R4-G3A"),
         ("g3a_08_ssse_draft2_recovery_roundtrip", "R4-G3A"),
         ("g3a_09_ssse_draft2_legacy_compat", "R4-G3A"),
+        ("aud_111_unedited_vacant_li_byte_preservation", "R4-G3A"),
+        ("aud_112_rejected_operations_preserve_draft_invariance", "R4-G3A"),
+        ("aud_108_readonly_skills_does_not_block_other_section_recovery", "R4-G3A"),
+        ("aud_109_pending_confirm_composite_recovery_and_saved_default_protection", "R4-G3A"),
+        ("aud_110_post_save_undo_redo_recovery_roundtrip_and_meta_sync", "R4-G3A"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -454,7 +464,7 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (51/51 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (56/56 cases passed)")
     return 0
 
 

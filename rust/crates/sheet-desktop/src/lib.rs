@@ -3402,6 +3402,9 @@ mod tests {
 
         // 2. Real Windows 11 GPUI window lifecycle & IME close-guard verification.
         if std::env::var_os("SAGA_SEEKER_RUN_REAL_GPUI_WINDOW").is_none() {
+            println!(
+                "[AUD-94/95] CI_ONLY: state-transition and Alt+F4 keybinding checks executed; real GPUI window checks skipped (SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1 unset). Manual OS-window and physical Japanese IME remain 未判定; standalone QuitApp UI/shortcut is currently unconnected."
+            );
             return;
         }
         let dir = temp_dir("aud94-95-real");
@@ -3594,10 +3597,12 @@ mod tests {
                             PlatformInput::KeyUp(KeyUpEvent { keystroke: ks }),
                             cx,
                         );
+                        // Also verify direct QuitApp action dispatch routes through the same IME close guard.
+                        window.dispatch_action(Box::new(QuitApp), cx);
                     })
                     .unwrap();
                 cx.update(|cx| {
-                    assert_eq!(cx.windows().len(), 2, "MainWindow must stay open during IME");
+                    assert_eq!(cx.windows().len(), 2, "MainWindow must stay open during IME (Alt+F4 & QuitApp)");
                 });
                 main_win
                     .update(cx, |_, window, cx| {

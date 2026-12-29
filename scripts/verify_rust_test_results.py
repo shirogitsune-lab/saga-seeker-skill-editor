@@ -149,6 +149,17 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "tests::aud_94_95_real_window_compare_lifecycle_and_ime_close_guard",
         "shell::tests::r4_g3_init_unconnected_tab_labels_and_copy_consistency",
     ),
+    "R4-G3A": (
+        "g3a_01_default_catalog_apply_and_exact_validation",
+        "g3a_02_empty_slot_vacant_append_and_contiguous_multi_add",
+        "g3a_03_middle_and_tail_deletion_and_variable_reorder",
+        "g3a_04_protected_default_replacement_and_id_repair",
+        "g3a_05_negative_and_boundary_rejections",
+        "g3a_06_session_skill_commands_and_pending_default_lifecycle",
+        "g3a_07_variable_count_undo_redo_and_post_save_rebuild",
+        "g3a_08_ssse_draft2_recovery_roundtrip_all_13_scenarios",
+        "g3a_09_ssse_draft2_legacy_compat_and_corruption_negative_tests",
+    ),
 }
 
 S1_GROUPS = ("S1-01", "S1-02", "S1-03", "S1-04", "S1-05", "S1-06", "S1-07")
@@ -171,7 +182,7 @@ S2_GROUPS = (
 S3_GROUPS = ("S3-01", "S3-03", "S3-04", "S3-05", "S3-06", "S3-07", "S3-08", "S3-09")
 S4_GROUPS = ("S4-01", "S4-02", "S4-03", "S4-04", "S4-05")
 S5_GROUPS = ("S5-01", "S5-02", "S5-03")
-R4_GROUPS = ("R4-INIT", "R4-G1", "R4-G2", "V3-NR", "R4-G3-INIT")
+R4_GROUPS = ("R4-INIT", "R4-G1", "R4-G2", "V3-NR", "R4-G3-INIT", "R4-G3A")
 
 REQUIRED_COMPILE_FAIL_DOCTESTS = 3
 DOCTEST_COMPILE_FAIL_RE = re.compile(
@@ -426,6 +437,15 @@ def run_self_test() -> int:
         ("aud_95_main_close_guard", "R4-G3-INIT"),
         ("aud_94_95_real_window_compare", "R4-G3-INIT"),
         ("r4_g3_init_unconnected_tab", "R4-G3-INIT"),
+        ("g3a_01_default_catalog_apply", "R4-G3A"),
+        ("g3a_02_empty_slot_vacant_append", "R4-G3A"),
+        ("g3a_03_middle_and_tail_deletion", "R4-G3A"),
+        ("g3a_04_protected_default_replacement", "R4-G3A"),
+        ("g3a_05_negative_and_boundary", "R4-G3A"),
+        ("g3a_06_session_skill_commands", "R4-G3A"),
+        ("g3a_07_variable_count_undo_redo", "R4-G3A"),
+        ("g3a_08_ssse_draft2_recovery_roundtrip", "R4-G3A"),
+        ("g3a_09_ssse_draft2_legacy_compat", "R4-G3A"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -434,7 +454,7 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (42/42 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (51/51 cases passed)")
     return 0
 
 

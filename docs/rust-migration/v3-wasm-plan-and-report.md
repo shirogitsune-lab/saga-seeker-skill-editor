@@ -199,16 +199,24 @@ GUI コードを二重保守せずに済む **案 1（GPUI Kit 共通 GUI の Wa
 
 前回記録した既存否定試験 `8/8` はローカルでの結果であり、`cc9529c` の **Rust Product CI 全体は既存否定試験 Case 7（Step 9）で不合格** となった（Step 10〜12 の保存・アップロード・Summary は成功、Step 13 で失敗を伝播）。
 
-### 4.7 AUD-104・AUD-105 の修正内容（独立再監査待ち）
+### 4.7 AUD-104・AUD-105 の修正と `46c66fc` 独立再監査結果
 
-基点 `cc9529c` の独立監査で新規に確認された 2 件について、修正前に隔離一時ディレクトリで再現し、`scripts/package_wasm_audit.py`・`scripts/test_wasm_audit_negative.py` を修正した。
+基点 `cc9529c` の独立監査で新規に確認された 2 件について、修正前に隔離一時ディレクトリで再現し、`scripts/package_wasm_audit.py`・`scripts/test_wasm_audit_negative.py` を修正した（コミット `0ee678848467f1f070d0754bed83f6135b4bacd6`・`46c66fcc50d060f2190ef814af827476330a9d33`）。基点 `46c66fcc50d060f2190ef814af827476330a9d33`（PR 検証用マージ SHA `d21f6afbf803f38e5984286ca0746ef798799079`）の独立再監査（[Rust Product push #47 `52513321078`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52513321078)・[PR #48 `52513326650`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52513326650)・[Python CI #114 `52513326777`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52513326777)）により、**`AUD-104`・`AUD-105` とも独立監査合格** が確定した。
 
-| 監査 ID | 修正前の再現結果（基点 `cc9529c`） | 根本原因と修正内容 | 修正後のローカル結果 |
+| 監査 ID | 修正前の再現結果（基点 `cc9529c`） | 根本原因と修正内容 | 独立再監査結果（基点 `46c66fc`） |
 |---|---|---|---|
-| `AUD-104`（重大度: 高） | (1)(3) 旧保存先不在時の合成 Chromium＋実 `fixture_manifest.json`＋未整合 Firefox → 12 件の `integrityErrors` で Chrome/Edge/Firefox とも `FAIL`、(2) 旧レポート残存＋未整合 Firefox → Chrome/Edge `PASS`・Firefox `FAIL`（2 件の SHA/env 不一致）、(4) 同一生成元＋整合 Firefox 失敗 → `Chrome=PASS, Edge=PASS, Firefox=FAIL, integrityErrors=[]`、(5) Firefox SHA/env のみ不一致 → 2 件の不一致 | Case 7 が旧保存先 `work/wasm-verify/browser-audit-report.json` に依存していたため、クリーンな CI では合成 Chromium（`1,234 B`/`1,200 B`）と実 `fixture_manifest.json`（`7,817 B`/`7,613 B`）が混在し、Firefox の `commitSha`/`executionEnvironment` も未整合だった。Case 7 を同一合成 bundle 由来の自己完結型試験へ改修（失敗時の非機密診断出力を追加）し、`--verify-dir`/`--real-raw-dir` オプション、同一生成元の実 Chromium＋Firefox 失敗統合試験（`AUD-104a`）、混在拒否（`AUD-104b`）、Firefox SHA/env 不一致拒否（`AUD-104c`）を追加 | 既存生成物残存環境・クリーン環境相当とも `baseline=8/8, aud104_reg=3/3` 合格（**独立再監査待ち**） |
-| `AUD-105`（重大度: 中） | 正常パッケージの `wasm-verification-summary.json` のみ改変して `SHA256SUMS.txt` を再生成した 4 ケース（Firefox `webBytes=1`、`requiredCheckCountsByBrowser.firefox=0`、Firefox `exitCode=1`、Firefox `checksPassed=1`［int］）がいずれも `enforce_audit` を誤通過 | `enforce_audit()` の `summary` 照合が一部項目に限定され、Python の `True == 1` により型差異も通していた。`_expected_summary_metadata()`・`_validate_exact_check_counts()`・`_validate_exact_comparison_block()`・`_validate_summary_against_revalidated()` を導入し、トップレベル（`requiredBrowsers`・`requiredCheckCountsByBrowser` 等）とブラウザ別（`browser`・`overallStatus`・`checksPassed`・`checkCounts`・`exitCode`・`integrityErrors`・`outputComparison`・Chrome/Edge の `uiInputComparison`）を `bool`/`int` 厳密区別で再検証結果と照合（Firefox へ UI 比較は必須化しない） | 自己試験 `aud105=14/14`・CLI 否定試験 `aud105_cli=14/14`（すべてハッシュ不一致ではなく期待した AUD-105 理由で拒否）合格（**独立再監査待ち**） |
+| `AUD-104`（重大度: 高） | (1)(3) 旧保存先不在時の合成 Chromium＋実 `fixture_manifest.json`＋未整合 Firefox → 12 件の `integrityErrors` で Chrome/Edge/Firefox とも `FAIL`、(2) 旧レポート残存＋未整合 Firefox → Chrome/Edge `PASS`・Firefox `FAIL`（2 件の SHA/env 不一致）、(4) 同一生成元＋整合 Firefox 失敗 → `Chrome=PASS, Edge=PASS, Firefox=FAIL, integrityErrors=[]`、(5) Firefox SHA/env のみ不一致 → 2 件の不一致 | Case 7 が旧保存先 `work/wasm-verify/browser-audit-report.json` に依存していたため、クリーンな CI では合成 Chromium（`1,234 B`/`1,200 B`）と実 `fixture_manifest.json`（`7,817 B`/`7,613 B`）が混在し、Firefox の `commitSha`/`executionEnvironment` も未整合だった。Case 7 を同一合成 bundle 由来の自己完結型試験へ改修（失敗時の非機密診断出力を追加）し、`--verify-dir`/`--real-raw-dir` オプション、同一生成元の実 Chromium＋Firefox 失敗統合試験（`AUD-104a`）、混在拒否（`AUD-104b`）、Firefox SHA/env 不一致拒否（`AUD-104c`）を追加 | **独立監査合格**（`baseline=8/8, aud104_reg=3/3`、クリーン相当および不正旧レポート残存環境で独立実行確認済み） |
+| `AUD-105`（重大度: 中） | 正常パッケージの `wasm-verification-summary.json` のみ改変して `SHA256SUMS.txt` を再生成した 4 ケース（Firefox `webBytes=1`、`requiredCheckCountsByBrowser.firefox=0`、Firefox `exitCode=1`、Firefox `checksPassed=1`［int］）がいずれも `enforce_audit` を誤通過 | `enforce_audit()` の `summary` 照合が一部項目に限定され、Python の `True == 1` により型差異も通していた。`_expected_summary_metadata()`・`_validate_exact_check_counts()`・`_validate_exact_comparison_block()`・`_validate_summary_against_revalidated()` を導入し、トップレベル（`requiredBrowsers`・`requiredCheckCountsByBrowser` 等）とブラウザ別（`browser`・`overallStatus`・`checksPassed`・`checkCounts`・`exitCode`・`integrityErrors`・`outputComparison`・Chrome/Edge の `uiInputComparison`）を `bool`/`int` 厳密区別で再検証結果と照合（Firefox へ UI 比較は必須化しない） | **独立監査合格**（自己試験 `aud105=14/14`・CLI 否定試験 `aud105_cli=14/14`、実 Artifact 改変＋ハッシュ再生成の既知 4 ケース拒否を独立確認済み） |
 
-なお、既存試験（`package_wasm_audit.py --self-test` の `baseline=5/5, aud102=16/16, aud103=13/13`、`test_wasm_audit_negative.py` の `baseline=8/8, ctrl=1/1, aud102_cli=8/8, aud103_cli=8/8, id_sync=1/1, workflow_check=1/1`）および 3 ブラウザ正常系（Chrome 17/17・Edge 17/17・Firefox 16/16）→ パッケージング（5 点・ハッシュ一覧 4 件）→ `--enforce` もあわせて合格している。
+`46c66fc` の両 Rust 実行の Windows 製品側は Rust 92/92・必須 89/89・変異 4/4・既知脆弱性 0 件・非保守依存警告 5 件・ライセンス/依存関係検査合格・Vault 整合性/自己試験合格。Python CI #114 は Python 3.11・3.13 各 498 件成功（Windows 配布ビルドスキップ）。Artifacts は ZIP 自体の SHA-256 ダイジェスト 6/6 一致・内部 SHA-256 合計 34/34 一致・Python JUnit XML 2 個正常。Rust R0 は自動起動なし。Wasm 正常系の結果（API `7,817 B`・Chrome/Edge 画面入力 `7,613 B` は Windows 期待値とサイズ・SHA-256 一致）は次のとおりである。
+
+| Browser | push（#47） | PR（#48） | push 起動 ms | PR 起動 ms |
+|---|---:|---:|---:|---:|
+| Chrome | 17/17 | 17/17 | `1,063` | `1,134` |
+| Edge | 17/17 | 17/17 | `657` | `1,032` |
+| Firefox | 16/16 | 16/16 | `2,999` | `3,682` |
+
+Wasm 監査スクリプトの独立確認結果は、既存自己試験 `5/5`・`AUD-102` 自己試験 `16/16`・`AUD-103` 自己試験 `13/13`・`AUD-105` 自己試験 `14/14`・既存否定試験 `8/8`・正常対照 `1/1`・`AUD-102` CLI `8/8`・`AUD-103` CLI `8/8`・`AUD-104` 回帰試験 `3/3`・`AUD-105` CLI `14/14`・ID 同期検査 `1/1`・workflow 検査 `1/1`。過去の失敗履歴（`6f883c3` の Firefox タイムアウト、`cc9529c` の Case 7 CI 失敗）はそのまま保持する。
 
 #### 必須試験 ID の更新手順（AUD-102）
 

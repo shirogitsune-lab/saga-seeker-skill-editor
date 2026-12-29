@@ -26,7 +26,7 @@ sources:
 
 # R1-B 合格範囲・R2 審査・R3 合格と R4 移管台帳
 
-確認日: 2026-12-27（R3 正式合格基点 SHA `23c3c8bd4936407660d55c930866b755edd77a50`、R4-G1 着手承認・ローカル実装反映）。
+確認日: 2026-12-29（R4-G2 正式合格基点 SHA `022bb0781b7a36fca910a61f9331eb4ca7b3f45a`、R4-G3 一時保留、v3 改名・`nameReading`・GPUI Kit Wasm 試作ローカル検証反映）。
 
 ## 1. 工程別の正式状態（事実と未承認の区別）
 
@@ -40,8 +40,9 @@ sources:
 | **R3-S4（AI Markdown v2・新規シート生成）** | **正式合格済み**（2026-12-27 開発者決定、基点 `8750dad`） | Rust Product CI #23・#24 各 63 件成功（成果物 22 件 SHA 一致）、CI #102 Python 498×2 成功、Rust R0 #29 4 ジョブ成功、AUD-76・78・79 確認済み |
 | **R3-S5 / R3 全体** | **正式合格済み**（2026-12-27 開発者決定、基点 `23c3c8b`） | Rust Product CI #29・#30［PR マージ SHA `b5cae5e`］各 69 件合格・変異 4 件検出・成果物 24 件 SHA 一致、CI #105 Python 498×2 合格、AUD-82 全編集区画復旧確認済み（過去保留履歴: `a218bdb`・`5a80588`）。今後追加する編集 API は復旧接続・往復試験を各工程の完了条件とする |
 | **R4-G1（主窓・上部バー・6 タブ骨格・3 テーマ・背景・設定）** | **通過済み**（2026-12-27、基点 `24692b7`） | Rust Product CI #33・#34［PR マージ SHA `542a8dd`］各 77 件合格・成果物 26 件 SHA 一致、CI #107 Python 498×2 合格、AUD-66/87/88 確認済み（背景実窓記録は AUD-90 で訂正） |
-| **R4-G2（Tab 1 基本情報・比較別窓・Tab 2 ステータス・IME ガード）** | **正式合格保留・AUD-91〜93 修正済み（独立再監査待ち）** | 初回監査基点 `1a8a455`（Rust #35・#36［PR マージ `ed22f60`］各 80 件合格・CI #108 Python 498×2 合格）で AUD-89/90 確認済み。今回 AUD-91〜93 を修正し、ローカル 83 試験＋実二窓 GPUI 試験＋変異 4/4 killed で検証済み（`docs/rust-migration/r4-g2-plan-and-matrix.md`）。軽微文言・未接続タブ表記統一は G3 初期移管。物理 IME・マウス/Tab・4 条件目視は未判定 |
-| **R4-G3〜R7（詳細 GUI・総合検証・配布・公開）** | **未着手・未承認** | R4-G3〜G5、R5 非公開実データ検証（未判定）、R6 配布・供給網最終確認（未判定）、素材再配布、`main` 統合、リリース公開はいずれも個別承認が必要 |
+| **R4-G2（Tab 1 基本情報・比較別窓・Tab 2 ステータス・IME ガード）** | **正式合格済み**（2026-12-29 開発者決定、基点 `022bb07`） | Rust Product CI #37・#38 各 83 件合格（必須 80＋doctest 3）・変異 4 件検出・成果物 26 件 SHA 一致、CI #109 Python 498×2 合格、AUD-91〜93 確認済み（初回保留履歴: `1a8a455`）。軽微文言・未接続タブ表記統一（`AUD-94`・`AUD-95`）は G3 初期移管維持。物理 IME・マウス/Tab・4 条件目視は未判定 |
+| **v3 改名・`nameReading`・GPUI Kit Wasm 試作（G3 一時保留中）** | **ローカル実装・試作検証済み（独立監査・案 A/案 B 判断待ち）** | v3 正式名（`Saga & Seeker Character Sheet Editor` Desktop/Web、`SagaSeekerCharacterSheetEditor.exe`）、`data.nameReading`（`NR-01`〜`NR-08`）、案 1 Wasm 試作（`experiments/wasm-gpui/`、Chrome/Edge WebGPU・Firefox WebGL2、`NR-08` Windows↔Web 全バイト一致）および残工数比較（案 A 標準 `67.0` 人日 対 案 B 標準 `105.0` 人日、差 `+38.0` 人日 / `+56.7%`）を `docs/rust-migration/v3-wasm-plan-and-report.md` に記録 |
+| **R4-G3〜R7（詳細 GUI・総合検証・配布・公開）** | **一時保留・未承認** | R4-G3〜G5 再開、Web 本格実装、GitHub リポジトリ改名、GitHub Pages 有効化/公開、R5 非公開実データ検証（未判定）、R6 配布・供給網最終確認（未判定）、素材再配布、`main` 統合、リリース公開はいずれも個別承認が必要 |
 
 ## 2. R3-S1 改訂見積もりと旧値の区別（AUD-46）
 
@@ -66,14 +67,15 @@ sources:
 
 ## 4. 開発者の個別承認が必要な項目（ゲート一覧）
 
-- **R4-G2 の正式合格および R4-G3 以降への移行**
+- **v3.0.0 公開方針（案 A Windows 先行 対 案 B Windows＋Web 同時）の採択および R4-G3 再開・Web 本格実装**
+- **既存の非空 `nameReading` 削除仕様（実ゲーム挙動確認後）および Web 同梱日本語フォント選定**
 - **設計変更・仕様変更および追加の主要依存導入**
 - **アプリアイコン原画（`assets/app_icon_v3.png`）の公開・再配布条件**
 - **非公開ボイスカタログ（U05）の取り扱い方針**
 - **承認済み範囲を超えるライセンス変更（ルート `LICENSE` の変更等）**
-- **GitHub 上の特権操作**: `main` へのコミット・push・マージ、force push・履歴改変、リモートブランチ削除、Draft PR #13 の Draft 解除・タイトル/本文変更、タグ・Release 作成、旧版配布物の変更・削除
+- **GitHub 上の特権操作**: リポジトリ改名、GitHub Pages 有効化/公開、`main` へのコミット・push・マージ、force push・履歴改変、リモートブランチ削除、Draft PR #13 の Draft 解除・タイトル/本文変更、タグ・Release 作成、旧版配布物の変更・削除
 
-> 承認済み工程（R4-G2）内での通常実装・修正・試験・CI 保守・Vault 更新・`experimental/rust-gpui` への通常 commit/push・CI 起動確認までは 2026-12-26 付で継続承認済み（CI 完了待機・ログ/Artifacts 検証・独立監査は GPT 担当）。
+> 承認済み作業範囲内での通常実装・修正・試験・CI 保守・Vault 更新・`experimental/rust-gpui` への通常 commit/push・CI 起動確認までは 2026-12-26 付で継続承認済み（CI 完了待機・ログ/Artifacts 検証・独立監査は GPT 担当）。
 
 ## 関連ノート
 

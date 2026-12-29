@@ -1,5 +1,5 @@
 ---
-title: "AUD-01〜90 全体台帳"
+title: "AUD-01〜95 全体台帳"
 type: concept
 status: active
 generated: 2026-12-26
@@ -15,9 +15,9 @@ sources:
     resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/135d070"
 ---
 
-# AUD-01〜90 全体台帳
+# AUD-01〜95 全体台帳
 
-確認日: 2026-12-27（R4-G1 監査基点 SHA `24692b749ac307fa4e5babbd06f8c9e75ccf7187` および R4-G2・AUD-89・AUD-90 反映時点）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
+確認日: 2026-12-29（R4-G2 正式合格基点 SHA `022bb0781b7a36fca910a61f9331eb4ca7b3f45a` および v3 改名・`nameReading`・GPUI Kit Wasm 試作反映時点）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
 
 ## 監査フェーズ別サマリー
 
@@ -46,7 +46,8 @@ sources:
 | `AUD-87`〜`88` | 起動時表示設定の主窓 `WindowOptions` 反映（AUD-87）、許諾済みローカル背景画像の実検出/描画と HC 強制非表示/復帰復元（AUD-88）＋AUD-66 取消要求誤配送回収 | `fde19f9`・`f3163e9`・`24692b7`・`dispatcher.rs`・`background.rs`・`main.rs` | **独立監査確認済み（`24692b7`、CI #33・#34 各 77 件合格）** | `docs/rust-migration/r4-g1-plan-and-matrix.md` |
 | `AUD-89` | `cargo audit` 保守終了警告 5 件（Windows 有効 `paste`・`ttf-parser` 優先、非 Windows 3 件）の依存元・更新可否追跡 | `docs/rust-migration/r4-g2-plan-and-matrix.md` | **独立監査確認済み（`1a8a455`、追跡開始・R6 配布前再確認）** | `docs/rust-migration/r4-g2-plan-and-matrix.md` |
 | `AUD-90` | 背景画像の実ぼかし（`fast_blur`）・`BackgroundMode::Image` 実窓検証・G1 §3 訂正・キー＋アクション対照検査 | `9530105`・`3476010`・`background.rs`・`main.rs` | **独立監査確認済み（`1a8a455`、CI #35・#36 各 80 件合格、目視は未判定）** | `docs/rust-migration/r4-g2-plan-and-matrix.md` |
-| `AUD-91`〜`93` | 通常起動「開く…」単独有効化・読込保護・全 7＋6 項目往復（AUD-91）、比較別窓トークン管理・実二窓フォーカス中 `Ctrl+Z`/`Ctrl+Y` 共有（AUD-92）、両窓共有 IME 変換対象ロックと取消・単一確定（AUD-93） | `shell.rs`・`g2_editor.rs`・`main.rs`・`verify_rust_test_results.py` | **修正済み・独立再監査待ち（ローカル 83 試験＋実二窓 GPUI 試験合格）** | `docs/rust-migration/r4-g2-plan-and-matrix.md` |
+| `AUD-91`〜`93` | 通常起動「開く…」単独有効化・読込保護・全 7＋6 項目往復（AUD-91）、比較別窓トークン管理・実二窓フォーカス中 `Ctrl+Z`/`Ctrl+Y` 共有（AUD-92）、両窓共有 IME 変換対象ロックと取消・単一確定（AUD-93） | `60fe9b1`・`022bb07`・`shell.rs`・`g2_editor.rs`・`lib.rs` | **独立監査確認済み・R4-G2 正式合格（`022bb07`、CI #37・#38 各 83 件合格、CI #109 Python 498×2 合格）** | `docs/rust-migration/r4-g2-plan-and-matrix.md` |
+| `AUD-94`〜`95` | 軽微な表示文言整理・未接続タブ（Tab 3〜6）の選択可否表記統一 | `docs/rust-migration/r4-g2-plan-and-matrix.md`・`docs/rust-migration/v3-wasm-plan-and-report.md` | **R4-G3 初期移管維持**（R4-G3 は着手前に一時保留中） | `docs/rust-migration/v3-wasm-plan-and-report.md` |
 
 ## 公開根拠が残る初期監査（AUD-01〜33）の要点
 

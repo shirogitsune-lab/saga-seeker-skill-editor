@@ -18,7 +18,13 @@
 - **独立監査確認済み**: `AUD-89`（脆弱性 0 件・保守終了警告 5 件の追跡開始、Windows 有効 `paste` / `ttf-parser` 優先、R6 配布前再確認）、`AUD-90`（実ぼかし・`BackgroundMode::Image` 明示・背景選択と復帰・キー＋アクション対応・G1 §3 訂正。描画対象確認と画面目視は厳密に区別する）。
 - **保留指摘（今回修正対象）**: `AUD-91`（通常起動から「開く…」で編集画面へ接続）・`AUD-92`（比較別窓の世代トークン管理と実二窓同期・入力フォーカス時 `Ctrl+Z`/`Ctrl+Y`）・`AUD-93`（両窓共有 IME 変換対象ロックと取消・単一確定）。R4-G2 正式合格は保留、G3 は未着手。
 
-## 2. G2 初期移管事項（AUD-89・AUD-90）および G3 初期移管事項
+### 1.3 R4-G2 正式合格基点（`022bb0781b7a36fca910a61f9331eb4ca7b3f45a`、2026-12-29 確定）
+
+- [Rust Product #37 (`52095119362`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52095119362)（push `022bb07`）・[#38 (`52095126087`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52095126087)（PR マージ検証 SHA）各 83 件合格（必須 80＋doctest 3）、変異 4 件検出、Rust 成果物 26 件 SHA-256 一致。
+- 通常 [CI #109 (`52095126078`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52095126078) は Python 3.11・3.13 各 498 件合格・各 5 件対象外、Windows 配布ビルドスキップ。
+- **独立監査確認・正式合格**: `AUD-91`・`AUD-92`・`AUD-93` の修正を独立監査で確認し、2026-12-29 付で **R4-G2 を正式合格**とした。R4-G3 は着手前に一時保留（軽微文言・未接続タブ表記統一 `AUD-94`・`AUD-95` は G3 初期移管を維持）。後続の v3 改名・`nameReading`・GPUI Kit Wasm 試作計画は [v3-wasm-plan-and-report.md](v3-wasm-plan-and-report.md) を参照する。
+
+## 2. G2 初期移管事項（AUD-89・AUD-90）および G3 初期移管事項（AUD-94・AUD-95）
 
 - **AUD-89（依存関係保守終了警告の追跡、R6 配布前再確認）**:
   - `cargo audit` 脆弱性 **0 件**、保守終了警告 5 件（警告一括抑制・無関係更新は禁止）。

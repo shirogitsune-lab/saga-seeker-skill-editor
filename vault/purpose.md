@@ -2,7 +2,7 @@
 title: "知識ベースの目的とGitHub共有運用方針"
 type: meta
 created: 2026-12-26
-updated: 2026-12-26
+updated: 2026-12-29
 tags:
   - meta/purpose
   - governance/github-shared
@@ -13,7 +13,7 @@ status: active
 
 ## 対象製品と目的
 
-本知識ベース（`vault/`）は、Windows デスクトップアプリケーション **Saga & Seeker Skill Editor**（現行 Python/PySide6 版 `v2.3.0` および次期 Rust/GPUI Kit 版 `v3.0.0` 移行計画）に関する設計判断、互換性契約、監査履歴、試験条件、障害知見、工程移管を GitHub 上で共有・追跡するための公式索引である。
+本知識ベース（`vault/`）は、**Saga & Seeker Skill Editor**（現行 Python/PySide6 版 `v2.3.0`）および次期 Rust/GPUI Kit 版 **Saga & Seeker Character Sheet Editor**（Desktop / Web `v3.0.0` 移行計画）に関する設計判断、互換性契約、監査履歴、試験条件、障害知見、工程移管を GitHub 上で共有・追跡するための公式索引である。
 
 GitHub 上で [index.md](index.md) を開いた第三者・独立監査担当者が、専用プラグインや過去の会話履歴を持たずに、現在の決定事項・根拠・未解決事項・次の確認先へ到達できる状態を維持する。
 

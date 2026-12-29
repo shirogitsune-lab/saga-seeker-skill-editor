@@ -360,9 +360,20 @@ pub struct Session {
     /// published to disk, even if Undo returned the draft to the old `VerifiedBaseline`.
     /// Cleared on the next generation-matched verified save.
     stale_published_state: Option<SemanticState>,
+    /// Ephemeral session-internal slot IDs aligned with `verified_baseline.sheet().skills()`
+    /// for reorder- and duplicate-semantic-safe post-save Undo/Redo (AUD-113 / AUD-114).
+    /// Never serialized to HTML/JSON or `SSSE-DRAFT-2`.
+    baseline_slot_uids: Vec<u64>,
+    next_skill_slot_uid: u64,
 }
 
 impl Session {
+    fn alloc_skill_slot_uid(&mut self) -> u64 {
+        let uid = self.next_skill_slot_uid;
+        self.next_skill_slot_uid = self.next_skill_slot_uid.saturating_add(1);
+        uid
+    }
+
     /// Opens an HTML character sheet file, pinning `InitialOriginalPin` (identity, size,
     /// last-write time, and SHA-256 from a single handle) and `VerifiedBaseline` (AUD-35 / AUD-65).
     pub fn open_file(
@@ -375,7 +386,9 @@ impl Session {
         let sha256 = snapshot.sha256;
         let sheet = load_character_sheet(bytes)?;
         let initial_original = InitialOriginalPin::new(path.clone(), snapshot);
-        let (semantic, skill_meta) = snapshot_semantic_and_meta(&sheet);
+        let baseline_slot_uids: Vec<u64> = (1..=(sheet.skills().len() as u64)).collect();
+        let next_skill_slot_uid = (sheet.skills().len() as u64) + 1;
+        let (semantic, skill_meta) = snapshot_semantic_and_meta(&sheet, &baseline_slot_uids);
         let current = EditSnapshot {
             semantic,
             skill_meta,
@@ -401,6 +414,8 @@ impl Session {
             in_flight_request: None,
             recovery_retained: false,
             stale_published_state: None,
+            baseline_slot_uids,
+            next_skill_slot_uid,
         })
     }
 
@@ -426,7 +441,9 @@ impl Session {
             sha256,
         };
         let initial_original = InitialOriginalPin::new(path.clone(), snapshot);
-        let (semantic, skill_meta) = snapshot_semantic_and_meta(&sheet);
+        let baseline_slot_uids: Vec<u64> = (1..=(sheet.skills().len() as u64)).collect();
+        let next_skill_slot_uid = (sheet.skills().len() as u64) + 1;
+        let (semantic, skill_meta) = snapshot_semantic_and_meta(&sheet, &baseline_slot_uids);
         let current = EditSnapshot {
             semantic,
             skill_meta,
@@ -452,6 +469,8 @@ impl Session {
             in_flight_request: None,
             recovery_retained: false,
             stale_published_state: None,
+            baseline_slot_uids,
+            next_skill_slot_uid,
         })
     }
 
@@ -956,7 +975,8 @@ impl Session {
         // 3. Stage full CharacterSheetDraft and SemanticState against VerifiedBaseline;
         //    validate everything before mutating live Session state.
         let mut draft = CharacterSheetDraft::new();
-        let (mut staged_semantic, _) = snapshot_semantic_and_meta(baseline);
+        let (mut staged_semantic, _) =
+            snapshot_semantic_and_meta(baseline, &self.baseline_slot_uids);
 
         if parsed_name != staged_semantic.name {
             let Some(new_name) = parsed_name else {
@@ -1075,6 +1095,35 @@ impl Session {
             let _ = render_and_verify(baseline, &draft)?;
         }
 
+        // Assign ephemeral session-internal slot_uids for the recovered skills (AUD-113 / AUD-114).
+        let mut staged_skill_meta = staged_skill_meta;
+        let mut next_uid = self.next_skill_slot_uid;
+        let mut alloc_uid = || {
+            let u = next_uid;
+            next_uid = next_uid.saturating_add(1);
+            u
+        };
+        for meta in &mut staged_skill_meta {
+            let slot_uid = match meta
+                .source_index
+                .and_then(|si| self.baseline_slot_uids.get(si))
+            {
+                Some(&uid) => uid,
+                None => alloc_uid(),
+            };
+            meta.slot_uid = slot_uid;
+            if let Some(prev) = meta.pending_prev.as_deref_mut() {
+                prev.slot_uid = match prev
+                    .source_index
+                    .and_then(|si| self.baseline_slot_uids.get(si))
+                {
+                    Some(&uid) => uid,
+                    None => slot_uid,
+                };
+            }
+        }
+        self.next_skill_slot_uid = next_uid;
+
         // 4. Commit atomically.
         let next = EditSnapshot {
             semantic: staged_semantic,
@@ -1118,7 +1167,8 @@ impl Session {
         &mut self,
         store: &mut crate::RecoveryStore,
     ) -> Result<(), AppError> {
-        let (semantic, skill_meta) = snapshot_semantic_and_meta(&self.verified_baseline.sheet);
+        let (semantic, skill_meta) =
+            snapshot_semantic_and_meta(&self.verified_baseline.sheet, &self.baseline_slot_uids);
         self.current = EditSnapshot {
             semantic,
             skill_meta,
@@ -1312,11 +1362,13 @@ impl Session {
                 AppError::Core(CoreError::InvalidEdit("added skill missing".to_owned()))
             })?;
         next.semantic.skills.push(slot);
+        let slot_uid = self.alloc_skill_slot_uid();
         next.skill_meta.push(SkillHistoryMeta {
             source_index: None,
             op: SkillOpKind::AddVacantOriginal,
             pending_default: None,
             pending_prev: None,
+            slot_uid,
         });
         self.commit_edit(next);
         Ok(())
@@ -1361,11 +1413,13 @@ impl Session {
             })?;
         if index == was_len {
             next.semantic.skills.push(slot);
+            let slot_uid = self.alloc_skill_slot_uid();
             next.skill_meta.push(SkillHistoryMeta {
                 source_index: None,
                 op: SkillOpKind::AddVacantDefault,
                 pending_default: None,
                 pending_prev: None,
+                slot_uid,
             });
         } else {
             next.semantic.skills[index] = slot;
@@ -1424,6 +1478,7 @@ impl Session {
                     snapshot: Some(self.current.semantic.skills[index].clone()),
                     op: existing_meta.op,
                     source_index: existing_meta.source_index,
+                    slot_uid: existing_meta.slot_uid,
                 })
             }
         } else {
@@ -1432,6 +1487,7 @@ impl Session {
                 snapshot: None,
                 op: SkillOpKind::AddVacantDefault,
                 source_index: None,
+                slot_uid: 0,
             })
         };
 
@@ -1444,11 +1500,13 @@ impl Session {
             })?;
         if index == was_len {
             next.semantic.skills.push(slot);
+            let slot_uid = self.alloc_skill_slot_uid();
             next.skill_meta.push(SkillHistoryMeta {
                 source_index: None,
                 op: SkillOpKind::AddVacantDefault,
                 pending_default: Some(record),
                 pending_prev: Some(backup),
+                slot_uid,
             });
         } else {
             next.semantic.skills[index] = slot;
@@ -1542,6 +1600,7 @@ impl Session {
                 op: backup.op,
                 pending_default: None,
                 pending_prev: None,
+                slot_uid: backup.slot_uid,
             };
         }
 
@@ -1741,6 +1800,7 @@ impl Session {
         let (next_draft, next_skill_meta) = rebuild_draft(
             self.verified_baseline.sheet(),
             self.verified_baseline.sha256,
+            &self.baseline_slot_uids,
             prev,
         )?;
         let prev = self.undo_stack.pop().expect("undo_stack checked non-empty");
@@ -1766,6 +1826,7 @@ impl Session {
         let (next_draft, next_skill_meta) = rebuild_draft(
             self.verified_baseline.sheet(),
             self.verified_baseline.sha256,
+            &self.baseline_slot_uids,
             next,
         )?;
         let next = self.redo_stack.pop().expect("redo_stack checked non-empty");
@@ -1902,7 +1963,34 @@ impl Session {
             };
             self.last_saved_dir = Some(exec.dest_dir);
             self.stale_published_state = None;
-            let (semantic, skill_meta) = snapshot_semantic_and_meta(self.verified_baseline.sheet());
+            let reloaded_len = self.verified_baseline.sheet().skills().len();
+            let mut next_uid = self.next_skill_slot_uid;
+            let mut next_baseline_uids: Vec<u64> = self
+                .current
+                .skill_meta
+                .iter()
+                .map(|m| {
+                    if m.slot_uid != 0 {
+                        m.slot_uid
+                    } else {
+                        let u = next_uid;
+                        next_uid = next_uid.saturating_add(1);
+                        u
+                    }
+                })
+                .collect();
+            while next_baseline_uids.len() < reloaded_len {
+                let u = next_uid;
+                next_uid = next_uid.saturating_add(1);
+                next_baseline_uids.push(u);
+            }
+            next_baseline_uids.truncate(reloaded_len);
+            self.next_skill_slot_uid = next_uid;
+            self.baseline_slot_uids = next_baseline_uids;
+            let (semantic, skill_meta) = snapshot_semantic_and_meta(
+                self.verified_baseline.sheet(),
+                &self.baseline_slot_uids,
+            );
             self.current = EditSnapshot {
                 semantic,
                 skill_meta,
@@ -2472,10 +2560,13 @@ fn diagnostics_match_expected(
 }
 
 fn snapshot_semantic(sheet: &CharacterSheet) -> SemanticState {
-    snapshot_semantic_and_meta(sheet).0
+    snapshot_semantic_and_meta(sheet, &[]).0
 }
 
-fn snapshot_semantic_and_meta(sheet: &CharacterSheet) -> (SemanticState, Vec<SkillHistoryMeta>) {
+fn snapshot_semantic_and_meta(
+    sheet: &CharacterSheet,
+    baseline_slot_uids: &[u64],
+) -> (SemanticState, Vec<SkillHistoryMeta>) {
     let mut profile = BTreeMap::new();
     for &field in &ProfileField::ALL {
         if let Some(val) = sheet.profile_value(field) {
@@ -2488,7 +2579,7 @@ fn snapshot_semantic_and_meta(sheet: &CharacterSheet) -> (SemanticState, Vec<Ski
             status.insert(field, rank);
         }
     }
-    let (skills, skill_meta) = snapshot_skills_from_baseline(sheet);
+    let (skills, skill_meta) = snapshot_skills_from_baseline(sheet, baseline_slot_uids);
     (
         SemanticState {
             name: sheet.name_value().map(str::to_owned),
@@ -2510,6 +2601,7 @@ fn snapshot_semantic_and_meta(sheet: &CharacterSheet) -> (SemanticState, Vec<Ski
 fn rebuild_draft(
     baseline: &CharacterSheet,
     baseline_sha: Sha256Digest,
+    baseline_slot_uids: &[u64],
     snapshot: &EditSnapshot,
 ) -> Result<(CharacterSheetDraft, Vec<SkillHistoryMeta>), AppError> {
     if snapshot.baseline_sha == baseline_sha {
@@ -2538,8 +2630,14 @@ fn rebuild_draft(
         }
     }
 
-    // Reconstruct skill edits & aligned `SkillHistoryMeta` against the updated baseline (AUD-69 / AUD-72 / AUD-110).
-    let rebuilt_skill_meta = rebuild_skills_draft(baseline, &mut draft, &snapshot.semantic.skills)?;
+    // Reconstruct skill edits & aligned `SkillHistoryMeta` against the updated baseline (AUD-69 / AUD-72 / AUD-110 / AUD-113 / AUD-114).
+    let rebuilt_skill_meta = rebuild_skills_draft(
+        baseline,
+        &mut draft,
+        &snapshot.semantic.skills,
+        &snapshot.skill_meta,
+        baseline_slot_uids,
+    )?;
 
     let base_personalities: Vec<PersonalityKeywordRecord> = baseline
         .personalities()

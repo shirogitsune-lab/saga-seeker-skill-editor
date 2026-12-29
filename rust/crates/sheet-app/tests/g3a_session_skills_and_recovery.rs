@@ -1171,6 +1171,289 @@ fn aud_110_post_save_undo_redo_recovery_roundtrip_and_meta_sync() {
     }
 }
 
+fn permute_4(items: &mut [usize; 4], start: usize, out: &mut Vec<Vec<usize>>) {
+    if start == 4 {
+        out.push(items.to_vec());
+        return;
+    }
+    for i in start..4 {
+        items.swap(start, i);
+        permute_4(items, start + 1, out);
+        items.swap(start, i);
+    }
+}
+
+#[test]
+fn aud_113_post_save_undo_reorder_all_24_permutations_and_repair_guard() {
+    let tmp = TempDirGuard::new("aud113");
+    let (orig_path, _) = write_and_open(tmp.path(), "rich.html", &default_rich_sheet());
+
+    // Exact reproducer: reorder([2, 1, 0, 3]) -> save_as -> undo -> recovery -> redo.
+    {
+        let save_path = tmp.path().join("saved-repro.html");
+        let rec_dir = tmp.path().join("rec-repro");
+        let mut s =
+            Session::open_file(&orig_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        let orig_bytes = s.render_draft_bytes().unwrap();
+        let orig_skills = s.skills().to_vec();
+
+        s.reorder_skills(vec![2, 1, 0, 3]).unwrap();
+        let saved_skills_expected = s.skills().to_vec();
+        s.save_as(&save_path, &SaveDestination::New, &WindowsSaveOps)
+            .unwrap();
+        let saved_bytes = std::fs::read(&save_path).unwrap();
+
+        let undone = s
+            .undo()
+            .unwrap_or_else(|e| panic!("AUD-113 reproducer undo failed: {e}"));
+        assert!(undone, "AUD-113 reproducer undo must report true");
+        assert!(s.dirty(), "AUD-113 undo after reorder save must be dirty");
+        assert_eq!(s.skills(), orig_skills.as_slice());
+        assert_eq!(s.render_draft_bytes().unwrap(), orig_bytes);
+
+        let mut store = RecoveryStore::open(&rec_dir).unwrap();
+        let cp = s.save_recovery_checkpoint(&mut store).unwrap();
+        let mut r =
+            Session::open_file(&save_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        r.apply_recovered_checkpoint(&cp).unwrap();
+        assert_eq!(r.skills(), orig_skills.as_slice());
+        assert_eq!(r.render_draft_bytes().unwrap(), orig_bytes);
+
+        assert!(s.redo().unwrap());
+        assert!(!s.dirty());
+        assert_eq!(s.skills(), saved_skills_expected.as_slice());
+        assert_eq!(s.render_draft_bytes().unwrap(), saved_bytes);
+    }
+
+    // Table-driven check across ALL 24 permutations of [0, 1, 2, 3].
+    let mut all_perms = Vec::new();
+    permute_4(&mut [0, 1, 2, 3], 0, &mut all_perms);
+    assert_eq!(all_perms.len(), 24);
+    for (pi, perm) in all_perms.into_iter().enumerate() {
+        let mut s =
+            Session::open_file(&orig_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        let orig_bytes = s.render_draft_bytes().unwrap();
+        let orig_skills = s.skills().to_vec();
+        let gen0 = s.generation();
+
+        s.reorder_skills(perm.clone()).unwrap();
+        if perm == [0, 1, 2, 3] {
+            assert!(!s.dirty(), "identity perm must remain clean");
+            assert_eq!(s.generation(), gen0, "identity perm must not bump gen");
+            assert!(!s.undo().unwrap(), "identity perm must be no-op");
+            continue;
+        }
+
+        let expected_saved_skills = s.skills().to_vec();
+        let save_path = tmp.path().join(format!("saved-perm-{pi}.html"));
+        let rec_dir = tmp.path().join(format!("rec-perm-{pi}"));
+        s.save_as(&save_path, &SaveDestination::New, &WindowsSaveOps)
+            .unwrap();
+        let saved_bytes = std::fs::read(&save_path).unwrap();
+
+        let undone = s
+            .undo()
+            .unwrap_or_else(|e| panic!("AUD-113 perm {perm:?} undo failed: {e}"));
+        assert!(undone, "AUD-113 perm {perm:?} undo returned false");
+        assert_eq!(
+            s.skills(),
+            orig_skills.as_slice(),
+            "AUD-113 perm {perm:?} skills"
+        );
+        assert_eq!(
+            s.render_draft_bytes().unwrap(),
+            orig_bytes,
+            "AUD-113 perm {perm:?} bytes"
+        );
+
+        let mut store = RecoveryStore::open(&rec_dir).unwrap();
+        let cp = s.save_recovery_checkpoint(&mut store).unwrap();
+        let mut r =
+            Session::open_file(&save_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        r.apply_recovered_checkpoint(&cp).unwrap();
+        assert_eq!(
+            r.render_draft_bytes().unwrap(),
+            orig_bytes,
+            "AUD-113 perm {perm:?} recovery bytes"
+        );
+
+        assert!(
+            s.redo().unwrap(),
+            "AUD-113 perm {perm:?} redo returned false"
+        );
+        assert_eq!(
+            s.skills(),
+            expected_saved_skills.as_slice(),
+            "AUD-113 perm {perm:?} redo skills"
+        );
+        assert_eq!(
+            s.render_draft_bytes().unwrap(),
+            saved_bytes,
+            "AUD-113 perm {perm:?} redo bytes"
+        );
+    }
+
+    // Negative test 1 (AUD-72/73): repair(2) -> reorder([2, 1, 0, 3]) -> save_as
+    //   1st undo (reorder only) MUST succeed; 2nd undo (saved ID repair) MUST fail with invariance!
+    {
+        let save_path = tmp.path().join("saved-repair-then-reorder.html");
+        let mut s =
+            Session::open_file(&orig_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        s.edit_original_skill(2, "修復済み", "dr", true).unwrap();
+        let after_repair_bytes = s.render_draft_bytes().unwrap();
+        s.reorder_skills(vec![2, 1, 0, 3]).unwrap();
+        let after_reorder_bytes = s.render_draft_bytes().unwrap();
+        s.save_as(&save_path, &SaveDestination::New, &WindowsSaveOps)
+            .unwrap();
+
+        assert!(
+            s.undo().unwrap(),
+            "undoing reorder after repair should succeed"
+        );
+        assert_eq!(s.render_draft_bytes().unwrap(), after_repair_bytes);
+
+        let draft_before = s.draft().clone();
+        let gen_before = s.generation();
+        let rec_before = s.recovery_retained();
+        assert!(
+            s.undo().is_err(),
+            "AUD-72/AUD-113: reverting saved ID repair after reorder undo must be rejected"
+        );
+        assert_eq!(s.draft(), &draft_before);
+        assert_eq!(s.generation(), gen_before);
+        assert_eq!(s.recovery_retained(), rec_before);
+
+        assert!(
+            s.redo().unwrap(),
+            "redo back to saved reorder must still work"
+        );
+        assert_eq!(s.render_draft_bytes().unwrap(), after_reorder_bytes);
+    }
+
+    // Negative test 2 (AUD-72/73): reorder([2, 1, 0, 3]) -> repair(0) -> save_as
+    //   undo (attempts to revert saved ID repair) MUST fail with full state invariance!
+    {
+        let save_path = tmp.path().join("saved-reorder-then-repair.html");
+        let mut s =
+            Session::open_file(&orig_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        s.reorder_skills(vec![2, 1, 0, 3]).unwrap();
+        s.edit_original_skill(0, "並替後修復", "dr2", true).unwrap();
+        s.save_as(&save_path, &SaveDestination::New, &WindowsSaveOps)
+            .unwrap();
+
+        let draft_before = s.draft().clone();
+        let gen_before = s.generation();
+        let rec_before = s.recovery_retained();
+        assert!(
+            s.undo().is_err(),
+            "AUD-72/AUD-113: reverting saved ID repair after reorder must be rejected"
+        );
+        assert_eq!(s.draft(), &draft_before);
+        assert_eq!(s.generation(), gen_before);
+        assert_eq!(s.recovery_retained(), rec_before);
+        assert!(!s.redo().unwrap());
+    }
+}
+
+#[test]
+fn aud_114_post_save_undo_duplicate_semantic_reorder_preserves_unknown_fields() {
+    let tmp = TempDirGuard::new("aud114");
+    let dup_json = concat!(
+        "[",
+        r#"{"id":"dupX","name":"同名","description":"同説明","type":"","key":"","tag":"ALPHA"},"#,
+        r#"{"id":"dupX","name":"同名","description":"同説明","type":"","key":"","tag":"BETA"},"#,
+        r#"{"id":"other1","name":"別スキル","description":"別説明","type":"","key":""}"#,
+        "]"
+    );
+    let dup_lis = concat!(
+        r#"<li data-tag="ALPHA" data-skill-id="dupX" data-skill-name="同名" data-skill-type="" data-skill-description="同説明">同名</li>"#,
+        r#"<li data-tag="BETA" data-skill-id="dupX" data-skill-name="同名" data-skill-type="" data-skill-description="同説明">同名</li>"#,
+        r#"<li data-skill-id="other1" data-skill-name="別スキル" data-skill-type="" data-skill-description="別説明">別スキル</li>"#,
+        "<li></li>",
+        "<li> </li>"
+    );
+    let assert_tag_order = |bytes: &[u8], first: &str, second: &str, label: &str| {
+        let s = std::str::from_utf8(bytes).unwrap();
+        let j1 = s.find(&format!(r#""tag":"{first}""#)).unwrap();
+        let j2 = s.find(&format!(r#""tag":"{second}""#)).unwrap();
+        let h1 = s.find(&format!(r#"data-tag="{first}""#)).unwrap();
+        let h2 = s.find(&format!(r#"data-tag="{second}""#)).unwrap();
+        assert!(
+            j1 < j2,
+            "AUD-114 [{label}] JSON tag order expected {first}->{second}"
+        );
+        assert!(
+            h1 < h2,
+            "AUD-114 [{label}] HTML data-tag order expected {first}->{second}"
+        );
+    };
+
+    let dup_bytes = synthetic_g3a_sheet(dup_json, dup_lis);
+    let (_, mut s) = write_and_open(tmp.path(), "dup.html", &dup_bytes);
+    let orig_bytes = s.render_draft_bytes().unwrap();
+    assert_tag_order(&orig_bytes, "ALPHA", "BETA", "original");
+
+    let saved_b = tmp.path().join("dup-saved-b.html");
+    let rec_b = tmp.path().join("rec-b");
+    s.reorder_skills(vec![1, 0, 2]).unwrap();
+    s.save_as(&saved_b, &SaveDestination::New, &WindowsSaveOps)
+        .unwrap();
+    let saved_b_bytes = std::fs::read(&saved_b).unwrap();
+    assert_tag_order(&saved_b_bytes, "BETA", "ALPHA", "saved-b");
+
+    // Undo after save MUST restore ALPHA->BETA (NOT a silent no-op!).
+    assert!(s.undo().unwrap());
+    assert!(s.dirty(), "AUD-114 undo must mark session dirty");
+    let after_undo_bytes = s.render_draft_bytes().unwrap();
+    assert_tag_order(&after_undo_bytes, "ALPHA", "BETA", "after-undo");
+    assert_eq!(
+        after_undo_bytes, orig_bytes,
+        "AUD-114 undo must match pre-reorder bytes"
+    );
+
+    // Recovery checkpoint round-trip against saved_b must also preserve ALPHA->BETA.
+    let mut store_b = RecoveryStore::open(&rec_b).unwrap();
+    let cp_b = s.save_recovery_checkpoint(&mut store_b).unwrap();
+    let mut r_b = Session::open_file(&saved_b, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+    r_b.apply_recovered_checkpoint(&cp_b).unwrap();
+    let rec_b_bytes = r_b.render_draft_bytes().unwrap();
+    assert_tag_order(&rec_b_bytes, "ALPHA", "BETA", "recovered-b");
+    assert_eq!(rec_b_bytes, orig_bytes);
+
+    // Redo must restore BETA->ALPHA.
+    assert!(s.redo().unwrap());
+    assert!(!s.dirty());
+    let after_redo_bytes = s.render_draft_bytes().unwrap();
+    assert_tag_order(&after_redo_bytes, "BETA", "ALPHA", "after-redo");
+    assert_eq!(after_redo_bytes, saved_b_bytes);
+
+    // Multi-save + multi-Undo/Redo + recovery: edit other1 -> save_c -> undo x2 -> recover -> redo x2.
+    let saved_c = tmp.path().join("dup-saved-c.html");
+    let rec_c = tmp.path().join("rec-c");
+    s.edit_original_skill(2, "別スキル改", "別説明", false)
+        .unwrap();
+    s.save_as(&saved_c, &SaveDestination::New, &WindowsSaveOps)
+        .unwrap();
+    let saved_c_bytes = std::fs::read(&saved_c).unwrap();
+    assert_tag_order(&saved_c_bytes, "BETA", "ALPHA", "saved-c");
+
+    assert!(s.undo().unwrap());
+    assert_eq!(s.render_draft_bytes().unwrap(), saved_b_bytes);
+    assert!(s.undo().unwrap());
+    assert_eq!(s.render_draft_bytes().unwrap(), orig_bytes);
+
+    let mut store_c = RecoveryStore::open(&rec_c).unwrap();
+    let cp_c = s.save_recovery_checkpoint(&mut store_c).unwrap();
+    let mut r_c = Session::open_file(&saved_c, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+    r_c.apply_recovered_checkpoint(&cp_c).unwrap();
+    assert_eq!(r_c.render_draft_bytes().unwrap(), orig_bytes);
+
+    assert!(s.redo().unwrap());
+    assert_eq!(s.render_draft_bytes().unwrap(), saved_b_bytes);
+    assert!(s.redo().unwrap());
+    assert_eq!(s.render_draft_bytes().unwrap(), saved_c_bytes);
+}
+
 fn serde_json_like_str(s: &str) -> String {
     String::from_utf8(sheet_core::encode_script_safe_json_string(s)).unwrap()
 }

@@ -22,16 +22,19 @@
 
 - [Rust Product #37 (`52095119362`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52095119362)（push `022bb07`）・[#38 (`52095126087`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52095126087)（PR マージ検証 SHA）各 83 件合格（必須 80＋doctest 3）、変異 4 件検出、Rust 成果物 26 件 SHA-256 一致。
 - 通常 [CI #109 (`52095126078`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52095126078) は Python 3.11・3.13 各 498 件合格・各 5 件対象外、Windows 配布ビルドスキップ。
-- **独立監査確認・正式合格**: `AUD-91`・`AUD-92`・`AUD-93` の修正を独立監査で確認し、2026-12-29 付で **R4-G2 を正式合格**とした。R4-G3 は着手前に一時保留（軽微文言・未接続タブ表記統一 `AUD-94`・`AUD-95` は G3 初期移管を維持）。後続の v3 改名・`nameReading`・GPUI Kit Wasm 試作計画は [v3-wasm-plan-and-report.md](v3-wasm-plan-and-report.md) を参照する。
+- **独立監査確認・正式合格**: `AUD-91`・`AUD-92`・`AUD-93` の修正を独立監査で確認し、2026-12-29 付で **R4-G2 を正式合格**とした。R4-G3 は着手前に一時保留とし、`AUD-94`（比較別窓を OS の閉じるボタンや Alt+F4 で閉じた後の再表示と古いハンドルの扱い）および `AUD-95`（CI と実窓試験の実行区分、IME 変換中のメインウィンドウ閉窓保護）を R4-G3 初期の未対応事項として移管維持する（軽微な表示文言整理と未接続タブ表記統一は別件として分離管理）。後続の v3 改名・`nameReading`・GPUI Kit Wasm 試作計画は [v3-wasm-plan-and-report.md](v3-wasm-plan-and-report.md) を参照する。
 
-## 2. G2 初期移管事項（AUD-89・AUD-90）および G3 初期移管事項（AUD-94・AUD-95）
+## 2. G2 初期移管事項（AUD-89・AUD-90）および G3 初期移管事項（AUD-94・AUD-95・別件整理）
 
 - **AUD-89（依存関係保守終了警告の追跡、R6 配布前再確認）**:
   - `cargo audit` 脆弱性 **0 件**、保守終了警告 5 件（警告一括抑制・無関係更新は禁止）。
   - Windows `features.txt` 有効（優先監視）: `paste v1.0.15`（`RUSTSEC-2024-0436`、`gpui-component v1.1.0` 由来）、`ttf-parser v0.25.1`（`RUSTSEC-2026-0192`、`gpui v0.3.0` 由来）。
   - 非 Windows（`Cargo.lock` Linux/Unix D-Bus のみ）: `zbus_names v4.3.5`、`zvariant v5.15.1`、`zvariant_derive v5.15.1`。
 - **AUD-90（確認済み）**: `background.rs` で `image::imageops::fast_blur(..., 12.0)` を適用。描画対象選択（`BackgroundRenderTarget::Image` / `SolidCanvas`）の検証と画面の目視結果（未判定）を分離して管理する。
-- **G3 初期への移管事項**: 軽微な表示文言の整理および未接続タブ（Tab 3〜6）の選択可否に関する表記統一（今回、上段サブタイトルの固定「接続済み」表記は読込状態連動へ修正済み）。
+- **G3 初期への移管事項（AUD-94・AUD-95・AUD-98 訂正反映）**:
+  - `AUD-94`（未対応・R4-G3 初期移管）: 比較別窓を OS の閉じるボタンや `Alt+F4` で閉じた後の再表示と、古いハンドルの扱い。
+  - `AUD-95`（未対応・R4-G3 初期移管）: CI と実窓試験の実行区分、および IME 変換中のメインウィンドウ閉窓保護。
+  - 別件（表示文言・未接続タブ表記、R4-G3 初期整理）: 軽微な表示文言の整理および未接続タブ（Tab 3〜6）の選択可否に関する表記統一（今回、上段サブタイトルの固定「接続済み」表記は読込状態連動へ修正済み。旧記録 `e146d35` でこれらに `AUD-94`・`AUD-95` を誤記していたため、`AUD-98` で原典どおり分離・訂正した）。
 
 ## 3. AUD-91〜93 修正内容と実窓検証証跡（匿名化ログ）
 

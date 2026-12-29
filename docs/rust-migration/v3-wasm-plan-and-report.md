@@ -40,7 +40,13 @@ GUI コードを二重保守せずに済む **案 1（GPUI Kit 共通 GUI の Wa
 
 - GitHub Actions: [Rust Product #37 (`52095119362`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52095119362)（push `022bb07`）および [#38 (`52095126087`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52095126087)（PR マージ検証 SHA）が各 83 件合格（必須 80＋doctest 3）、変異試験 4/4 検出、Rust 監査成果物 26 件の SHA-256 一致。通常 [CI #109 (`52095126078`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52095126078) は Python 3.11・3.13 各 498 件合格（各 5 件対象外、Windows 配布ビルドスキップ）。
 - 監査判定: `AUD-91`（通常起動「開く…」接続・全 7＋6 項目往復）、`AUD-92`（比較別窓ライフサイクル・実二窓 `Ctrl+Z`/`Ctrl+Y` 共有）、`AUD-93`（両窓共有 IME 変換対象ロック）を独立監査で確認済み。
-- 継続・移管事項: 軽微な表示文言整理と未接続タブ表記統一（`AUD-94`・`AUD-95` として管理）は R4-G3 初期への移管を維持する。`AUD-89`（`cargo audit` 保守終了警告 5 件、Windows 有効 `paste`・`ttf-parser` 優先）は R6 配布前に再確認する。なお、2026-12-29 のローカル `cargo audit` 実行時（advisory-db 更新 `2026-12-28T23:38:23+01:00`）に、新規脆弱性 **`RUSTSEC-2026-0724`**（`zbus v5.19.0`、修正版 `^5.19.1` / `>=6.9.0`）が検出された（終了コード 1）。`cargo tree --locked -i zbus@5.19.0 --target x86_64-pc-windows-msvc` で Windows 解決グラフには含まれず、`gpui_platform_linux v0.3.0` 配下の Linux 専用依存であることを確認済みだが、`rust/Cargo.lock` の無断変更や `cargo audit` 抑止は行わず、パッチ更新の採否を開発者・独立監査へ委ねる。物理日本語 IME、マウス/Tab 目視、代表 4 表示条件の画面目視は引き続き未判定とする。
+- 継続・移管事項:
+  - `AUD-94`（R4-G3 初期移管・未対応）: 比較別窓を OS の閉じるボタンや `Alt+F4` で閉じた後の再表示と、古いハンドルの扱い。
+  - `AUD-95`（R4-G3 初期移管・未対応）: CI と実窓試験の実行区分、および IME 変換中のメインウィンドウ閉窓保護。
+  - 別件（R4-G3 初期整理）: 軽微な表示文言整理と未接続タブ（Tab 3〜6）の選択可否表記統一（`e146d35` で誤って `AUD-94`・`AUD-95` を当てていたため `AUD-98` で訂正）。
+  - `AUD-89`（R6 配布前再確認）: `cargo audit` 保守終了警告 5 件（Windows 有効 `paste`・`ttf-parser` 優先、非 Windows 3 件）。
+  - `AUD-96`（依存監査復旧・修正済み、独立監査待ち）: `e146d35` 時点の `Rust R0 #30`（`gpui`・`egui`・`slint`）および `Rust Product #39・#40` で、`RUSTSEC-2026-0724`（`zbus v5.19.0` および `gpui` の `zbus v6.6.0`）により `cargo audit` が終了コード 1 を返した。更新前再現で検出された全 ID・依存経路（いずれも `gpui_platform_linux` 配下の Linux 専用依存であり、Windows x64 および Wasm の解決グラフには不在）を確認のうえ、`rust`・`experiments/{gpui,egui,slint}` で該当の `zbus` のみ最小パッチ更新（`5.19.0 -> 5.19.1`、`gpui` のみ `6.6.0 -> 6.9.0`）を実施し、全ルートで `cargo audit` 終了コード 0 を確認した。あわせて `scripts/check_cargo_audit.py`（自己試験 5/5）を新設し、`rust-product.yml` で終了コードを直ちに保持して脆弱性検出（終了 1）とツール/JSON 異常（終了 2）を区別する構成へ修正した。
+  - 物理日本語 IME、マウス/Tab 目視、代表 4 表示条件の画面目視は引き続き未判定とする。
 
 ---
 
@@ -98,9 +104,11 @@ GUI コードを二重保守せずに済む **案 1（GPUI Kit 共通 GUI の Wa
 2. GPUI Kit 画面の共有: `rust/crates/sheet-desktop/src/lib.rs` を新設して `MainWindow`・`shell`・`theme`・`g2_editor`・`background` をライブラリ公開し、`src/main.rs` は Windows 起動エントリのみとした。Windows 固有のファイルダイアログ（`rfd`）・`Win32` 保存・非モーダル別窓（`CompareWindow`）を `#[cfg(not(target_arch = "wasm32"))]` で分離し、Web 側（`experiments/wasm-gpui`）からは `MainWindow::new_for_web(...)` を通じて Windows 版と同一の GPUI Kit 画面コードをブラウザの `<canvas>` 上で描画する。
 3. 配布・実行の前提: `gpui_platform_web = "=0.3.0"` はシングルスレッドで動作するため（`allow_multi_threading = false`）、`SharedArrayBuffer` および `COOP`/`COEP` 応答ヘッダーを必要としない。標準の GitHub Pages 静的ファイル配信でそのまま起動できる。
 
-### 4.3 5 段階到達結果と実ブラウザ計測値
+### 4.3 5 段階到達結果と実ブラウザ計測値（AUD-97 強化反映）
 
-`experiments/wasm-gpui` を `cargo build --release --target wasm32-unknown-unknown --locked` および `wasm-bindgen 0.2.131`（公式 SHA-256 照合済み）でビルドし、ローカル HTTP サーバーのサブパス `http://127.0.0.1:<port>/saga-seeker-skill-editor/`（標準 GitHub Pages 相当ヘッダー、`COOP`/`COEP` なし、`crossOriginIsolated: false`、厳格 CSP `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self';`）上で 3 ブラウザを実測した。
+`rust/crates/sheet-app/examples/generate_wasm_fixture.rs`（`cargo run -p sheet-app --example generate_wasm_fixture --locked -- ../work/wasm-verify`）で決定的な合成入力・Windows 期待出力（API 用 `windows_expected.html` `7,817 B` および UI 入力用 `windows_ui_reading_expected.html` `7,613 B`）・合成 64×64 PNG を生成し、`experiments/wasm-gpui` を `cargo build --release --target wasm32-unknown-unknown --locked` および `wasm-bindgen 0.2.131` でビルドして、ローカル HTTP サーバーのサブパス `http://127.0.0.1:<port>/saga-seeker-skill-editor/`（標準 GitHub Pages 相当ヘッダー、`COOP`/`COEP` なし、`crossOriginIsolated: false`、厳格 CSP）上で 3 ブラウザを実測した。
+
+`verify_browsers.mjs`（Chrome/Edge）および `verify_firefox.mjs`（Firefox）は、期待ファイル欠落・起動失敗・編集/Undo/Redo/再読込の不一致・1 バイト以上の出力差をすべて非ゼロ終了で失敗させる。実際に期待ファイルを 1 バイト改変した否定試験および欠落試験で、両スクリプトが終了コード 1 を返すことを確認済みである。また、テスト用 API 経路（`apiMode`）と画面入力経路（`uiInputMode`: 実 `<input type="file">` 読込 → `focus_name_reading_input()` → GPUI `ImeMirror` へ実ブラウザ `CDP Input.insertText("かな入力テスト")` 入力 → 出力・Windows 期待値全 7,613 B 完全一致・再読込）を分離して検証した。
 
 #### 段階別の到達可否
 
@@ -108,35 +116,32 @@ GUI コードを二重保守せずに済む **案 1（GPUI Kit 共通 GUI の Wa
 |---|---|---|
 | 1. コンパイル | **達成** | `rust/`（`--no-default-features`）および `experiments/wasm-gpui` が `wasm32-unknown-unknown` で release ビルド完遂 |
 | 2. ブラウザ起動 | **達成** | Chrome 159・Edge 159（`BrowserWebGpu`）、Firefox 162（`WebGL2 (Gl)` 自動フォールバック）で GPUI Kit `<canvas>` が起動・描画 |
-| 3. 共通 GUI の操作 | **達成** | 名前・読み仮名・プロフィール・能力値編集、インライン 3 ペイン比較切替（`InlineThreePane`↔`Hidden`）、Undo/Redo、読取専用保護、未保存時の別シート読込拒否を確認 |
-| 4. 編集と再読込 | **達成** | `NR-08` 合成シートで編集・出力・再読込を実施。Chrome/Edge/Firefox いずれの出力も Windows 版と **全 7,815 B 完全一致**（SHA-256 `5399E31F39A1CD67921E757491F159C16ABA7CC9FFA2A4F81252C8B52C332CED`） |
-| 5. GitHub Pages 配信条件 | **達成** | サブパス `/saga-seeker-skill-editor/`、COOP/COEP なし、厳格 CSP 下で起動し、編集・出力・再読込中の外部通信 0 件・サーバー送信 0 件を確認 |
+| 3. 共通 GUI の操作 | **達成** | **画面入力経路（`uiInputMode`）**: Chrome/Edge で GPUI 画面の `読み仮名（任意）` 入力欄へ実テキスト入力（`かな入力テスト`）し、出力 HTML が Windows 期待値と全 7,613 B 完全一致・再読込一致。<br>**テスト用 API 経路（`apiMode`）**: 3 ブラウザで名前・読み仮名・プロフィール・能力値編集、インライン 3 ペイン比較切替（`InlineThreePane`↔`Hidden`）、Undo/Redo、読取専用保護、不正 HTML 拒否を確認 |
+| 4. 編集と再読込 | **達成** | 3 ブラウザすべてで出力 HTML の再読込、XSS 非実行、SVG 拒否、PNG→512×512 RGBA→Canvas WebP q=0.90 を個別に検証。`NR-08` 出力は Windows 期待値と **全 7,817 B 完全一致**（SHA-256 `A5DE60C1DD655762B1025B4050AE8B576D870A1FE92067F8C977D37C7EC9472C`） |
+| 5. GitHub Pages 配信条件 | **達成** | サブパス `/saga-seeker-skill-editor/`、COOP/COEP なし、厳格 CSP 下で起動し、ローカル単一オリジン（ヘッドレス）の観測範囲で編集・出力・再読込中の外部通信 0 件・サーバー送信 0 件を確認。非公開 CI（`wasm-prototype-verify`）でも Wasm ビルド・ブラウザ検証・匿名化 JSON 証跡保存を実行 |
 
-#### ブラウザ別実測値（2026-12-29 ローカル Windows 11 x64 実測）
+#### ブラウザ別実測値（2026-12-29 ローカル Windows 11 x64 ヘッドレス実測）
 
 | 項目 | Chrome `159.0.8154.113` | Edge `159.0.4402.78` | Firefox `162.0.2` |
 |---|---:|---:|---:|
 | グラフィックス経路 | `BrowserWebGpu` | `BrowserWebGpu` | `WebGL2 (Gl)` 自動フォールバック（`dual_source_blending=false`） |
 | `crossOriginIsolated` | `false` | `false` | `false` |
-| 起動時間（ページ読込〜GPUI 準備完了） | `710 ms` | `789 ms` | `1,451 ms` |
-| 合成 HTML 読込 | `28 ms` | `27 ms` | `1 ms` |
-| 名前・読み仮名・プロフィール・能力値編集 | `10 ms` | `6 ms` | `1 ms` |
-| HTML 生成（出力） | `4 ms` | `3 ms` | `2 ms` |
-| JS ヒープ使用量（起動完了時点） | `4.71 MiB`（`4,937,492 B`） | `4.71 MiB`（`4,942,346 B`） | 未取得（非標準 API） |
-| 画像処理（PNG→512×512 RGBA Wasm / WebP q90 Canvas） | `61 ms` / `710 ms`（`1,344 B` `RIFF..WEBP`） | `51 ms` / `583 ms`（`1,344 B` `RIFF..WEBP`） | 未実測（本格実装前に計測） |
-| SVG 入力拒否・XSS スクリプト非実行 | 合格（`xssFired: false`） | 合格（`xssFired: false`） | 合格（NR-08 往復確認） |
-| Windows 版との出力バイト一致（NR-08） | **一致**（`7,815 B`） | **一致**（`7,815 B`） | **一致**（`7,815 B`） |
-| 編集中の外部通信・サーバー送信 | `0 件` / `0 件` | `0 件` / `0 件` | 編集操作起因 `0 件` |
+| 起動時間（ページ読込〜GPUI 準備完了） | `601 ms` | 実測合格（`checksPassed=true`） | `1,386 ms` |
+| 画面入力経路（`uiInputMode`: 読み仮名入力→出力→再読込） | **合格**（Windows 全 `7,613 B` 一致） | **合格**（Windows 全 `7,613 B` 一致） | 未実施（WebDriver BiDi API 経路のみ） |
+| テスト用 API 経路（編集・Undo/Redo・比較切替・NR-08 一致） | **合格**（`7,817 B` 一致） | **合格**（`7,817 B` 一致） | **合格**（`7,817 B` 一致） |
+| 出力再読込・不正 HTML 拒否・XSS 非実行・読取専用保護 | **個別合格**（`xssFired: false`） | **個別合格**（`xssFired: false`） | **個別合格**（`xssFired: false`） |
+| 画像処理（PNG→512×512 RGBA Wasm / WebP q90 Canvas・SVG 拒否） | **個別合格**（`RIFF..WEBP`・SVG 拒否） | **個別合格**（`RIFF..WEBP`・SVG 拒否） | **個別合格**（`30 ms` / `28 ms`、`1,472 B` `RIFF..WEBP`・SVG 拒否） |
+| 編集中のサーバー送信・外部通信（ローカル観測範囲） | `0 件` / `0 件` | `0 件` / `0 件` | サーバー送信 `0 件` |
 
-#### 配信サイズ実測（`experiments/wasm-gpui` release 構成）
+#### 配信サイズ実測（`experiments/wasm-gpui` release 構成・ローカル計測）
 
-| ファイル | 生サイズ（バイト） | gzip 圧縮後（目安） | 備考 |
+| ファイル | 生サイズ（バイト） | gzip 圧縮後（バイト / 目安） | 備考 |
 |---|---:|---:|---|
-| `pkg/wasm_gpui_bg.wasm` | `17,765,815 B`（16.94 MiB） | **4.81 MiB** | `opt-level = "z"`, `lto = true`, `codegen-units = 1`（`wasm-opt` 未適用） |
-| `pkg/wasm_gpui.js` | `169,229 B` | 0.02 MiB | `wasm-bindgen 0.2.131` 生成 |
-| `index.html` ＋ `app.js` | `5,433 B`（`1,921` + `3,512`） | < 0.01 MiB | CSP 準拠の外部モジュール構成 |
-| 試作フォント（`fonts/latin.ttf`、非コミット） | `2,049,096 B`（1.95 MiB） | **1.14 MiB** | ローカル SIL OFL `NotoSans[wdth,wght].ttf` を試作配信 |
-| **初回転送合計（試作時点）** | **19,989,573 B**（19.06 MiB） | **約 5.97 MiB** | 本番では日本語サブセットフォントへ置換＋`wasm-opt` 適用で最適化余地あり |
+| `pkg/wasm_gpui_bg.wasm` | `17,768,131 B`（16.95 MiB） | `5,094,569 B`（**4.86 MiB**） | `opt-level = "z"`, `lto = true`, `codegen-units = 1`（`wasm-opt` 未適用） |
+| `pkg/wasm_gpui.js` | `169,925 B` | `25,468 B`（0.02 MiB） | `wasm-bindgen 0.2.131` 生成 |
+| `index.html` ＋ `app.js` | `5,514 B`（`1,921` + `3,593`） | `2,547 B`（< 0.01 MiB） | CSP 準拠の外部モジュール構成 |
+| 試作フォント（`fonts/latin.ttf`、非コミット） | `2,049,096 B`（1.95 MiB） | `1,211,231 B`（**1.16 MiB**） | ローカル SIL OFL `NotoSans[wdth,wght].ttf` を試作配信 |
+| **初回転送合計（試作時点）** | **19,992,666 B**（19.07 MiB） | **6,333,815 B（約 6.04 MiB）** | 本番では日本語サブセットフォントへ置換＋`wasm-opt` 適用で最適化余地あり |
 
 ### 4.4 確認した制約・未確定事項と代替案（案 1・案 2・案 3）の比較
 
@@ -148,7 +153,7 @@ GUI コードを二重保守せずに済む **案 1（GPUI Kit 共通 GUI の Wa
 4. ブラウザ予約ショートカット: `Ctrl+Tab` や Firefox の `Ctrl+Shift+P`（プライベートウィンドウ）はブラウザに奪われる場合がある。Web 版では画面上のボタン操作を主導線とし、競合しない代替ショートカットを併設する。
 5. 保存完了の意味と原本保護の差異: Windows 版は一時ファイル→`fsync`→再読込検証→`ReplaceFileW` でディスク確定まで検証する。Web 版の標準ダウンロード（`<a download>`）は「ダウンロード開始」までしか検知できず、保存先ダイアログでの取消・書込失敗・元ファイルへの上書きを自動検証できない。Web 版では「ダウンロード開始済み（原本は自動変更しない／保存完了の自動検証不可）」と明示し、Windows 版の `VerifiedBaseline` 完了と混同させない。
 6. ブラウザ復旧控え（`localStorage`）と共有端末: 同一ブラウザプロファイルの共有端末に未保存のキャラクター情報が残らないよう、明示的な「ブラウザ控えを消去」ボタンを常設し、容量超過時（ブラウザ上限おおむね 5 MiB 前後）はエラー通知のうえ編集状態を失わない設計とする。
-7. 未確定事項（未判定）: Chrome/Edge/Firefox 実機での物理日本語 IME（変換・候補ウィンドウ位置・再変換・取消）、ブラウザ 200% ズームおよび OS 高コントラスト設定の目視、Firefox での Canvas WebP エンコード実測、Safari（macOS）実測は未実施である。
+7. 未確定事項（未判定）: Chrome/Edge/Firefox 実機での物理日本語 IME（変換・候補ウィンドウ位置・再変換・取消、CDP `Input.insertText` では未網羅）、実窓・ブラウザ 200% ズーム・OS 高コントラスト設定の目視、および Safari（macOS）実測は未実施である。
 
 #### 3 方式の比較
 

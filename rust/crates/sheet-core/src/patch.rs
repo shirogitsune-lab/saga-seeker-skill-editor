@@ -72,8 +72,49 @@ pub fn build_patched_skill_li(
     Ok(out)
 }
 
-/// Serializes a replaced original skill JSON object matching Python v2.3.0 `dumps_script_safe`.
-pub fn encode_original_skill_json(id: &str, name: &str, description: &str) -> Vec<u8> {
+/// Returns `true` if the `<li>` start tag has no attributes (e.g. `<li>&nbsp;</li>`).
+pub fn is_attr_free_li(raw_li: &[u8]) -> bool {
+    let Some(start_end) = raw_li.iter().position(|&b| b == b'>') else {
+        return false;
+    };
+    let tag_inner = &raw_li[..start_end];
+    tag_inner.len() >= 3
+        && tag_inner[0] == b'<'
+        && tag_inner[1].eq_ignore_ascii_case(&b'l')
+        && tag_inner[2].eq_ignore_ascii_case(&b'i')
+        && tag_inner[3..].iter().all(u8::is_ascii_whitespace)
+}
+
+/// Builds a canonical skill `<li>` element matching Python v2.3.0 `build_new_skill_li`.
+pub fn build_new_skill_li(
+    skill_id: &str,
+    name: &str,
+    skill_type: &str,
+    description: &str,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"<li data-skill-id=\"");
+    out.extend_from_slice(&encode_html_attr(skill_id));
+    out.extend_from_slice(b"\" data-skill-name=\"");
+    out.extend_from_slice(&encode_html_attr(name));
+    out.extend_from_slice(b"\" data-skill-type=\"");
+    out.extend_from_slice(&encode_html_attr(skill_type));
+    out.extend_from_slice(b"\" data-skill-description=\"");
+    out.extend_from_slice(&encode_html_attr(description));
+    out.extend_from_slice(b"\">");
+    out.extend_from_slice(&encode_html_text(name));
+    out.extend_from_slice(b"</li>");
+    out
+}
+
+/// Serializes a 5-field skill JSON object matching Python v2.3.0 `dumps_script_safe`.
+pub fn encode_skill_json(
+    id: &str,
+    name: &str,
+    description: &str,
+    skill_type: &str,
+    key: &str,
+) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(b"{\n        \"id\": ");
     out.extend_from_slice(&encode_script_safe_json_string(id));
@@ -81,8 +122,17 @@ pub fn encode_original_skill_json(id: &str, name: &str, description: &str) -> Ve
     out.extend_from_slice(&encode_script_safe_json_string(name));
     out.extend_from_slice(b",\n        \"description\": ");
     out.extend_from_slice(&encode_script_safe_json_string(description));
-    out.extend_from_slice(b",\n        \"type\": \"\",\n        \"key\": \"\"\n      }");
+    out.extend_from_slice(b",\n        \"type\": ");
+    out.extend_from_slice(&encode_script_safe_json_string(skill_type));
+    out.extend_from_slice(b",\n        \"key\": ");
+    out.extend_from_slice(&encode_script_safe_json_string(key));
+    out.extend_from_slice(b"\n      }");
     out
+}
+
+/// Serializes a replaced original skill JSON object matching Python v2.3.0 `dumps_script_safe`.
+pub fn encode_original_skill_json(id: &str, name: &str, description: &str) -> Vec<u8> {
+    encode_skill_json(id, name, description, "", "")
 }
 
 /// Serializes a personality keyword JSON object matching Python v2.3.0 `dumps_script_safe`.

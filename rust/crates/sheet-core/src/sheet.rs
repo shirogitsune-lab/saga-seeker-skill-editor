@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use crate::CoreError;
+use crate::catalog::{DefaultSkillRecord, bundled_default_skill_catalog};
 use crate::escape::{
     decode_plain_html_text, decode_profile_html, encode_compact_json_string_array_for_attr,
     encode_html_attr, encode_html_text, encode_profile_html, encode_script_safe_json_string,
@@ -27,10 +28,11 @@ use crate::models::{
     VoiceState, classify_skill, duplicate_skill_ids, next_unused_sk_id,
 };
 use crate::patch::{
-    build_new_memory_li, build_patched_memory_li, build_patched_skill_li, encode_memory_json,
-    encode_original_skill_json, encode_personality_json, encode_single_sub_icon_json,
-    encode_sub_icons_json, json_member_insertion_patch, json_member_removal_spans,
-    patch_memory_json_object, patch_sub_icon_label_in_object, rebuild_object_array,
+    build_new_memory_li, build_new_skill_li, build_patched_memory_li, build_patched_skill_li,
+    encode_memory_json, encode_original_skill_json, encode_personality_json,
+    encode_single_sub_icon_json, encode_skill_json, encode_sub_icons_json, is_attr_free_li,
+    json_member_insertion_patch, json_member_removal_spans, patch_memory_json_object,
+    patch_sub_icon_label_in_object, rebuild_object_array,
 };
 use crate::span::{ByteSpan, PatchPlan};
 
@@ -397,18 +399,218 @@ impl CharacterSheet {
     }
 }
 
+const EMPTY_SKILL_KEY: &str = "__ce2_empty_slot__";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum SkillDraftOp {
+enum ExistingSkillEdit {
     EditOriginal {
         name: String,
         description: String,
         repaired_id: Option<String>,
+    },
+    EditEmptySlot {
+        name: String,
+        description: String,
+        assigned_id: String,
+    },
+    ApplyDefault {
+        record: DefaultSkillRecord,
     },
     ReplaceDefaultWithOriginal {
         new_id: String,
         name: String,
         description: String,
     },
+    MiddleDeleteToEmpty,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NewSkillValue {
+    Original {
+        id: String,
+        name: String,
+        description: String,
+    },
+    Default {
+        record: DefaultSkillRecord,
+    },
+    MiddleDeletedEmpty,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SkillDraftItem {
+    Existing {
+        source_index: usize,
+        edit: Option<ExistingSkillEdit>,
+    },
+    New(NewSkillValue),
+}
+
+impl SkillDraftItem {
+    fn source_index(&self) -> Option<usize> {
+        match self {
+            Self::Existing { source_index, .. } => Some(*source_index),
+            Self::New(_) => None,
+        }
+    }
+
+    fn effective_id<'a>(&'a self, baseline: &'a CharacterSheet) -> Option<&'a str> {
+        match self {
+            Self::Existing { source_index, edit } => match edit {
+                Some(ExistingSkillEdit::EditOriginal {
+                    repaired_id: Some(id),
+                    ..
+                })
+                | Some(ExistingSkillEdit::EditEmptySlot {
+                    assigned_id: id, ..
+                })
+                | Some(ExistingSkillEdit::ReplaceDefaultWithOriginal { new_id: id, .. }) => {
+                    Some(id.as_str())
+                }
+                Some(ExistingSkillEdit::ApplyDefault { record }) => Some(record.id.as_str()),
+                Some(ExistingSkillEdit::MiddleDeleteToEmpty) => Some(""),
+                Some(ExistingSkillEdit::EditOriginal {
+                    repaired_id: None, ..
+                })
+                | None => baseline
+                    .skills()
+                    .get(*source_index)
+                    .and_then(|e| e.id.as_deref()),
+            },
+            Self::New(NewSkillValue::Original { id, .. }) => Some(id.as_str()),
+            Self::New(NewSkillValue::Default { record }) => Some(record.id.as_str()),
+            Self::New(NewSkillValue::MiddleDeletedEmpty) => Some(""),
+        }
+    }
+
+    fn effective_kind(&self, baseline: &CharacterSheet) -> SkillKind {
+        match self {
+            Self::Existing { source_index, edit } => match edit {
+                Some(ExistingSkillEdit::EditOriginal { .. })
+                | Some(ExistingSkillEdit::EditEmptySlot { .. })
+                | Some(ExistingSkillEdit::ReplaceDefaultWithOriginal { .. }) => SkillKind::Original,
+                Some(ExistingSkillEdit::ApplyDefault { .. }) => SkillKind::Default,
+                Some(ExistingSkillEdit::MiddleDeleteToEmpty) => SkillKind::EmptySlot,
+                None => baseline.skills()[*source_index].classification.kind,
+            },
+            Self::New(NewSkillValue::Original { .. }) => SkillKind::Original,
+            Self::New(NewSkillValue::Default { .. }) => SkillKind::Default,
+            Self::New(NewSkillValue::MiddleDeletedEmpty) => SkillKind::EmptySlot,
+        }
+    }
+
+    fn effective_name<'a>(&'a self, baseline: &'a CharacterSheet) -> Option<&'a str> {
+        match self {
+            Self::Existing { source_index, edit } => match edit {
+                Some(ExistingSkillEdit::EditOriginal { name, .. })
+                | Some(ExistingSkillEdit::EditEmptySlot { name, .. })
+                | Some(ExistingSkillEdit::ReplaceDefaultWithOriginal { name, .. }) => {
+                    Some(name.as_str())
+                }
+                Some(ExistingSkillEdit::ApplyDefault { record }) => Some(record.name.as_str()),
+                Some(ExistingSkillEdit::MiddleDeleteToEmpty) => Some(""),
+                None => baseline
+                    .skills()
+                    .get(*source_index)
+                    .and_then(|e| e.name.as_deref()),
+            },
+            Self::New(NewSkillValue::Original { name, .. }) => Some(name.as_str()),
+            Self::New(NewSkillValue::Default { record }) => Some(record.name.as_str()),
+            Self::New(NewSkillValue::MiddleDeletedEmpty) => Some(""),
+        }
+    }
+
+    fn effective_description<'a>(&'a self, baseline: &'a CharacterSheet) -> Option<&'a str> {
+        match self {
+            Self::Existing { source_index, edit } => match edit {
+                Some(ExistingSkillEdit::EditOriginal { description, .. })
+                | Some(ExistingSkillEdit::EditEmptySlot { description, .. })
+                | Some(ExistingSkillEdit::ReplaceDefaultWithOriginal { description, .. }) => {
+                    Some(description.as_str())
+                }
+                Some(ExistingSkillEdit::ApplyDefault { record }) => {
+                    Some(record.description.as_str())
+                }
+                Some(ExistingSkillEdit::MiddleDeleteToEmpty) => Some(""),
+                None => baseline
+                    .skills()
+                    .get(*source_index)
+                    .and_then(|e| e.description.as_deref()),
+            },
+            Self::New(NewSkillValue::Original { description, .. }) => Some(description.as_str()),
+            Self::New(NewSkillValue::Default { record }) => Some(record.description.as_str()),
+            Self::New(NewSkillValue::MiddleDeletedEmpty) => Some(""),
+        }
+    }
+
+    fn effective_type<'a>(&'a self, baseline: &'a CharacterSheet) -> Option<&'a str> {
+        match self {
+            Self::Existing { source_index, edit } => match edit {
+                Some(ExistingSkillEdit::EditOriginal {
+                    repaired_id: Some(_),
+                    ..
+                })
+                | Some(ExistingSkillEdit::EditEmptySlot { .. })
+                | Some(ExistingSkillEdit::ReplaceDefaultWithOriginal { .. })
+                | Some(ExistingSkillEdit::MiddleDeleteToEmpty) => Some(""),
+                Some(ExistingSkillEdit::ApplyDefault { record }) => {
+                    Some(record.skill_type.as_str())
+                }
+                Some(ExistingSkillEdit::EditOriginal {
+                    repaired_id: None, ..
+                })
+                | None => baseline
+                    .skills()
+                    .get(*source_index)
+                    .and_then(|e| e.skill_type.as_deref()),
+            },
+            Self::New(NewSkillValue::Original { .. })
+            | Self::New(NewSkillValue::MiddleDeletedEmpty) => Some(""),
+            Self::New(NewSkillValue::Default { record }) => Some(record.skill_type.as_str()),
+        }
+    }
+
+    fn effective_key<'a>(&'a self, baseline: &'a CharacterSheet) -> Option<&'a str> {
+        match self {
+            Self::Existing { source_index, edit } => match edit {
+                Some(ExistingSkillEdit::EditOriginal {
+                    repaired_id: Some(_),
+                    ..
+                })
+                | Some(ExistingSkillEdit::EditEmptySlot { .. })
+                | Some(ExistingSkillEdit::ReplaceDefaultWithOriginal { .. }) => Some(""),
+                Some(ExistingSkillEdit::ApplyDefault { record }) => Some(record.key.as_str()),
+                Some(ExistingSkillEdit::MiddleDeleteToEmpty) => Some(EMPTY_SKILL_KEY),
+                Some(ExistingSkillEdit::EditOriginal {
+                    repaired_id: None, ..
+                })
+                | None => baseline
+                    .skills()
+                    .get(*source_index)
+                    .and_then(|e| e.key.as_deref()),
+            },
+            Self::New(NewSkillValue::Original { .. }) => Some(""),
+            Self::New(NewSkillValue::Default { record }) => Some(record.key.as_str()),
+            Self::New(NewSkillValue::MiddleDeletedEmpty) => Some(EMPTY_SKILL_KEY),
+        }
+    }
+}
+
+fn validate_default_skill_record(record: &DefaultSkillRecord) -> Result<(), CoreError> {
+    let catalog = bundled_default_skill_catalog()?;
+    if !catalog.matches_exact_selection(
+        &record.id,
+        &record.name,
+        &record.description,
+        &record.skill_type,
+        &record.key,
+    ) {
+        return Err(CoreError::InvalidEdit(format!(
+            "skill '{}' does not match bundled 96-entry default catalog",
+            record.id
+        )));
+    }
+    Ok(())
 }
 
 /// Maximum number of memories allowed when adding a new memory (v2.3.0 / ADR 0012).
@@ -479,8 +681,7 @@ pub struct CharacterSheetDraft {
     profile_edits: BTreeMap<ProfileField, String>,
     status_edits: BTreeMap<StatusField, StatusRank>,
     icon_webp_edit: Option<String>,
-    skill_edits: BTreeMap<usize, SkillDraftOp>,
-    skill_order: Option<Vec<usize>>,
+    skill_items: Option<Vec<SkillDraftItem>>,
     personality_slots: Option<Vec<PersonalityKeywordRecord>>,
     memory_items: Option<Vec<MemoryDraftItem>>,
     voice_edit: Option<Option<String>>,
@@ -612,7 +813,75 @@ impl CharacterSheetDraft {
         Ok(())
     }
 
+    fn ensure_skill_items(
+        &mut self,
+        baseline: &CharacterSheet,
+    ) -> Result<&mut Vec<SkillDraftItem>, CoreError> {
+        if baseline.whole_sheet_read_only() {
+            return Err(CoreError::WholeSheetReadOnly);
+        }
+        if !baseline.is_section_editable(SectionName::Skills) {
+            return Err(CoreError::SectionReadOnly(SectionName::Skills));
+        }
+        Ok(self.skill_items.get_or_insert_with(|| {
+            (0..baseline.skills().len())
+                .map(|i| SkillDraftItem::Existing {
+                    source_index: i,
+                    edit: None,
+                })
+                .collect()
+        }))
+    }
+
+    fn normalize_skill_items(&mut self, baseline: &CharacterSheet) {
+        let Some(items) = &self.skill_items else {
+            return;
+        };
+        if items.len() != baseline.skills().len() {
+            return;
+        }
+        let unchanged = items.iter().enumerate().all(|(pos, item)| {
+            matches!(
+                item,
+                SkillDraftItem::Existing {
+                    source_index,
+                    edit: None,
+                } if *source_index == pos
+            )
+        });
+        if unchanged {
+            self.skill_items = None;
+        }
+    }
+
+    fn allocate_skill_id_for_items(baseline: &CharacterSheet, items: &[SkillDraftItem]) -> String {
+        let used: Vec<&str> = items
+            .iter()
+            .filter_map(|it| it.effective_id(baseline))
+            .filter(|id| !id.is_empty())
+            .collect();
+        next_unused_sk_id(used)
+    }
+
+    fn total_skill_slots(baseline: &CharacterSheet) -> usize {
+        baseline.skills().len() + baseline.vacant_skill_slot_count()
+    }
+
+    /// Checks that skills are editable before performing any mutation.
+    fn check_skills_editable(baseline: &CharacterSheet) -> Result<(), CoreError> {
+        if baseline.whole_sheet_read_only() {
+            return Err(CoreError::WholeSheetReadOnly);
+        }
+        if !baseline.is_section_editable(SectionName::Skills) {
+            return Err(CoreError::SectionReadOnly(SectionName::Skills));
+        }
+        Ok(())
+    }
+
     /// Edits an existing original skill's `name` and `description` (ADR 0003).
+    ///
+    /// Also updates an already-drafted `EditEmptySlot`, `ReplaceDefaultWithOriginal`, or
+    /// `New(Original)` slot while reusing its assigned `skN` ID (AUD-72 / AUD-106).
     pub fn edit_original_skill(
         &mut self,
         baseline: &CharacterSheet,
@@ -621,17 +890,24 @@ impl CharacterSheetDraft {
         description: impl Into<String>,
         repair_id_confirmed: bool,
     ) -> Result<(), CoreError> {
-        if baseline.whole_sheet_read_only() {
-            return Err(CoreError::WholeSheetReadOnly);
+        Self::check_skills_editable(baseline)?;
+        let name = name.into();
+        let description = description.into();
+        if name.is_empty() {
+            return Err(CoreError::InvalidEdit(
+                "skill name is required for an original skill".to_owned(),
+            ));
         }
-        if !baseline.is_section_editable(SectionName::Skills) {
-            return Err(CoreError::SectionReadOnly(SectionName::Skills));
+        let current_len = self.skill_len(baseline);
+        if index >= current_len {
+            return Err(CoreError::InvalidEdit(format!(
+                "skill index {index} out of range"
+            )));
         }
-        let entry = baseline
-            .skills()
-            .get(index)
+        let effective_kind = self
+            .effective_skill_kind(baseline, index)
             .ok_or_else(|| CoreError::InvalidEdit(format!("skill index {index} out of range")))?;
-        match entry.classification.kind {
+        match effective_kind {
             SkillKind::Original => {}
             SkillKind::OriginalNeedsIdRepair => {
                 if !repair_id_confirmed {
@@ -647,38 +923,262 @@ impl CharacterSheetDraft {
                 ));
             }
         }
+        let items = self.ensure_skill_items(baseline)?;
+        let next_id = Self::allocate_skill_id_for_items(baseline, items);
+        match &mut items[index] {
+            SkillDraftItem::Existing { source_index, edit } => {
+                let entry = &baseline.skills()[*source_index];
+                match edit {
+                    Some(ExistingSkillEdit::EditEmptySlot {
+                        assigned_id,
+                        name: old_name,
+                        description: old_desc,
+                    }) => {
+                        *old_name = name;
+                        *old_desc = description;
+                        let _ = assigned_id;
+                    }
+                    Some(ExistingSkillEdit::ReplaceDefaultWithOriginal {
+                        new_id,
+                        name: old_name,
+                        description: old_desc,
+                    }) => {
+                        *old_name = name;
+                        *old_desc = description;
+                        let _ = new_id;
+                    }
+                    Some(ExistingSkillEdit::EditOriginal {
+                        repaired_id,
+                        name: old_name,
+                        description: old_desc,
+                    }) => {
+                        if repaired_id.is_none()
+                            && entry.name.as_deref() == Some(name.as_str())
+                            && entry.description.as_deref() == Some(description.as_str())
+                        {
+                            *edit = None;
+                        } else {
+                            *old_name = name;
+                            *old_desc = description;
+                        }
+                    }
+                    None => {
+                        let repaired_id = if entry.classification.needs_id_repair {
+                            Some(next_id)
+                        } else {
+                            None
+                        };
+                        if repaired_id.is_none()
+                            && entry.name.as_deref() == Some(name.as_str())
+                            && entry.description.as_deref() == Some(description.as_str())
+                        {
+                            // No-op edit against baseline.
+                        } else {
+                            *edit = Some(ExistingSkillEdit::EditOriginal {
+                                name,
+                                description,
+                                repaired_id,
+                            });
+                        }
+                    }
+                    Some(
+                        ExistingSkillEdit::ApplyDefault { .. }
+                        | ExistingSkillEdit::MiddleDeleteToEmpty,
+                    ) => {
+                        return Err(CoreError::InvalidEdit(
+                            "only original skills can be edited with edit_original_skill"
+                                .to_owned(),
+                        ));
+                    }
+                }
+            }
+            SkillDraftItem::New(NewSkillValue::Original {
+                name: old_name,
+                description: old_desc,
+                ..
+            }) => {
+                *old_name = name;
+                *old_desc = description;
+            }
+            SkillDraftItem::New(_) => {
+                return Err(CoreError::InvalidEdit(
+                    "only original skills can be edited with edit_original_skill".to_owned(),
+                ));
+            }
+        }
+        self.normalize_skill_items(baseline);
+        Ok(())
+    }
+
+    /// Creates or edits an original skill inside an existing `EmptySlot` (including middle-deleted
+    /// explicit empty slots), reusing a valid non-duplicate baseline ID or allocating `skN`.
+    pub fn edit_empty_skill(
+        &mut self,
+        baseline: &CharacterSheet,
+        index: usize,
+        name: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Result<(), CoreError> {
+        Self::check_skills_editable(baseline)?;
         let name = name.into();
         let description = description.into();
-        let repaired_id = if entry.classification.needs_id_repair {
-            // Reuse an already-allocated repair ID on the same slot to prevent unintended
-            // renumbering on repeated edits before save (AUD-72).
-            if let Some(SkillDraftOp::EditOriginal {
-                repaired_id: Some(existing),
-                ..
-            }) = self.skill_edits.get(&index)
-            {
-                Some(existing.clone())
-            } else {
-                Some(self.next_unused_skill_id(baseline))
-            }
-        } else {
-            None
-        };
-        if repaired_id.is_none()
-            && entry.name.as_deref() == Some(name.as_str())
-            && entry.description.as_deref() == Some(description.as_str())
-        {
-            self.skill_edits.remove(&index);
-        } else {
-            self.skill_edits.insert(
-                index,
-                SkillDraftOp::EditOriginal {
+        if name.is_empty() {
+            return Err(CoreError::InvalidEdit(
+                "skill name is required when populating an empty slot".to_owned(),
+            ));
+        }
+        let current_len = self.skill_len(baseline);
+        if index >= current_len {
+            return Err(CoreError::InvalidEdit(format!(
+                "skill index {index} out of range"
+            )));
+        }
+        if self.effective_skill_kind(baseline, index) != Some(SkillKind::EmptySlot) {
+            return Err(CoreError::InvalidEdit(
+                "edit_empty_skill requires an empty skill slot".to_owned(),
+            ));
+        }
+        let items = self.ensure_skill_items(baseline)?;
+        let dup_ids: HashSet<String> = duplicate_skill_ids(
+            items
+                .iter()
+                .map(|it| it.effective_id(baseline))
+                .collect::<Vec<_>>(),
+        )
+        .into_keys()
+        .map(str::to_owned)
+        .collect();
+        let next_id = Self::allocate_skill_id_for_items(baseline, items);
+        match &mut items[index] {
+            SkillDraftItem::Existing { source_index, edit } => {
+                let assigned_id = if let Some(base_id) = baseline.skills()[*source_index]
+                    .id
+                    .as_deref()
+                    .filter(|s| !s.is_empty() && !dup_ids.contains(*s))
+                    && edit.is_none()
+                {
+                    base_id.to_owned()
+                } else {
+                    next_id
+                };
+                *edit = Some(ExistingSkillEdit::EditEmptySlot {
                     name,
                     description,
-                    repaired_id,
-                },
-            );
+                    assigned_id,
+                });
+            }
+            SkillDraftItem::New(NewSkillValue::MiddleDeletedEmpty) => {
+                items[index] = SkillDraftItem::New(NewSkillValue::Original {
+                    id: next_id,
+                    name,
+                    description,
+                });
+            }
+            _ => {
+                return Err(CoreError::InvalidEdit(
+                    "edit_empty_skill requires an empty skill slot".to_owned(),
+                ));
+            }
         }
+        self.normalize_skill_items(baseline);
+        Ok(())
+    }
+
+    /// Appends a new original skill into the next contiguous trailing vacant slot (`slot_index == current_len`).
+    pub fn add_vacant_original_skill(
+        &mut self,
+        baseline: &CharacterSheet,
+        slot_index: usize,
+        name: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Result<(), CoreError> {
+        Self::check_skills_editable(baseline)?;
+        let name = name.into();
+        let description = description.into();
+        if name.is_empty() {
+            return Err(CoreError::InvalidEdit(
+                "skill name is required when adding a new original skill".to_owned(),
+            ));
+        }
+        let total = Self::total_skill_slots(baseline);
+        if slot_index >= total {
+            return Err(CoreError::InvalidEdit(format!(
+                "vacant skill slot {slot_index} exceeds available capacity ({total})"
+            )));
+        }
+        let current_len = self.skill_len(baseline);
+        if slot_index > current_len {
+            return Err(CoreError::InvalidEdit(format!(
+                "cannot leave an unregistered gap before skill slot {slot_index} (current length {current_len})"
+            )));
+        }
+        if slot_index < current_len {
+            return Err(CoreError::InvalidEdit(format!(
+                "skill slot {slot_index} is already registered (current length {current_len})"
+            )));
+        }
+        let items = self.ensure_skill_items(baseline)?;
+        let id = Self::allocate_skill_id_for_items(baseline, items);
+        items.push(SkillDraftItem::New(NewSkillValue::Original {
+            id,
+            name,
+            description,
+        }));
+        Ok(())
+    }
+
+    /// Applies a validated 96-entry bundled default skill record to an existing safe slot or
+    /// the next contiguous trailing vacant slot. Rejects `Unknown` slots and tampered records.
+    pub fn apply_default_skill(
+        &mut self,
+        baseline: &CharacterSheet,
+        index: usize,
+        record: DefaultSkillRecord,
+    ) -> Result<(), CoreError> {
+        Self::check_skills_editable(baseline)?;
+        validate_default_skill_record(&record)?;
+        let total = Self::total_skill_slots(baseline);
+        if index >= total {
+            return Err(CoreError::InvalidEdit(format!(
+                "skill slot {index} exceeds available capacity ({total})"
+            )));
+        }
+        let current_len = self.skill_len(baseline);
+        if index > current_len {
+            return Err(CoreError::InvalidEdit(format!(
+                "cannot leave an unregistered gap before skill slot {index} (current length {current_len})"
+            )));
+        }
+        if index < current_len && self.effective_skill_kind(baseline, index) == Some(SkillKind::Unknown) {
+            return Err(CoreError::InvalidEdit(
+                "unrecognized skills cannot be changed to a default skill".to_owned(),
+            ));
+        }
+        let items = self.ensure_skill_items(baseline)?;
+        if index == current_len {
+            items.push(SkillDraftItem::New(NewSkillValue::Default { record }));
+        } else {
+            match &mut items[index] {
+                SkillDraftItem::Existing { source_index, edit } => {
+                    let base = &baseline.skills()[*source_index];
+                    let matches_base = base.classification.kind == SkillKind::Default
+                        && base.id.as_deref() == Some(record.id.as_str())
+                        && base.name.as_deref() == Some(record.name.as_str())
+                        && base.description.as_deref() == Some(record.description.as_str())
+                        && base.skill_type.as_deref() == Some(record.skill_type.as_str())
+                        && base.key.as_deref() == Some(record.key.as_str());
+                    if matches_base {
+                        *edit = None;
+                    } else {
+                        *edit = Some(ExistingSkillEdit::ApplyDefault { record });
+                    }
+                }
+                SkillDraftItem::New(_) => {
+                    items[index] = SkillDraftItem::New(NewSkillValue::Default { record });
+                }
+            }
+        }
+        self.normalize_skill_items(baseline);
         Ok(())
     }
 
@@ -692,52 +1192,181 @@ impl CharacterSheetDraft {
         first_confirmation: bool,
         second_confirmation: bool,
     ) -> Result<(), CoreError> {
-        if baseline.whole_sheet_read_only() {
-            return Err(CoreError::WholeSheetReadOnly);
-        }
-        if !baseline.is_section_editable(SectionName::Skills) {
-            return Err(CoreError::SectionReadOnly(SectionName::Skills));
-        }
+        Self::check_skills_editable(baseline)?;
         if !(first_confirmation && second_confirmation) {
             return Err(CoreError::ConsentRequired(
                 "protected default skill replacement requires two confirmations".to_owned(),
             ));
         }
-        let entry = baseline
-            .skills()
-            .get(index)
-            .ok_or_else(|| CoreError::InvalidEdit(format!("skill index {index} out of range")))?;
-        if entry.classification.kind != SkillKind::Default {
+        let name = name.into();
+        let description = description.into();
+        if name.is_empty() {
+            return Err(CoreError::InvalidEdit(
+                "skill name is required when replacing a default skill with an original skill"
+                    .to_owned(),
+            ));
+        }
+        let current_len = self.skill_len(baseline);
+        if index >= current_len {
+            return Err(CoreError::InvalidEdit(format!(
+                "skill index {index} out of range"
+            )));
+        }
+        if self.effective_skill_kind(baseline, index) != Some(SkillKind::Default) {
             return Err(CoreError::InvalidEdit(
                 "only protected default skills can be replaced with replace_default_skill_with_original"
                     .to_owned(),
             ));
         }
-        let new_id = self.next_unused_skill_id(baseline);
-        self.skill_edits.insert(
-            index,
-            SkillDraftOp::ReplaceDefaultWithOriginal {
-                new_id,
-                name: name.into(),
-                description: description.into(),
-            },
-        );
+        let items = self.ensure_skill_items(baseline)?;
+        let new_id = Self::allocate_skill_id_for_items(baseline, items);
+        match &mut items[index] {
+            SkillDraftItem::Existing { edit, .. } => {
+                *edit = Some(ExistingSkillEdit::ReplaceDefaultWithOriginal {
+                    new_id,
+                    name,
+                    description,
+                });
+            }
+            SkillDraftItem::New(NewSkillValue::Default { .. }) => {
+                items[index] = SkillDraftItem::New(NewSkillValue::Original {
+                    id: new_id,
+                    name,
+                    description,
+                });
+            }
+            _ => {
+                return Err(CoreError::InvalidEdit(
+                    "only protected default skills can be replaced with replace_default_skill_with_original"
+                        .to_owned(),
+                ));
+            }
+        }
         Ok(())
     }
 
-    /// Reorders existing skill entries by source index permutation while preserving unedited bytes.
+    /// Converts an **unpersisted pending** catalog choice into an original skill with a newly
+    /// allocated `skN` ID, mirroring Python v2.3.0 `render_pending_default_original`.
+    ///
+    /// Callers MUST only invoke this for slots whose default selection has not been persisted yet
+    /// (enforced by `sheet-app::Session`). Persisted protected defaults must use
+    /// [`CharacterSheetDraft::replace_default_skill_with_original`] with two confirmations.
+    pub fn convert_pending_default_to_original(
+        &mut self,
+        baseline: &CharacterSheet,
+        index: usize,
+        name: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Result<(), CoreError> {
+        Self::check_skills_editable(baseline)?;
+        let name = name.into();
+        let description = description.into();
+        if name.is_empty() {
+            return Err(CoreError::InvalidEdit(
+                "skill name is required for an original skill".to_owned(),
+            ));
+        }
+        let current_len = self.skill_len(baseline);
+        if index >= current_len {
+            return Err(CoreError::InvalidEdit(format!(
+                "skill index {index} out of range"
+            )));
+        }
+        let kind = self.effective_skill_kind(baseline, index);
+        if kind != Some(SkillKind::Default) && kind != Some(SkillKind::Original) {
+            return Err(CoreError::InvalidEdit(
+                "pending default conversion requires a default or pending-converted original slot"
+                    .to_owned(),
+            ));
+        }
+        let items = self.ensure_skill_items(baseline)?;
+        let new_id = Self::allocate_skill_id_for_items(baseline, items);
+        match &mut items[index] {
+            SkillDraftItem::Existing { edit, .. } => match edit {
+                Some(ExistingSkillEdit::ReplaceDefaultWithOriginal {
+                    name: old_name,
+                    description: old_desc,
+                    ..
+                }) => {
+                    *old_name = name;
+                    *old_desc = description;
+                }
+                _ => {
+                    *edit = Some(ExistingSkillEdit::ReplaceDefaultWithOriginal {
+                        new_id,
+                        name,
+                        description,
+                    });
+                }
+            },
+            SkillDraftItem::New(NewSkillValue::Original {
+                name: old_name,
+                description: old_desc,
+                ..
+            }) => {
+                *old_name = name;
+                *old_desc = description;
+            }
+            SkillDraftItem::New(NewSkillValue::Default { .. }) => {
+                items[index] = SkillDraftItem::New(NewSkillValue::Original {
+                    id: new_id,
+                    name,
+                    description,
+                });
+            }
+            _ => {
+                return Err(CoreError::InvalidEdit(
+                    "pending default conversion requires a default or pending-converted original slot"
+                        .to_owned(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Deletes a skill slot:
+    /// - Tail slot (`index == current_len - 1`): removes the JSON object and restores `<li>&nbsp;</li>`.
+    /// - Middle slot (`index < current_len - 1`): replaces with an explicit empty skill (`key: "__ce2_empty_slot__"`).
+    /// - Rejects `SkillKind::Unknown` slots.
+    pub fn delete_skill(&mut self, baseline: &CharacterSheet, index: usize) -> Result<(), CoreError> {
+        Self::check_skills_editable(baseline)?;
+        let current_len = self.skill_len(baseline);
+        if index >= current_len {
+            return Err(CoreError::InvalidEdit(format!(
+                "skill index {index} out of range"
+            )));
+        }
+        if self.effective_skill_kind(baseline, index) == Some(SkillKind::Unknown) {
+            return Err(CoreError::InvalidEdit(
+                "unrecognized skills cannot be deleted".to_owned(),
+            ));
+        }
+        let items = self.ensure_skill_items(baseline)?;
+        if index == current_len - 1 {
+            items.pop();
+        } else {
+            match &mut items[index] {
+                SkillDraftItem::Existing { edit, .. } => {
+                    *edit = Some(ExistingSkillEdit::MiddleDeleteToEmpty);
+                }
+                SkillDraftItem::New(_) => {
+                    items[index] = SkillDraftItem::New(NewSkillValue::MiddleDeletedEmpty);
+                }
+            }
+        }
+        self.normalize_skill_items(baseline);
+        Ok(())
+    }
+
+    /// Reorders current draft skill entries by permutation while preserving unedited bytes.
     pub fn reorder_skills(
         &mut self,
         baseline: &CharacterSheet,
         new_order: Vec<usize>,
     ) -> Result<(), CoreError> {
-        if baseline.whole_sheet_read_only() {
-            return Err(CoreError::WholeSheetReadOnly);
-        }
-        if !baseline.is_section_editable(SectionName::Skills) {
-            return Err(CoreError::SectionReadOnly(SectionName::Skills));
-        }
-        let count = baseline.skills().len();
+        Self::check_skills_editable(baseline)?;
+        let items = self.ensure_skill_items(baseline)?;
+        let count = items.len();
         if new_order.len() != count {
             return Err(CoreError::InvalidEdit(
                 "skill reorder permutation length mismatch".to_owned(),
@@ -752,12 +1381,10 @@ impl CharacterSheetDraft {
             }
             seen[idx] = true;
         }
-        let identity: Vec<usize> = (0..count).collect();
-        if new_order == identity {
-            self.skill_order = None;
-        } else {
-            self.skill_order = Some(new_order);
-        }
+        let reordered: Vec<SkillDraftItem> =
+            new_order.into_iter().map(|i| items[i].clone()).collect();
+        *items = reordered;
+        self.normalize_skill_items(baseline);
         Ok(())
     }
 
@@ -798,27 +1425,6 @@ impl CharacterSheetDraft {
             self.personality_slots = Some(keywords);
         }
         Ok(())
-    }
-
-    fn next_unused_skill_id(&self, baseline: &CharacterSheet) -> String {
-        let mut used: Vec<&str> = baseline
-            .skills()
-            .iter()
-            .filter_map(|e| e.id.as_deref())
-            .collect();
-        for op in self.skill_edits.values() {
-            match op {
-                SkillDraftOp::EditOriginal {
-                    repaired_id: Some(id),
-                    ..
-                }
-                | SkillDraftOp::ReplaceDefaultWithOriginal { new_id: id, .. } => {
-                    used.push(id.as_str());
-                }
-                _ => {}
-            }
-        }
-        next_unused_sk_id(used)
     }
 
     fn ensure_memory_items(
@@ -1302,8 +1908,7 @@ impl CharacterSheetDraft {
             || !self.profile_edits.is_empty()
             || !self.status_edits.is_empty()
             || self.icon_webp_edit.is_some()
-            || !self.skill_edits.is_empty()
-            || self.skill_order.is_some()
+            || self.skill_items.is_some()
             || self.personality_slots.is_some()
             || self.memory_items.is_some()
             || self.voice_edit.is_some()
@@ -1316,8 +1921,7 @@ impl CharacterSheetDraft {
         self.profile_edits.clear();
         self.status_edits.clear();
         self.icon_webp_edit = None;
-        self.skill_edits.clear();
-        self.skill_order = None;
+        self.skill_items = None;
         self.personality_slots = None;
         self.memory_items = None;
         self.voice_edit = None;
@@ -1371,50 +1975,102 @@ impl CharacterSheetDraft {
             .or_else(|| baseline.status_rank(field))
     }
 
-    /// Returns the effective skill ID at `index` after applying drafted repair/replacement (AUD-72).
+    /// Returns the number of registered skill entries currently in the draft.
+    pub fn skill_len(&self, baseline: &CharacterSheet) -> usize {
+        self.skill_items
+            .as_ref()
+            .map_or_else(|| baseline.skills().len(), Vec::len)
+    }
+
+    /// Returns the baseline origin index of the skill at `index`, or `None` for newly added slots.
+    pub fn skill_source_index(&self, baseline: &CharacterSheet, index: usize) -> Option<usize> {
+        if let Some(items) = &self.skill_items {
+            items.get(index).and_then(SkillDraftItem::source_index)
+        } else if index < baseline.skills().len() {
+            Some(index)
+        } else {
+            None
+        }
+    }
+
+    /// Returns the effective skill ID at `index` after applying drafted edits (AUD-72 / AUD-106).
     pub fn effective_skill_id<'a>(
         &'a self,
         baseline: &'a CharacterSheet,
         index: usize,
     ) -> Option<&'a str> {
-        if let Some(op) = self.skill_edits.get(&index) {
-            match op {
-                SkillDraftOp::EditOriginal {
-                    repaired_id: Some(id),
-                    ..
-                }
-                | SkillDraftOp::ReplaceDefaultWithOriginal { new_id: id, .. } => {
-                    return Some(id.as_str());
-                }
-                SkillDraftOp::EditOriginal {
-                    repaired_id: None, ..
-                } => {}
-            }
+        if let Some(items) = &self.skill_items {
+            return items.get(index).and_then(|it| it.effective_id(baseline));
         }
         baseline.skills().get(index).and_then(|e| e.id.as_deref())
     }
 
-    /// Returns the effective skill classification at `index` after applying drafted repair/replacement (AUD-72).
+    /// Returns the effective skill classification at `index` after applying drafted edits (AUD-72 / AUD-106).
     pub fn effective_skill_kind(
         &self,
         baseline: &CharacterSheet,
         index: usize,
     ) -> Option<SkillKind> {
-        if let Some(op) = self.skill_edits.get(&index) {
-            match op {
-                SkillDraftOp::EditOriginal {
-                    repaired_id: Some(_),
-                    ..
-                }
-                | SkillDraftOp::ReplaceDefaultWithOriginal { .. } => {
-                    return Some(SkillKind::Original);
-                }
-                SkillDraftOp::EditOriginal {
-                    repaired_id: None, ..
-                } => {}
-            }
+        if let Some(items) = &self.skill_items {
+            return items.get(index).map(|it| it.effective_kind(baseline));
         }
         baseline.skills().get(index).map(|e| e.classification.kind)
+    }
+
+    /// Returns the effective skill name at `index` after applying drafted edits.
+    pub fn effective_skill_name<'a>(
+        &'a self,
+        baseline: &'a CharacterSheet,
+        index: usize,
+    ) -> Option<&'a str> {
+        if let Some(items) = &self.skill_items {
+            return items.get(index).and_then(|it| it.effective_name(baseline));
+        }
+        baseline.skills().get(index).and_then(|e| e.name.as_deref())
+    }
+
+    /// Returns the effective skill description at `index` after applying drafted edits.
+    pub fn effective_skill_description<'a>(
+        &'a self,
+        baseline: &'a CharacterSheet,
+        index: usize,
+    ) -> Option<&'a str> {
+        if let Some(items) = &self.skill_items {
+            return items
+                .get(index)
+                .and_then(|it| it.effective_description(baseline));
+        }
+        baseline
+            .skills()
+            .get(index)
+            .and_then(|e| e.description.as_deref())
+    }
+
+    /// Returns the effective skill type at `index` after applying drafted edits.
+    pub fn effective_skill_type<'a>(
+        &'a self,
+        baseline: &'a CharacterSheet,
+        index: usize,
+    ) -> Option<&'a str> {
+        if let Some(items) = &self.skill_items {
+            return items.get(index).and_then(|it| it.effective_type(baseline));
+        }
+        baseline
+            .skills()
+            .get(index)
+            .and_then(|e| e.skill_type.as_deref())
+    }
+
+    /// Returns the effective skill key at `index` after applying drafted edits.
+    pub fn effective_skill_key<'a>(
+        &'a self,
+        baseline: &'a CharacterSheet,
+        index: usize,
+    ) -> Option<&'a str> {
+        if let Some(items) = &self.skill_items {
+            return items.get(index).and_then(|it| it.effective_key(baseline));
+        }
+        baseline.skills().get(index).and_then(|e| e.key.as_deref())
     }
 
     pub fn edited_status_fields(&self) -> &BTreeMap<StatusField, StatusRank> {
@@ -1807,108 +2463,222 @@ pub fn render_and_verify(
         }
     }
 
-    // 4. Skills local patches (edit original / repair ID / replace default / reorder)
-    if !draft.skill_edits.is_empty() || draft.skill_order.is_some() {
+    // 4. Skills local patches (variable-count add/delete/default/replace/repair/reorder, AUD-106)
+    if let Some(items) = &draft.skill_items {
         if !sheet.is_section_editable(SectionName::Skills) {
             return Err(CoreError::SectionReadOnly(SectionName::Skills));
         }
         let raw = sheet.raw_bytes();
-        let mut patched_json_objs: BTreeMap<isize, Vec<u8>> = BTreeMap::new();
-        let mut patched_lis: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
+        let base_skills = sheet.skills();
+        let is_identity_len = items.len() == base_skills.len()
+            && items
+                .iter()
+                .enumerate()
+                .all(|(pos, it)| it.source_index() == Some(pos));
 
-        for (&idx, op) in &draft.skill_edits {
-            let entry = sheet
-                .skills()
-                .get(idx)
-                .ok_or_else(|| CoreError::InvalidEdit(format!("skill index {idx} out of range")))?;
-            let obj_bytes = entry.json_object_span.slice(raw)?;
-            let li_span = entry
-                .html_li_span
-                .ok_or(CoreError::SectionReadOnly(SectionName::Skills))?;
-            let li_bytes = li_span.slice(raw)?;
-
-            let (new_obj, new_li) = match op {
-                SkillDraftOp::EditOriginal {
+        let render_item = |item: &SkillDraftItem| -> Result<(Option<Vec<u8>>, Vec<u8>), CoreError> {
+            match item {
+                SkillDraftItem::Existing { source_index, edit } => {
+                    let entry = base_skills.get(*source_index).ok_or_else(|| {
+                        CoreError::InvalidEdit(format!("skill source index {source_index} out of range"))
+                    })?;
+                    let li_span = entry
+                        .html_li_span
+                        .ok_or(CoreError::SectionReadOnly(SectionName::Skills))?;
+                    let li_bytes = li_span.slice(raw)?;
+                    let Some(edit) = edit else {
+                        return Ok((None, li_bytes.to_vec()));
+                    };
+                    let (obj_patched, li_patched) = match edit {
+                        ExistingSkillEdit::EditOriginal {
+                            name,
+                            description,
+                            repaired_id,
+                        } => {
+                            let obj_bytes = entry.json_object_span.slice(raw)?;
+                            let mut field_reps = vec![
+                                ("name", encode_script_safe_json_string(name)),
+                                ("description", encode_script_safe_json_string(description)),
+                            ];
+                            if let Some(rep_id) = repaired_id {
+                                field_reps.push(("id", encode_script_safe_json_string(rep_id)));
+                            }
+                            let obj_patched = patch_json_object_fields(obj_bytes, &field_reps)?;
+                            let li_patched = build_patched_skill_li(
+                                li_bytes,
+                                repaired_id.as_deref(),
+                                name,
+                                repaired_id.as_ref().map(|_| ""),
+                                description,
+                            )?;
+                            (obj_patched, li_patched)
+                        }
+                        ExistingSkillEdit::EditEmptySlot {
+                            name,
+                            description,
+                            assigned_id,
+                        } => {
+                            let obj_patched = encode_original_skill_json(assigned_id, name, description);
+                            let li_patched = if is_attr_free_li(li_bytes) {
+                                build_new_skill_li(assigned_id, name, "", description)
+                            } else {
+                                build_patched_skill_li(
+                                    li_bytes,
+                                    Some(assigned_id),
+                                    name,
+                                    Some(""),
+                                    description,
+                                )?
+                            };
+                            (obj_patched, li_patched)
+                        }
+                        ExistingSkillEdit::ApplyDefault { record } => {
+                            let obj_patched = encode_skill_json(
+                                &record.id,
+                                &record.name,
+                                &record.description,
+                                &record.skill_type,
+                                &record.key,
+                            );
+                            let li_patched = if is_attr_free_li(li_bytes) {
+                                build_new_skill_li(
+                                    &record.id,
+                                    &record.name,
+                                    &record.skill_type,
+                                    &record.description,
+                                )
+                            } else {
+                                build_patched_skill_li(
+                                    li_bytes,
+                                    Some(&record.id),
+                                    &record.name,
+                                    Some(&record.skill_type),
+                                    &record.description,
+                                )?
+                            };
+                            (obj_patched, li_patched)
+                        }
+                        ExistingSkillEdit::ReplaceDefaultWithOriginal {
+                            new_id,
+                            name,
+                            description,
+                        } => {
+                            let obj_patched = encode_original_skill_json(new_id, name, description);
+                            let li_patched = if is_attr_free_li(li_bytes) {
+                                build_new_skill_li(new_id, name, "", description)
+                            } else {
+                                build_patched_skill_li(
+                                    li_bytes,
+                                    Some(new_id),
+                                    name,
+                                    Some(""),
+                                    description,
+                                )?
+                            };
+                            (obj_patched, li_patched)
+                        }
+                        ExistingSkillEdit::MiddleDeleteToEmpty => (
+                            encode_skill_json("", "", "", "", EMPTY_SKILL_KEY),
+                            b"<li>&nbsp;</li>".to_vec(),
+                        ),
+                    };
+                    Ok((Some(obj_patched), li_patched))
+                }
+                SkillDraftItem::New(NewSkillValue::Original {
+                    id,
                     name,
                     description,
-                    repaired_id,
-                } => {
-                    let mut field_reps = vec![
-                        ("name", encode_script_safe_json_string(name)),
-                        ("description", encode_script_safe_json_string(description)),
-                    ];
-                    if let Some(rep_id) = repaired_id {
-                        field_reps.push(("id", encode_script_safe_json_string(rep_id)));
-                    }
-                    let obj_patched = patch_json_object_fields(obj_bytes, &field_reps)?;
-                    let li_patched = build_patched_skill_li(
-                        li_bytes,
-                        repaired_id.as_deref(),
-                        name,
-                        repaired_id.as_ref().map(|_| ""),
-                        description,
-                    )?;
-                    (obj_patched, li_patched)
-                }
-                SkillDraftOp::ReplaceDefaultWithOriginal {
-                    new_id,
-                    name,
-                    description,
-                } => {
-                    let obj_patched = encode_original_skill_json(new_id, name, description);
-                    let li_patched = build_patched_skill_li(
-                        li_bytes,
-                        Some(new_id),
-                        name,
-                        Some(""),
-                        description,
-                    )?;
-                    (obj_patched, li_patched)
-                }
-            };
-            patched_json_objs.insert(idx as isize, new_obj);
-            patched_lis.insert(idx, new_li);
-        }
+                }) => Ok((
+                    Some(encode_original_skill_json(id, name, description)),
+                    build_new_skill_li(id, name, "", description),
+                )),
+                SkillDraftItem::New(NewSkillValue::Default { record }) => Ok((
+                    Some(encode_skill_json(
+                        &record.id,
+                        &record.name,
+                        &record.description,
+                        &record.skill_type,
+                        &record.key,
+                    )),
+                    build_new_skill_li(
+                        &record.id,
+                        &record.name,
+                        &record.skill_type,
+                        &record.description,
+                    ),
+                )),
+                SkillDraftItem::New(NewSkillValue::MiddleDeletedEmpty) => Ok((
+                    Some(encode_skill_json("", "", "", "", EMPTY_SKILL_KEY)),
+                    b"<li>&nbsp;</li>".to_vec(),
+                )),
+            }
+        };
 
-        if let Some(order) = &draft.skill_order {
-            let arr_span = sheet
-                .skills_array_span
-                .ok_or(CoreError::SectionReadOnly(SectionName::Skills))?;
-            let obj_spans: Vec<ByteSpan> =
-                sheet.skills().iter().map(|e| e.json_object_span).collect();
-            let order_isize: Vec<isize> = order.iter().map(|&i| i as isize).collect();
-            let rebuilt =
-                rebuild_object_array(raw, arr_span, &obj_spans, &order_isize, &patched_json_objs)?;
-            plan.push(arr_span, rebuilt);
-            patch_count += 1;
-
-            for (pos, &src_idx) in order.iter().enumerate() {
-                let dst_li_span = sheet.skills()[pos]
+        if is_identity_len {
+            for (pos, item) in items.iter().enumerate() {
+                let (Some(new_obj), new_li) = render_item(item)? else {
+                    continue;
+                };
+                plan.push(base_skills[pos].json_object_span, new_obj);
+                let li_span = base_skills[pos]
                     .html_li_span
                     .ok_or(CoreError::SectionReadOnly(SectionName::Skills))?;
-                let src_bytes = if let Some(p) = patched_lis.get(&src_idx) {
-                    p.clone()
+                if new_li != li_span.slice(raw)? {
+                    plan.push(li_span, new_li);
+                    patch_count += 2;
                 } else {
-                    sheet.skills()[src_idx]
-                        .html_li_span
-                        .ok_or(CoreError::SectionReadOnly(SectionName::Skills))?
-                        .slice(raw)?
-                        .to_vec()
-                };
-                if src_bytes != dst_li_span.slice(raw)? {
-                    plan.push(dst_li_span, src_bytes);
                     patch_count += 1;
                 }
             }
         } else {
-            for (&idx, new_obj) in &patched_json_objs {
-                let idx_u = idx as usize;
-                plan.push(sheet.skills()[idx_u].json_object_span, new_obj.clone());
-                let li_span = sheet.skills()[idx_u]
-                    .html_li_span
-                    .ok_or(CoreError::SectionReadOnly(SectionName::Skills))?;
-                plan.push(li_span, patched_lis[&idx_u].clone());
-                patch_count += 2;
+            let arr_span = sheet
+                .skills_array_span
+                .ok_or(CoreError::SectionReadOnly(SectionName::Skills))?;
+            let total_slots = base_skills.len() + sheet.vacant_skill_li_spans.len();
+            if items.len() > total_slots {
+                return Err(CoreError::InvalidEdit(format!(
+                    "skill item count {} exceeds available slots ({total_slots})",
+                    items.len()
+                )));
+            }
+            let obj_spans: Vec<ByteSpan> =
+                base_skills.iter().map(|e| e.json_object_span).collect();
+            let mut order: Vec<isize> = Vec::with_capacity(items.len());
+            let mut overrides: BTreeMap<isize, Vec<u8>> = BTreeMap::new();
+            let mut desired_lis: Vec<Vec<u8>> = Vec::with_capacity(items.len());
+
+            for (pos, item) in items.iter().enumerate() {
+                let (maybe_obj, li_bytes) = render_item(item)?;
+                if let Some(obj_bytes) = maybe_obj {
+                    let token = -((pos as isize) + 1);
+                    order.push(token);
+                    overrides.insert(token, obj_bytes);
+                } else if let Some(src_idx) = item.source_index() {
+                    order.push(src_idx as isize);
+                }
+                desired_lis.push(li_bytes);
+            }
+            let rebuilt = rebuild_object_array(raw, arr_span, &obj_spans, &order, &overrides)?;
+            plan.push(arr_span, rebuilt);
+            patch_count += 1;
+
+            for pos in 0..total_slots {
+                let dst_li_span = if pos < base_skills.len() {
+                    base_skills[pos]
+                        .html_li_span
+                        .ok_or(CoreError::SectionReadOnly(SectionName::Skills))?
+                } else {
+                    sheet.vacant_skill_li_spans[pos - base_skills.len()]
+                };
+                let desired = if pos < desired_lis.len() {
+                    desired_lis[pos].as_slice()
+                } else {
+                    b"<li>&nbsp;</li>".as_slice()
+                };
+                if desired != dst_li_span.slice(raw)? {
+                    plan.push(dst_li_span, desired.to_vec());
+                    patch_count += 1;
+                }
             }
         }
     }

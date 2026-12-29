@@ -1281,7 +1281,11 @@ impl Session {
         }
         if let Some(meta) = next.skill_meta.get_mut(index) {
             meta.op = if meta.source_index.is_some() {
-                SkillOpKind::EditEmpty
+                if meta.op == SkillOpKind::DeleteMiddleEmpty {
+                    SkillOpKind::EditMiddleDeletedEmpty
+                } else {
+                    SkillOpKind::EditEmpty
+                }
             } else {
                 SkillOpKind::AddVacantOriginal
             };
@@ -1395,6 +1399,21 @@ impl Session {
     ) -> Result<(), AppError> {
         let baseline = self.verified_baseline.sheet();
         let was_len = self.current.semantic.skills.len();
+        // AUD-109 Problem C: Re-selecting the exact same catalog entry on an already-saved
+        // protected `Default` slot must NOT enter pending mode or bypass 2-step confirmation.
+        if index < was_len
+            && self.current.skill_meta[index].pending_default.is_none()
+            && self.current.semantic.skills[index].kind == SkillKind::Default
+            && self.current.semantic.skills[index].id.as_deref() == Some(record.id.as_str())
+            && self.current.semantic.skills[index].name.as_deref() == Some(record.name.as_str())
+            && self.current.semantic.skills[index].description.as_deref()
+                == Some(record.description.as_str())
+            && self.current.semantic.skills[index].skill_type.as_deref()
+                == Some(record.skill_type.as_str())
+            && self.current.semantic.skills[index].key.as_deref() == Some(record.key.as_str())
+        {
+            return Ok(());
+        }
         let backup = if index < was_len {
             let existing_meta = &self.current.skill_meta[index];
             if let Some(prev_backup) = &existing_meta.pending_prev {
@@ -1526,21 +1545,10 @@ impl Session {
             };
         }
 
+        // AUD-109: Preserve ALL other section edits (including icon/voiceId/subIcons) by clearing
+        // only skill edits on the cloned draft and replaying the restored skill slice.
         let mut next_draft = self.current.draft.clone();
-        // Rebuild ONLY the skill slice while preserving edits in all other sections.
-        let mut rebuilt = CharacterSheetDraft::new();
-        if let Some(name) = next_draft.edited_name() {
-            rebuilt.set_name(baseline, name.to_owned())?;
-        }
-        if let Some(nr) = next_draft.edited_name_reading() {
-            rebuilt.set_name_reading(baseline, nr.to_owned())?;
-        }
-        for (&f, v) in next_draft.edited_profile_fields() {
-            rebuilt.set_profile_field(baseline, f, v.clone())?;
-        }
-        for (&f, &r) in next_draft.edited_status_fields() {
-            rebuilt.set_status_rank(baseline, f, r)?;
-        }
+        next_draft.clear_skill_edits();
         let repaired_flags: Vec<bool> = next_skills
             .iter()
             .zip(&next_meta)
@@ -1553,66 +1561,11 @@ impl Session {
             .collect();
         replay_skills_into_draft(
             baseline,
-            &mut rebuilt,
+            &mut next_draft,
             &next_skills,
             &repaired_flags,
             &next_meta,
         )?;
-        let base_pers: Vec<PersonalityKeywordRecord> = baseline
-            .personalities()
-            .iter()
-            .map(|e| e.keyword.clone())
-            .collect();
-        if self.current.semantic.personalities != base_pers {
-            rebuilt.set_personalities(baseline, self.current.semantic.personalities.clone())?;
-        }
-        let base_mems: Vec<MemoryRecord> = baseline
-            .memories()
-            .iter()
-            .map(|e| e.record.clone())
-            .collect();
-        if self.current.semantic.memories != base_mems {
-            let mut working = base_mems;
-            for (pos, target) in self.current.semantic.memories.iter().enumerate() {
-                if let Some(src_pos) = (pos..working.len()).find(|&i| {
-                    if target.is_placeholder {
-                        working[i].is_placeholder
-                    } else {
-                        !working[i].is_placeholder && working[i].id == target.id
-                    }
-                }) && src_pos != pos
-                {
-                    rebuilt.move_memory(baseline, src_pos, pos)?;
-                    let item = working.remove(src_pos);
-                    working.insert(pos, item);
-                }
-            }
-            const ALL_MEM_FIELDS: [MemoryField; 5] = [
-                MemoryField::Title,
-                MemoryField::Summary,
-                MemoryField::Location,
-                MemoryField::Intent,
-                MemoryField::Outcome,
-            ];
-            for (pos, target) in self.current.semantic.memories.iter().enumerate() {
-                if !working[pos].is_placeholder && !target.is_placeholder {
-                    for field in ALL_MEM_FIELDS {
-                        if working[pos].field_value(field) != target.field_value(field) {
-                            rebuilt.set_memory_field(
-                                baseline,
-                                pos,
-                                field,
-                                target.field_value(field).to_owned(),
-                            )?;
-                        }
-                    }
-                    if working[pos].tags != target.tags {
-                        rebuilt.set_memory_tags(baseline, pos, target.tags.clone())?;
-                    }
-                }
-            }
-        }
-        next_draft = rebuilt;
 
         let mut next = self.current.clone();
         next.semantic.skills = next_skills;
@@ -1636,7 +1589,7 @@ impl Session {
             meta.pending_prev = None;
             if meta.op == SkillOpKind::PendingDefaultOriginal {
                 meta.op = if meta.source_index.is_some() {
-                    SkillOpKind::ReplaceDefault
+                    SkillOpKind::ConfirmedPendingOriginal
                 } else {
                     SkillOpKind::AddVacantOriginal
                 };
@@ -1785,7 +1738,7 @@ impl Session {
         let Some(prev) = self.undo_stack.last() else {
             return Ok(false);
         };
-        let next_draft = rebuild_draft(
+        let (next_draft, next_skill_meta) = rebuild_draft(
             self.verified_baseline.sheet(),
             self.verified_baseline.sha256,
             prev,
@@ -1794,7 +1747,7 @@ impl Session {
         self.redo_stack.push(self.current.clone());
         self.current = EditSnapshot {
             semantic: prev.semantic,
-            skill_meta: prev.skill_meta,
+            skill_meta: next_skill_meta,
             baseline_sha: self.verified_baseline.sha256,
             draft: next_draft,
         };
@@ -1810,7 +1763,7 @@ impl Session {
         let Some(next) = self.redo_stack.last() else {
             return Ok(false);
         };
-        let next_draft = rebuild_draft(
+        let (next_draft, next_skill_meta) = rebuild_draft(
             self.verified_baseline.sheet(),
             self.verified_baseline.sha256,
             next,
@@ -1819,7 +1772,7 @@ impl Session {
         self.undo_stack.push(self.current.clone());
         self.current = EditSnapshot {
             semantic: next.semantic,
-            skill_meta: next.skill_meta,
+            skill_meta: next_skill_meta,
             baseline_sha: self.verified_baseline.sha256,
             draft: next_draft,
         };
@@ -2558,9 +2511,9 @@ fn rebuild_draft(
     baseline: &CharacterSheet,
     baseline_sha: Sha256Digest,
     snapshot: &EditSnapshot,
-) -> Result<CharacterSheetDraft, AppError> {
+) -> Result<(CharacterSheetDraft, Vec<SkillHistoryMeta>), AppError> {
     if snapshot.baseline_sha == baseline_sha {
-        return Ok(snapshot.draft.clone());
+        return Ok((snapshot.draft.clone(), snapshot.skill_meta.clone()));
     }
     let mut draft = CharacterSheetDraft::new();
     if let Some(name) = &snapshot.semantic.name
@@ -2585,8 +2538,8 @@ fn rebuild_draft(
         }
     }
 
-    // Reconstruct skill edits against the updated baseline (AUD-69 / AUD-72 / AUD-107).
-    rebuild_skills_draft(baseline, &mut draft, &snapshot.semantic.skills)?;
+    // Reconstruct skill edits & aligned `SkillHistoryMeta` against the updated baseline (AUD-69 / AUD-72 / AUD-110).
+    let rebuilt_skill_meta = rebuild_skills_draft(baseline, &mut draft, &snapshot.semantic.skills)?;
 
     let base_personalities: Vec<PersonalityKeywordRecord> = baseline
         .personalities()
@@ -2656,7 +2609,7 @@ fn rebuild_draft(
             }
         }
     }
-    Ok(draft)
+    Ok((draft, rebuilt_skill_meta))
 }
 
 fn encode_recovery_str(s: &str) -> String {

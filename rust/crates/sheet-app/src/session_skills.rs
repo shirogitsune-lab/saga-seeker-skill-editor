@@ -25,12 +25,14 @@ pub(crate) enum SkillOpKind {
     Unchanged,
     EditOriginal,
     EditEmpty,
+    EditMiddleDeletedEmpty,
     AddVacantOriginal,
     AddVacantDefault,
     ApplyDefault,
     ReplaceDefault,
     DeleteMiddleEmpty,
     PendingDefaultOriginal,
+    ConfirmedPendingOriginal,
 }
 
 impl SkillOpKind {
@@ -39,12 +41,14 @@ impl SkillOpKind {
             Self::Unchanged => "unchanged",
             Self::EditOriginal => "edit_original",
             Self::EditEmpty => "edit_empty",
+            Self::EditMiddleDeletedEmpty => "edit_middle_deleted_empty",
             Self::AddVacantOriginal => "add_vacant_original",
             Self::AddVacantDefault => "add_vacant_default",
             Self::ApplyDefault => "apply_default",
             Self::ReplaceDefault => "replace_default",
             Self::DeleteMiddleEmpty => "delete_middle_empty",
             Self::PendingDefaultOriginal => "pending_default_original",
+            Self::ConfirmedPendingOriginal => "confirmed_pending_original",
         }
     }
 
@@ -53,12 +57,14 @@ impl SkillOpKind {
             "unchanged" => Ok(Self::Unchanged),
             "edit_original" => Ok(Self::EditOriginal),
             "edit_empty" => Ok(Self::EditEmpty),
+            "edit_middle_deleted_empty" => Ok(Self::EditMiddleDeletedEmpty),
             "add_vacant_original" => Ok(Self::AddVacantOriginal),
             "add_vacant_default" => Ok(Self::AddVacantDefault),
             "apply_default" => Ok(Self::ApplyDefault),
             "replace_default" => Ok(Self::ReplaceDefault),
             "delete_middle_empty" => Ok(Self::DeleteMiddleEmpty),
             "pending_default_original" => Ok(Self::PendingDefaultOriginal),
+            "confirmed_pending_original" => Ok(Self::ConfirmedPendingOriginal),
             _ => Err(AppError::Io(format!("invalid recovery skill op '{raw}'"))),
         }
     }
@@ -452,15 +458,56 @@ fn is_id_allocating_op(op: SkillOpKind, repaired: bool) -> bool {
         || matches!(
             op,
             SkillOpKind::EditEmpty
+                | SkillOpKind::EditMiddleDeletedEmpty
                 | SkillOpKind::ReplaceDefault
                 | SkillOpKind::PendingDefaultOriginal
+                | SkillOpKind::ConfirmedPendingOriginal
                 | SkillOpKind::AddVacantOriginal
         )
 }
 
+fn skills_identical_to_baseline(
+    baseline: &CharacterSheet,
+    skills: &[SkillSnapshot],
+    metas: &[SkillHistoryMeta],
+) -> bool {
+    let base_skills = baseline.skills();
+    if skills.len() != base_skills.len() || metas.len() != base_skills.len() {
+        return false;
+    }
+    for idx in 0..base_skills.len() {
+        let base = &base_skills[idx];
+        let snap = &skills[idx];
+        let meta = &metas[idx];
+        if meta.source_index != Some(idx)
+            || meta.op != SkillOpKind::Unchanged
+            || meta.pending_default.is_some()
+            || base.id != snap.id
+            || base.classification.kind != snap.kind
+            || base.name != snap.name
+            || base.description != snap.description
+            || snap
+                .skill_type
+                .as_deref()
+                .is_some_and(|t| base.skill_type.as_deref() != Some(t))
+            || snap
+                .key
+                .as_deref()
+                .is_some_and(|k| base.key.as_deref() != Some(k))
+        {
+            return false;
+        }
+    }
+    true
+}
+
 /// Deterministically replays a target variable-count skill list and per-slot metadata into
 /// `draft` against `baseline`, rejecting any invalid origin, `Unknown` mutation, catalog tamper,
-/// or effective mismatch.
+/// read-only mutation, or effective mismatch.
+///
+/// AUD-108: Returns `Ok(())` without touching `draft` or calling `reorder_skills` when the
+/// recovered skill list is identical to `baseline` (so a read-only skills section never blocks
+/// recovery of other editable sections).
 pub(crate) fn replay_skills_into_draft(
     baseline: &CharacterSheet,
     draft: &mut CharacterSheetDraft,
@@ -468,6 +515,17 @@ pub(crate) fn replay_skills_into_draft(
     repaired_flags: &[bool],
     metas: &[SkillHistoryMeta],
 ) -> Result<(), AppError> {
+    if skills_identical_to_baseline(baseline, skills, metas) {
+        return Ok(());
+    }
+    if baseline.whole_sheet_read_only() {
+        return Err(AppError::Core(CoreError::WholeSheetReadOnly));
+    }
+    if !baseline.is_section_editable(sheet_core::SectionName::Skills) {
+        return Err(AppError::Core(CoreError::SectionReadOnly(
+            sheet_core::SectionName::Skills,
+        )));
+    }
     let base_skills = baseline.skills();
     let total_slots = base_skills.len() + baseline.vacant_skill_slot_count();
     if skills.len() > total_slots {
@@ -599,9 +657,35 @@ pub(crate) fn replay_skills_into_draft(
                         "recovered skill {t_idx} missing description"
                     )))
                 })?;
-                draft.edit_original_skill(baseline, cur_pos, name, desc, repaired)?;
+                if repaired {
+                    let base = &base_skills[src];
+                    if base.classification.kind != SkillKind::OriginalNeedsIdRepair {
+                        return Err(AppError::Core(CoreError::InvalidEdit(format!(
+                            "recovery skill {t_idx} marked repaired but baseline {src} does not need id repair"
+                        ))));
+                    }
+                    let id = snap.id.as_deref().ok_or_else(|| {
+                        AppError::Core(CoreError::InvalidEdit(format!(
+                            "recovered repaired skill {t_idx} missing id"
+                        )))
+                    })?;
+                    let valid_sk = id
+                        .strip_prefix("sk")
+                        .and_then(|n| n.parse::<u64>().ok())
+                        .is_some_and(|n| n > 0 && id == format!("sk{n}"));
+                    if !valid_sk {
+                        return Err(AppError::Core(CoreError::InvalidEdit(format!(
+                            "recovered repaired skill {t_idx} has invalid repaired id '{id}'"
+                        ))));
+                    }
+                    draft.restore_original_skill_with_id(
+                        baseline, cur_pos, id, name, desc, true, true, true, false,
+                    )?;
+                } else {
+                    draft.edit_original_skill(baseline, cur_pos, name, desc, false)?;
+                }
             }
-            SkillOpKind::EditEmpty => {
+            SkillOpKind::EditEmpty | SkillOpKind::EditMiddleDeletedEmpty => {
                 let name = snap.name.as_deref().ok_or_else(|| {
                     AppError::Core(CoreError::InvalidEdit(format!(
                         "recovered empty-slot edit {t_idx} missing name"
@@ -612,67 +696,78 @@ pub(crate) fn replay_skills_into_draft(
                         "recovered empty-slot edit {t_idx} missing description"
                     )))
                 })?;
-                draft.edit_empty_skill(baseline, cur_pos, name, desc)?;
+                let id = snap.id.as_deref().ok_or_else(|| {
+                    AppError::Core(CoreError::InvalidEdit(format!(
+                        "recovered empty-slot edit {t_idx} missing id"
+                    )))
+                })?;
+                let base = &base_skills[src];
+                let preserve_li_attrs = meta.op == SkillOpKind::EditEmpty
+                    && base.classification.kind == SkillKind::EmptySlot;
+                draft.restore_original_skill_with_id(
+                    baseline,
+                    cur_pos,
+                    id,
+                    name,
+                    desc,
+                    false,
+                    preserve_li_attrs,
+                    base.classification.kind == SkillKind::OriginalNeedsIdRepair,
+                    base.classification.kind == SkillKind::Default,
+                )?;
             }
             SkillOpKind::ApplyDefault => {
                 let record = verify_exact_default_match(snap)?;
                 draft.apply_default_skill(baseline, cur_pos, record)?;
             }
-            SkillOpKind::ReplaceDefault => {
+            SkillOpKind::ReplaceDefault
+            | SkillOpKind::PendingDefaultOriginal
+            | SkillOpKind::ConfirmedPendingOriginal => {
+                if meta.op == SkillOpKind::PendingDefaultOriginal && meta.pending_default.is_none()
+                {
+                    return Err(AppError::Core(CoreError::InvalidEdit(format!(
+                        "pending_default_original skill {t_idx} is missing pending_default_id"
+                    ))));
+                }
                 let name = snap.name.as_deref().ok_or_else(|| {
                     AppError::Core(CoreError::InvalidEdit(format!(
-                        "recovered protected replacement {t_idx} missing name"
+                        "recovered skill {t_idx} missing name"
                     )))
                 })?;
                 let desc = snap.description.as_deref().ok_or_else(|| {
                     AppError::Core(CoreError::InvalidEdit(format!(
-                        "recovered protected replacement {t_idx} missing description"
+                        "recovered skill {t_idx} missing description"
                     )))
                 })?;
-                draft.replace_default_skill_with_original(
-                    baseline, cur_pos, name, desc, true, true,
+                let id = snap.id.as_deref().ok_or_else(|| {
+                    AppError::Core(CoreError::InvalidEdit(format!(
+                        "recovered skill {t_idx} missing id"
+                    )))
+                })?;
+                let base = &base_skills[src];
+                let allow_repair = meta.op != SkillOpKind::ReplaceDefault
+                    || base.classification.kind != SkillKind::OriginalNeedsIdRepair;
+                if meta.op == SkillOpKind::ReplaceDefault
+                    && base.classification.kind != SkillKind::Default
+                {
+                    return Err(AppError::Core(CoreError::InvalidEdit(format!(
+                        "recovery skill {t_idx} replace_default requires baseline Default origin"
+                    ))));
+                }
+                draft.restore_original_skill_with_id(
+                    baseline,
+                    cur_pos,
+                    id,
+                    name,
+                    desc,
+                    false,
+                    true,
+                    allow_repair,
+                    true,
                 )?;
             }
-            SkillOpKind::PendingDefaultOriginal => {
-                let pending = meta.pending_default.as_ref().ok_or_else(|| {
-                    AppError::Core(CoreError::InvalidEdit(format!(
-                        "pending_default_original skill {t_idx} is missing pending_default_id"
-                    )))
-                })?;
-                let name = snap.name.as_deref().ok_or_else(|| {
-                    AppError::Core(CoreError::InvalidEdit(format!(
-                        "recovered pending original {t_idx} missing name"
-                    )))
-                })?;
-                let desc = snap.description.as_deref().ok_or_else(|| {
-                    AppError::Core(CoreError::InvalidEdit(format!(
-                        "recovered pending original {t_idx} missing description"
-                    )))
-                })?;
-                // Mirror the exact user transition (apply pending catalog default first, then
-                // convert to original) so `next_unused_sk_id` observes the same active ID set
-                // (e.g. reusing `sk1` when slot 0 originally held `sk1`).
-                draft.apply_default_skill(baseline, cur_pos, pending.clone())?;
-                draft.convert_pending_default_to_original(baseline, cur_pos, name, desc)?;
-            }
             SkillOpKind::DeleteMiddleEmpty => {
-                // Temporarily ensure slot is NOT at the tail (so delete_skill produces
-                // MiddleDeleteToEmpty instead of popping the slot).
-                let len = draft.skill_len(baseline);
-                if len < 2 {
-                    return Err(AppError::Core(CoreError::InvalidEdit(
-                        "cannot middle-delete the sole remaining skill slot".to_owned(),
-                    )));
-                }
-                if cur_pos == len - 1 {
-                    let mut perm: Vec<usize> = (0..len).collect();
-                    perm.swap(0, cur_pos);
-                    draft.reorder_skills(baseline, perm)?;
-                    cur_origins.swap(0, cur_pos);
-                    draft.delete_skill(baseline, 0)?;
-                } else {
-                    draft.delete_skill(baseline, cur_pos)?;
-                }
+                draft.replace_skill_with_explicit_empty(baseline, cur_pos)?;
             }
             SkillOpKind::AddVacantOriginal | SkillOpKind::AddVacantDefault => {
                 return Err(AppError::Core(CoreError::InvalidEdit(format!(
@@ -689,7 +784,9 @@ pub(crate) fn replay_skills_into_draft(
     new_targets.sort_by_key(|&i| {
         let is_orig = matches!(
             metas[i].op,
-            SkillOpKind::AddVacantOriginal | SkillOpKind::PendingDefaultOriginal
+            SkillOpKind::AddVacantOriginal
+                | SkillOpKind::PendingDefaultOriginal
+                | SkillOpKind::ConfirmedPendingOriginal
         );
         (!is_orig, sk_numeric_id(&skills[i]), i)
     });
@@ -699,7 +796,9 @@ pub(crate) fn replay_skills_into_draft(
         let snap = &skills[t_idx];
         let slot_idx = draft.skill_len(baseline);
         match meta.op {
-            SkillOpKind::AddVacantOriginal | SkillOpKind::PendingDefaultOriginal => {
+            SkillOpKind::AddVacantOriginal
+            | SkillOpKind::PendingDefaultOriginal
+            | SkillOpKind::ConfirmedPendingOriginal => {
                 let name = snap.name.as_deref().ok_or_else(|| {
                     AppError::Core(CoreError::InvalidEdit(format!(
                         "recovered vacant original {t_idx} missing name"
@@ -710,28 +809,22 @@ pub(crate) fn replay_skills_into_draft(
                         "recovered vacant original {t_idx} missing description"
                     )))
                 })?;
-                draft.add_vacant_original_skill(baseline, slot_idx, name, desc)?;
+                let id = snap.id.as_deref().ok_or_else(|| {
+                    AppError::Core(CoreError::InvalidEdit(format!(
+                        "recovered vacant original {t_idx} missing id"
+                    )))
+                })?;
+                draft.add_vacant_original_skill_with_id(baseline, slot_idx, id, name, desc)?;
             }
             SkillOpKind::AddVacantDefault | SkillOpKind::ApplyDefault => {
                 let record = verify_exact_default_match(snap)?;
                 draft.apply_default_skill(baseline, slot_idx, record)?;
             }
             SkillOpKind::DeleteMiddleEmpty => {
-                // Create a placeholder vacant original then middle-delete it (requires >= 2 slots).
+                // Create a placeholder vacant slot then convert it to an explicit empty skill
+                // (`__ce2_empty_slot__`), even if it is currently the sole slot.
                 draft.add_vacant_original_skill(baseline, slot_idx, "tmp", "")?;
-                let len = draft.skill_len(baseline);
-                if len < 2 {
-                    return Err(AppError::Core(CoreError::InvalidEdit(
-                        "cannot middle-delete the sole remaining skill slot".to_owned(),
-                    )));
-                }
-                let mut perm: Vec<usize> = (0..len).collect();
-                perm.swap(0, slot_idx);
-                draft.reorder_skills(baseline, perm)?;
-                draft.delete_skill(baseline, 0)?;
-                let mut restore: Vec<usize> = (0..len).collect();
-                restore.swap(0, slot_idx);
-                draft.reorder_skills(baseline, restore)?;
+                draft.replace_skill_with_explicit_empty(baseline, slot_idx)?;
             }
             _ => {
                 return Err(AppError::Core(CoreError::InvalidEdit(format!(
@@ -744,7 +837,7 @@ pub(crate) fn replay_skills_into_draft(
         cur_new_map.push((t_idx, slot_idx));
     }
 
-    // 5. Final reorder to match exact target indices.
+    // 5. Final reorder only when permutation is non-identity (AUD-108).
     let final_len = draft.skill_len(baseline);
     if final_len != skills.len() {
         return Err(AppError::Core(CoreError::InvalidEdit(format!(
@@ -767,7 +860,9 @@ pub(crate) fn replay_skills_into_draft(
         };
         final_perm.push(cur_pos);
     }
-    draft.reorder_skills(baseline, final_perm)?;
+    if final_perm.iter().enumerate().any(|(pos, &src)| pos != src) {
+        draft.reorder_skills(baseline, final_perm)?;
+    }
 
     // 6. Verify every slot matches target semantics strictly.
     for (idx, snap) in skills.iter().enumerate() {
@@ -798,14 +893,15 @@ pub(crate) fn replay_skills_into_draft(
     Ok(())
 }
 
-/// Reconstructs skill draft edits across an updated `VerifiedBaseline` for post-save Undo/Redo.
+/// Reconstructs skill draft edits AND aligned [`SkillHistoryMeta`] across an updated
+/// `VerifiedBaseline` for post-save Undo/Redo (AUD-110).
 /// Strictly preserves `AUD-72`/`AUD-73`: reverting a saved ID repair back to
 /// `OriginalNeedsIdRepair` or an empty/null/duplicate ID always fails with `InvalidEdit`.
 pub(crate) fn rebuild_skills_draft(
     baseline: &CharacterSheet,
     draft: &mut CharacterSheetDraft,
     target_skills: &[SkillSnapshot],
-) -> Result<(), AppError> {
+) -> Result<Vec<SkillHistoryMeta>, AppError> {
     let base_skills = baseline.skills();
     let total_slots = base_skills.len() + baseline.vacant_skill_slot_count();
     if target_skills.len() > total_slots {
@@ -819,7 +915,6 @@ pub(crate) fn rebuild_skills_draft(
         let mut all_same_id_and_kind = true;
         for (idx, target) in target_skills.iter().enumerate() {
             let base = &base_skills[idx];
-            // Never silently succeed when target ID or classification reverts a saved repair (AUD-72/73).
             if base.classification.kind == SkillKind::Original
                 && target.kind == SkillKind::OriginalNeedsIdRepair
             {
@@ -832,9 +927,10 @@ pub(crate) fn rebuild_skills_draft(
             }
         }
         if all_same_id_and_kind {
+            let mut metas = Vec::with_capacity(target_skills.len());
             for (idx, target) in target_skills.iter().enumerate() {
                 let base = &base_skills[idx];
-                if base.name != target.name || base.description != target.description {
+                let op = if base.name != target.name || base.description != target.description {
                     draft.edit_original_skill(
                         baseline,
                         idx,
@@ -842,48 +938,70 @@ pub(crate) fn rebuild_skills_draft(
                         target.description.as_deref().unwrap_or(""),
                         false,
                     )?;
-                }
+                    SkillOpKind::EditOriginal
+                } else {
+                    SkillOpKind::Unchanged
+                };
+                metas.push(SkillHistoryMeta {
+                    source_index: Some(idx),
+                    op,
+                    pending_default: None,
+                    pending_prev: None,
+                });
             }
-            return Ok(());
+            return Ok(metas);
         }
     }
-
-    // Variable-count / post-save Undo reconstruction.
-    // Pass 1..5 match unchanged slots first (so an unedited `OriginalNeedsIdRepair` elsewhere in
-    // the sheet does not falsely trigger AUD-72), while Pass 5 strictly rejects any unmatched
-    // `OriginalNeedsIdRepair` (reverting a saved ID repair) or unmatched `Unknown`.
 
     let mut used_base = vec![false; base_skills.len()];
     let mut matched_src: Vec<Option<usize>> = vec![None; target_skills.len()];
     let mut ops: Vec<SkillOpKind> = vec![SkillOpKind::Unchanged; target_skills.len()];
 
-    // Pass 1: exact semantic match against unused baseline entries.
+    let exact_match = |bi: usize, t: &SkillSnapshot| -> bool {
+        base_skills[bi].classification.kind == t.kind
+            && base_skills[bi].id == t.id
+            && base_skills[bi].name == t.name
+            && base_skills[bi].description == t.description
+            && base_skills[bi].skill_type == t.skill_type
+            && base_skills[bi].key == t.key
+    };
+
+    // Pass 1a: exact semantic match at SAME index first (never swaps duplicate-content slots
+    // differing only in unknown JSON keys / HTML attrs, AUD-110).
     for (ti, t) in target_skills.iter().enumerate() {
-        if let Some(bi) = (0..base_skills.len()).find(|&bi| {
-            !used_base[bi]
-                && base_skills[bi].classification.kind == t.kind
-                && base_skills[bi].id == t.id
-                && base_skills[bi].name == t.name
-                && base_skills[bi].description == t.description
-                && base_skills[bi].skill_type == t.skill_type
-                && base_skills[bi].key == t.key
-        }) {
+        if ti < base_skills.len() && !used_base[ti] && exact_match(ti, t) {
+            used_base[ti] = true;
+            matched_src[ti] = Some(ti);
+            ops[ti] = SkillOpKind::Unchanged;
+        }
+    }
+    // Pass 1b: exact semantic match against any remaining unused baseline entry (handles reorder).
+    for (ti, t) in target_skills.iter().enumerate() {
+        if matched_src[ti].is_some() {
+            continue;
+        }
+        if let Some(bi) = (0..base_skills.len()).find(|&bi| !used_base[bi] && exact_match(bi, t)) {
             used_base[bi] = true;
             matched_src[ti] = Some(bi);
             ops[ti] = SkillOpKind::Unchanged;
         }
     }
-    // Pass 2: same-ID original edits.
+    // Pass 2: same-ID original edits (same index first, then unused).
     for (ti, t) in target_skills.iter().enumerate() {
         if matched_src[ti].is_some() || t.kind != SkillKind::Original {
             continue;
         }
-        if let Some(bi) = (0..base_skills.len()).find(|&bi| {
+        let same_id_match = |bi: usize| -> bool {
             !used_base[bi]
                 && base_skills[bi].classification.kind == SkillKind::Original
                 && base_skills[bi].id == t.id
                 && t.id.as_deref().is_some_and(|s| !s.is_empty())
-        }) {
+        };
+        if ti < base_skills.len() && same_id_match(ti) {
+            used_base[ti] = true;
+            matched_src[ti] = Some(ti);
+            ops[ti] = SkillOpKind::EditOriginal;
+        } else if let Some(bi) = (0..base_skills.len()).find(|&bi| same_id_match(bi)) {
             used_base[bi] = true;
             matched_src[ti] = Some(bi);
             ops[ti] = SkillOpKind::EditOriginal;
@@ -907,7 +1025,7 @@ pub(crate) fn rebuild_skills_draft(
             }
         }
     }
-    // Pass 4: explicit empty slots from middle deletes.
+    // Pass 4: explicit empty slots from middle or undone tail deletes.
     for (ti, t) in target_skills.iter().enumerate() {
         if matched_src[ti].is_some() {
             continue;
@@ -918,17 +1036,13 @@ pub(crate) fn rebuild_skills_draft(
             }) {
                 used_base[bi] = true;
                 matched_src[ti] = Some(bi);
-                ops[ti] = SkillOpKind::DeleteMiddleEmpty;
-            } else {
-                return Err(AppError::Core(CoreError::InvalidEdit(
-                    "cannot rebuild unmatched explicit empty slot across verified baseline"
-                        .to_owned(),
-                )));
             }
+            // If no unused baseline slot remains (e.g. undone tail delete), source_index=None
+            // appends a vacant slot and converts it to explicit empty!
+            ops[ti] = SkillOpKind::DeleteMiddleEmpty;
         }
     }
-    // Pass 5: remaining unmatched targets must be strictly rejected if they would revert a saved
-    // ID repair or Unknown skill; otherwise try vacant-original / replace-default.
+    // Pass 5: strictly reject reverting a saved ID repair or Unknown; otherwise reconstruct.
     for (ti, t) in target_skills.iter().enumerate() {
         if matched_src[ti].is_some()
             || matches!(
@@ -950,6 +1064,12 @@ pub(crate) fn rebuild_skills_draft(
                 used_base[bi] = true;
                 matched_src[ti] = Some(bi);
                 ops[ti] = SkillOpKind::ReplaceDefault;
+            } else if let Some(bi) = (0..base_skills.len()).find(|&bi| {
+                !used_base[bi] && base_skills[bi].classification.kind != SkillKind::Unknown
+            }) {
+                used_base[bi] = true;
+                matched_src[ti] = Some(bi);
+                ops[ti] = SkillOpKind::ConfirmedPendingOriginal;
             } else {
                 ops[ti] = SkillOpKind::AddVacantOriginal;
             }
@@ -971,7 +1091,8 @@ pub(crate) fn rebuild_skills_draft(
         })
         .collect();
     let repaired = vec![false; target_skills.len()];
-    replay_skills_into_draft(baseline, draft, target_skills, &repaired, &metas)
+    replay_skills_into_draft(baseline, draft, target_skills, &repaired, &metas)?;
+    Ok(metas)
 }
 
 fn parse_bool_strict(raw: &str) -> Result<bool, AppError> {

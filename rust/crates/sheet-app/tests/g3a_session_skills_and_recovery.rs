@@ -607,6 +607,569 @@ fn g3a_09_ssse_draft2_legacy_compat_and_corruption_negative_tests() {
     assert_eq!(load_character_sheet(sheet_bytes).unwrap().skills().len(), 3);
 }
 
+#[test]
+fn aud_108_readonly_skills_does_not_block_other_section_recovery() {
+    use sheet_core::{
+        MemoryField, PersonalityKeywordRecord, ProfileField, SectionName, StatusField, StatusRank,
+    };
+    let tmp = TempDirGuard::new("aud108");
+
+    let build_variant = |skills_json: &str,
+                         skills_lis: &str,
+                         pers_json: &str,
+                         pers_lis: &str,
+                         fmt: &str| {
+        format!(
+            concat!(
+                "<!DOCTYPE html>\r\n<html lang=\"ja\"><body>\r\n",
+                "<h1 id=\"name-value\">AUD108</h1>\r\n",
+                "<img id=\"icon-value\" src=\"data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=\">\n",
+                "<section id=\"detail\">\r\n",
+                "  <div class=\"tab-content\" data-tab-key=\"Basic Settings\">基本設定</div>\n",
+                "  <div class=\"tab-content\" data-tab-key=\"Appearance\">外見</div>\r\n",
+                "  <div class=\"tab-content\" data-tab-key=\"Personality\">性格</div>\n",
+                "  <div class=\"tab-content\" data-tab-key=\"Speaking Style\">口調</div>\r\n",
+                "  <div class=\"tab-content\" data-tab-key=\"Background\">背景</div>\n",
+                "  <div class=\"tab-content\" data-tab-key=\"Special Skills &amp; Role\">役割</div>\r\n",
+                "  <div class=\"tab-content\" data-tab-key=\"Other Traits\">（未入力）</div>\n",
+                "</section>\r\n",
+                "<ul id=\"abilities-value\">\n",
+                "  <li><span class=\"ability-label\" data-i18n-key=\"Strength\">筋力</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">D</span></li>\r\n",
+                "  <li><span class=\"ability-label\" data-i18n-key=\"Endurance\">耐久力</span><ul class=\"parameter-block\"><li class=\"active\"></li><li></li><li></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">E</span></li>\n",
+                "  <li><span class=\"ability-label\" data-i18n-key=\"Intelligence\">知力</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li></li><li></li><li></li></ul><span class=\"parameter-rank\">C</span></li>\r\n",
+                "  <li><span class=\"ability-label\" data-i18n-key=\"Willpower\">精神力</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li></li><li></li></ul><span class=\"parameter-rank\">B</span></li>\n",
+                "  <li><span class=\"ability-label\" data-i18n-key=\"Agility\">素早さ</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li></li></ul><span class=\"parameter-rank\">A</span></li>\r\n",
+                "  <li><span class=\"ability-label\" data-i18n-key=\"Luck\">運</span><ul class=\"parameter-block\"><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li><li class=\"active\"></li></ul><span class=\"parameter-rank\">S</span></li>\n",
+                "</ul>\r\n",
+                "<ul id=\"skills-value\">{}</ul>\n",
+                "<ul id=\"personality-value\">{}</ul>\r\n",
+                "<ul id=\"memories-value\">",
+                "<li data-memory-id=\"m0\" data-memory-title=\"記憶0\" data-memory-summary=\"s0\" data-memory-location=\"l0\" data-memory-intent=\"i0\" data-memory-outcome=\"o0\" data-memory-tags=\"[&quot;t0&quot;]\">記憶0</li>",
+                "<li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li>",
+                "</ul>\n",
+                "<script id=\"character-sheet-data\" type=\"application/json\">\r\n",
+                "{{\"formatVersion\":\"{}\",\"exportedAt\":\"2026-12-29T00:00:00Z\",\"data\":{{",
+                "\"name\":\"AUD108\",",
+                "\"profile\":{{\"basicSettings\":\"基本設定\",\"appearance\":\"外見\",\"personality\":\"性格\",\"speechStyle\":\"口調\",\"background\":\"背景\",\"talentsAndRole\":\"役割\",\"otherFeatures\":\"\"}},",
+                "\"status\":{{\"strength\":\"D\",\"endurance\":\"E\",\"intelligence\":\"C\",\"mentalStrength\":\"B\",\"agility\":\"A\",\"luck\":\"S\",\"charm\":\"E\"}},",
+                "\"icon\":{{\"mime\":\"image/webp\",\"dataUri\":\"data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=\"}},",
+                "\"skills\":{},",
+                "\"personalities\":{},",
+                "\"memories\":[{{\"id\":\"m0\",\"title\":\"記憶0\",\"summary\":\"s0\",\"location\":\"l0\",\"intent\":\"i0\",\"outcome\":\"o0\",\"tags\":[\"t0\"],\"isPlaceholder\":false}}]",
+                "}}}}\r\n</script>\r\n</body></html>\r\n"
+            ),
+            skills_lis, pers_lis, fmt, skills_json, pers_json
+        )
+        .into_bytes()
+    };
+
+    let ok_skills_j = r#"[{"id":"sk1","name":"技","description":"説明","type":"","key":""}]"#;
+    let ok_skills_l = r#"<li data-skill-id="sk1" data-skill-name="技" data-skill-type="" data-skill-description="説明">技</li><li>&nbsp;</li>"#;
+    let ro_skills_j = r#"[{"id":"sk1","name":"壊れ","description":"不一致","type":"","key":""}]"#;
+    let ro_skills_l = r#"<li>&nbsp;</li>"#;
+    let ok_pers_j = r#"[{"id":1,"name":"慎重","type":"長所","karma":"+1"}]"#;
+    let ok_pers_l =
+        "<li>慎重</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li>";
+    let ro_pers_j = r#"[{"id":1,"name":"不一致性格","type":"長所","karma":"+1"}]"#;
+    let ro_pers_l =
+        "<li>別名</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li>";
+
+    let fixtures = [
+        (
+            "skills-ro",
+            build_variant(ro_skills_j, ro_skills_l, ok_pers_j, ok_pers_l, "1.0.0"),
+            false,
+            true,
+            false,
+        ),
+        (
+            "pers-ro",
+            build_variant(ok_skills_j, ok_skills_l, ro_pers_j, ro_pers_l, "1.0.0"),
+            true,
+            false,
+            false,
+        ),
+        (
+            "both-ro",
+            build_variant(ro_skills_j, ro_skills_l, ro_pers_j, ro_pers_l, "1.0.0"),
+            false,
+            false,
+            false,
+        ),
+        (
+            "whole-ro",
+            build_variant(ok_skills_j, ok_skills_l, ok_pers_j, ok_pers_l, "9.9.9"),
+            false,
+            false,
+            true,
+        ),
+        (
+            "zero-skills",
+            build_variant(
+                "[]",
+                "<li>&nbsp;</li><li>&nbsp;</li>",
+                ok_pers_j,
+                ok_pers_l,
+                "1.0.0",
+            ),
+            true,
+            true,
+            false,
+        ),
+    ];
+
+    for (label, bytes, skills_ok, pers_ok, whole_ro) in fixtures {
+        let (path, sheet_s) = write_and_open(tmp.path(), &format!("{label}.html"), &bytes);
+        let base_sheet = sheet_s.verified_baseline().sheet();
+        assert_eq!(base_sheet.whole_sheet_read_only(), whole_ro, "{label}");
+        assert_eq!(
+            base_sheet.is_section_editable(SectionName::Skills),
+            skills_ok,
+            "{label}"
+        );
+        assert_eq!(
+            base_sheet.is_section_editable(SectionName::Personalities),
+            pers_ok,
+            "{label}"
+        );
+
+        if whole_ro {
+            let mut s = Session::open_file(&path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+            assert!(s.edit_name("不可").is_err(), "{label}");
+            let base_sha = s.verified_baseline().sha256().to_hex();
+            let tampered = format!(
+                "SSSE-DRAFT-2\nbaseline_sha256={base_sha}\nname=\"改ざん\"\nskills.count=1\n\
+                 skill.0.id=\"sk1\"\nskill.0.kind=Original\nskill.0.name=\"技\"\nskill.0.description=\"説明\"\nskill.0.repaired=false\n\
+                 personalities.count=1\npersonality.0.id=1\npersonality.0.name=\"慎重\"\npersonality.0.keyword_type=\"長所\"\npersonality.0.karma=\"+1\"\n\
+                 memories.count=1\nmemory.0.placeholder=false\nmemory.0.id=\"m0\"\nmemory.0.title=\"記憶0\"\nmemory.0.summary=\"s0\"\n\
+                 memory.0.location=\"l0\"\nmemory.0.intent=\"i0\"\nmemory.0.outcome=\"o0\"\nmemory.0.tags.count=1\nmemory.0.tag.0=\"t0\""
+            );
+            assert!(
+                s.apply_recovery_payload(&tampered).is_err(),
+                "{label} whole-ro must reject tampered name"
+            );
+            continue;
+        }
+
+        // Individual edits for all 6 editable sections -> recover into fresh Session!
+        let mut edits: Vec<(&str, Box<dyn Fn(&mut Session)>)> = vec![
+            ("name", Box::new(|s| s.edit_name("新名前").unwrap())),
+            (
+                "name_reading",
+                Box::new(|s| s.edit_name_reading("しんよみ").unwrap()),
+            ),
+            (
+                "profile",
+                Box::new(|s| {
+                    s.edit_profile_field(ProfileField::BasicSettings, "新基本")
+                        .unwrap()
+                }),
+            ),
+            (
+                "status",
+                Box::new(|s| {
+                    s.edit_status_rank(StatusField::Strength, StatusRank::S)
+                        .unwrap()
+                }),
+            ),
+            (
+                "memories",
+                Box::new(|s| {
+                    s.edit_memory_field(0, MemoryField::Title, "新記憶")
+                        .unwrap()
+                }),
+            ),
+        ];
+        if pers_ok {
+            edits.push((
+                "personalities",
+                Box::new(|s| {
+                    s.set_personalities(vec![PersonalityKeywordRecord {
+                        id: 2,
+                        name: "勇敢".to_owned(),
+                        keyword_type: "力".to_owned(),
+                        karma: "美徳".to_owned(),
+                    }])
+                    .unwrap()
+                }),
+            ));
+        }
+
+        for (ename, edit_fn) in edits {
+            let rec_dir = tmp.path().join(format!("rec-{label}-{ename}"));
+            let mut s = Session::open_file(&path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+            edit_fn(&mut s);
+            let mut store = RecoveryStore::open(&rec_dir).unwrap();
+            let cp = s.save_recovery_checkpoint(&mut store).unwrap();
+
+            let mut r = Session::open_file(&path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+            r.apply_recovered_checkpoint(&cp)
+                .unwrap_or_else(|e| panic!("AUD-108 [{label}/{ename}] recovery failed: {e}"));
+            assert_eq!(
+                r.render_draft_bytes().unwrap(),
+                s.render_draft_bytes().unwrap(),
+                "{label}/{ename}"
+            );
+            // Verify original skills section bytes remained completely untouched.
+            assert_eq!(r.skills(), s.skills(), "{label}/{ename}");
+        }
+
+        // Tampered recovery attempting to modify read-only skills MUST still fail!
+        if !skills_ok {
+            let mut r = Session::open_file(&path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+            let tampered = r
+                .export_recovery_payload()
+                .replace("skill.0.name=\"壊れ\"", "skill.0.name=\"改ざん\"")
+                .replace("skill.0.op=unchanged", "skill.0.op=edit_original");
+            assert!(
+                r.apply_recovery_payload(&tampered).is_err(),
+                "AUD-108 [{label}]: tampered read-only skills must still be rejected"
+            );
+        }
+    }
+}
+
+#[test]
+fn aud_109_pending_confirm_composite_recovery_and_saved_default_protection() {
+    let tmp = TempDirGuard::new("aud109");
+    let def1 = sample_default("1");
+    let def2 = sample_default("2");
+    let def3 = sample_default("3");
+
+    let run_recover_eq = |label: &str, path: &Path, edit: &dyn Fn(&mut Session)| {
+        let rec_dir = tmp.path().join(format!("rec-{label}"));
+        let mut s = Session::open_file(path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        edit(&mut s);
+        let expected_bytes = s.render_draft_bytes().unwrap();
+        let expected_skills = s.skills().to_vec();
+        let mut store = RecoveryStore::open(&rec_dir).unwrap();
+        let cp = s.save_recovery_checkpoint(&mut store).unwrap();
+
+        let mut r = Session::open_file(path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        r.apply_recovered_checkpoint(&cp)
+            .unwrap_or_else(|e| panic!("AUD-109 [{label}] recovery failed: {e}"));
+        assert_eq!(
+            r.skills(),
+            expected_skills.as_slice(),
+            "AUD-109 [{label}] skills"
+        );
+        assert_eq!(
+            r.render_draft_bytes().unwrap(),
+            expected_bytes,
+            "AUD-109 [{label}] bytes"
+        );
+    };
+
+    let (orig_path, _) = write_and_open(tmp.path(), "rich.html", &default_rich_sheet());
+
+    // Problem A: pending -> edit to Original -> confirm -> recovery across ALL 7 origins!
+    run_recover_eq("A1-origin-Original", &orig_path, &|s| {
+        s.select_pending_default_skill(0, def2.clone()).unwrap();
+        s.edit_pending_default_skill(0, "確定Orig1", "d").unwrap();
+        s.confirm_pending_default_skill(0).unwrap();
+    });
+    run_recover_eq("A2-origin-NeedsIdRepair", &orig_path, &|s| {
+        s.select_pending_default_skill(2, def2.clone()).unwrap();
+        s.edit_pending_default_skill(2, "確定Repair", "d").unwrap();
+        s.confirm_pending_default_skill(2).unwrap();
+    });
+    run_recover_eq("A3-origin-Default-via-other-catalog", &orig_path, &|s| {
+        s.select_pending_default_skill(1, def2.clone()).unwrap();
+        s.edit_pending_default_skill(1, "確定Default", "d").unwrap();
+        s.confirm_pending_default_skill(1).unwrap();
+    });
+    run_recover_eq("A4-origin-EmptySlot", &orig_path, &|s| {
+        s.select_pending_default_skill(3, def2.clone()).unwrap();
+        s.edit_pending_default_skill(3, "確定Empty", "d").unwrap();
+        s.confirm_pending_default_skill(3).unwrap();
+    });
+    run_recover_eq("A5-origin-VacantSlot", &orig_path, &|s| {
+        s.select_pending_default_skill(4, def2.clone()).unwrap();
+        s.edit_pending_default_skill(4, "確定Vacant", "d").unwrap();
+        s.confirm_pending_default_skill(4).unwrap();
+    });
+    run_recover_eq("A6-origin-AddedUnsavedOriginal", &orig_path, &|s| {
+        s.add_vacant_original_skill(4, "先行追加", "pre").unwrap();
+        s.select_pending_default_skill(4, def2.clone()).unwrap();
+        s.edit_pending_default_skill(4, "確定Added", "d").unwrap();
+        s.confirm_pending_default_skill(4).unwrap();
+    });
+    run_recover_eq("A7-origin-MiddleDeletedEmpty", &orig_path, &|s| {
+        s.delete_skill(0).unwrap();
+        s.select_pending_default_skill(0, def2.clone()).unwrap();
+        s.edit_pending_default_skill(0, "確定MidDel", "d").unwrap();
+        s.confirm_pending_default_skill(0).unwrap();
+    });
+
+    // Problem B: ALL 8 composite sequences -> recovery!
+    run_recover_eq("B1-middel-then-editempty", &orig_path, &|s| {
+        s.delete_skill(0).unwrap();
+        s.edit_empty_skill(0, "削除後作成", "説明").unwrap();
+    });
+    run_recover_eq("B2-middel-then-delete-all-tail", &orig_path, &|s| {
+        s.delete_skill(0).unwrap();
+        s.delete_skill(3).unwrap();
+        s.delete_skill(2).unwrap();
+        s.delete_skill(1).unwrap();
+    });
+    run_recover_eq("B3-vacantadd-then-middel", &orig_path, &|s| {
+        s.add_vacant_original_skill(4, "追加1", "d1").unwrap();
+        s.add_vacant_original_skill(5, "追加2", "d2").unwrap();
+        s.delete_skill(4).unwrap();
+    });
+    run_recover_eq("B4-pending-modify-confirm-reedit", &orig_path, &|s| {
+        s.select_pending_default_skill(0, def2.clone()).unwrap();
+        s.edit_pending_default_skill(0, "途中名", "途中").unwrap();
+        s.confirm_pending_default_skill(0).unwrap();
+        s.edit_original_skill(0, "再編集名", "再編集", false)
+            .unwrap();
+    });
+    run_recover_eq(
+        "B5-multi-pending-cancel-one-preserves-others",
+        &orig_path,
+        &|s| {
+            s.edit_name("保持名前").unwrap();
+            s.select_pending_default_skill(0, def2.clone()).unwrap();
+            s.select_pending_default_skill(3, def3.clone()).unwrap();
+            s.cancel_pending_default_skill(0).unwrap();
+            assert_eq!(s.name_value(), Some("保持名前"));
+            assert!(!s.has_pending_default_skills() || s.pending_default_skill(3) == Some(&def3));
+        },
+    );
+    run_recover_eq("B6-pending-reorder-cancel", &orig_path, &|s| {
+        s.select_pending_default_skill(0, def2.clone()).unwrap();
+        s.reorder_skills(vec![1, 0, 2, 3]).unwrap();
+        s.cancel_pending_default_skill(1).unwrap();
+    });
+    run_recover_eq("B7-add-repair-add", &orig_path, &|s| {
+        s.add_vacant_original_skill(4, "追加A", "da").unwrap();
+        s.edit_original_skill(2, "修復済み", "dr", true).unwrap();
+        s.add_vacant_original_skill(5, "追加B", "db").unwrap();
+    });
+    run_recover_eq("B8-repair-add-reorder", &orig_path, &|s| {
+        s.edit_original_skill(2, "修復済み", "dr", true).unwrap();
+        s.add_vacant_original_skill(4, "追加A", "da").unwrap();
+        s.reorder_skills(vec![4, 2, 0, 3, 1]).unwrap();
+    });
+
+    // Problem C: Same catalog item re-selected as pending on persisted protected Default MUST be no-op!
+    {
+        let mut s =
+            Session::open_file(&orig_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        let gen_before = s.generation();
+        s.select_pending_default_skill(1, def1.clone()).unwrap();
+        assert_eq!(
+            s.pending_default_skill(1),
+            None,
+            "AUD-109 Problem C: selecting the exact same persisted Default must not bypass 2-step protection"
+        );
+        assert_eq!(s.generation(), gen_before);
+        assert!(
+            s.edit_pending_default_skill(1, "回避オリジナル", "d")
+                .is_err()
+        );
+        assert_eq!(s.skills()[1].kind, SkillKind::Default);
+    }
+}
+
+#[test]
+fn aud_110_post_save_undo_redo_recovery_roundtrip_and_meta_sync() {
+    let tmp = TempDirGuard::new("aud110");
+    let def1 = sample_default("1");
+    let def2 = sample_default("2");
+    let (orig_path, _) = write_and_open(tmp.path(), "base.html", &default_rich_sheet());
+
+    let verify_post_save_recover =
+        |label: &str, edit_before: &dyn Fn(&mut Session), post_save: &dyn Fn(&mut Session)| {
+            let save_path = tmp.path().join(format!("saved-{label}.html"));
+            let rec_dir = tmp.path().join(format!("rec-{label}"));
+            let mut s =
+                Session::open_file(&orig_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+            edit_before(&mut s);
+            s.save_as(&save_path, &SaveDestination::New, &WindowsSaveOps)
+                .unwrap();
+            post_save(&mut s);
+            let expected_bytes = s.render_draft_bytes().unwrap();
+            let expected_skills = s.skills().to_vec();
+
+            let mut store = RecoveryStore::open(&rec_dir).unwrap();
+            let cp = s.save_recovery_checkpoint(&mut store).unwrap();
+
+            let mut r =
+                Session::open_file(&save_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+            r.apply_recovered_checkpoint(&cp)
+                .unwrap_or_else(|e| panic!("AUD-110 [{label}] post-save recovery failed: {e}"));
+            assert_eq!(
+                r.skills(),
+                expected_skills.as_slice(),
+                "AUD-110 [{label}] skills"
+            );
+            assert_eq!(
+                r.render_draft_bytes().unwrap(),
+                expected_bytes,
+                "AUD-110 [{label}] bytes"
+            );
+        };
+
+    // 1. add -> save -> undo -> recovery
+    verify_post_save_recover(
+        "01-add-save-undo",
+        &|s| s.add_vacant_original_skill(4, "追加1", "d1").unwrap(),
+        &|s| assert!(s.undo().unwrap()),
+    );
+    // 2. tail delete -> save -> undo -> recovery
+    verify_post_save_recover(
+        "02-taildel-save-undo",
+        &|s| s.delete_skill(3).unwrap(),
+        &|s| assert!(s.undo().unwrap()),
+    );
+    // 3. middle delete -> save -> undo -> recovery
+    verify_post_save_recover(
+        "03-middel-save-undo",
+        &|s| s.delete_skill(0).unwrap(),
+        &|s| assert!(s.undo().unwrap()),
+    );
+    // 4. reorder -> save -> undo -> recovery
+    verify_post_save_recover(
+        "04-reorder-save-undo",
+        &|s| s.reorder_skills(vec![3, 2, 1, 0]).unwrap(),
+        &|s| assert!(s.undo().unwrap()),
+    );
+    // 5. protected replace -> save -> undo -> recovery
+    verify_post_save_recover(
+        "05-replace-save-undo",
+        &|s| {
+            s.replace_default_skill_with_original(1, "置換", "dr", true, true)
+                .unwrap()
+        },
+        &|s| assert!(s.undo().unwrap()),
+    );
+    // 6. default apply -> save -> undo -> recovery
+    verify_post_save_recover(
+        "06-default-save-undo",
+        &|s| s.apply_default_skill(0, def2.clone()).unwrap(),
+        &|s| assert!(s.undo().unwrap()),
+    );
+    // 7. multi add -> save -> multi undo -> recovery
+    verify_post_save_recover(
+        "07-multiadd-save-multiundo",
+        &|s| {
+            s.add_vacant_original_skill(4, "追加1", "d1").unwrap();
+            s.add_vacant_original_skill(5, "追加2", "d2").unwrap();
+        },
+        &|s| {
+            assert!(s.undo().unwrap());
+            assert!(s.undo().unwrap());
+        },
+    );
+    // 8. undo -> redo -> recovery
+    verify_post_save_recover(
+        "08-save-undo-redo",
+        &|s| s.add_vacant_original_skill(4, "追加1", "d1").unwrap(),
+        &|s| {
+            assert!(s.undo().unwrap());
+            assert!(s.redo().unwrap());
+        },
+    );
+    // 9. save -> undo -> new edit -> recovery
+    verify_post_save_recover(
+        "09-save-undo-newedit",
+        &|s| s.add_vacant_original_skill(4, "追加1", "d1").unwrap(),
+        &|s| {
+            assert!(s.undo().unwrap());
+            s.add_vacant_default_skill(4, def2.clone()).unwrap();
+        },
+    );
+    // 10. multi save (A->B->C) -> undo -> recovery
+    {
+        let save_b = tmp.path().join("saved-10-b.html");
+        let save_c = tmp.path().join("saved-10-c.html");
+        let rec_dir = tmp.path().join("rec-10-multi-save");
+        let mut s =
+            Session::open_file(&orig_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        s.add_vacant_original_skill(4, "B追加", "b").unwrap();
+        s.save_as(&save_b, &SaveDestination::New, &WindowsSaveOps)
+            .unwrap();
+        s.add_vacant_default_skill(5, def2.clone()).unwrap();
+        s.save_as(&save_c, &SaveDestination::New, &WindowsSaveOps)
+            .unwrap();
+        assert!(s.undo().unwrap());
+        let expected_bytes = s.render_draft_bytes().unwrap();
+        let mut store = RecoveryStore::open(&rec_dir).unwrap();
+        let cp = s.save_recovery_checkpoint(&mut store).unwrap();
+        let mut r = Session::open_file(&save_c, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        r.apply_recovered_checkpoint(&cp).unwrap();
+        assert_eq!(r.render_draft_bytes().unwrap(), expected_bytes);
+        let _ = def1;
+    }
+
+    // Duplicate name/desc AND duplicate IDs differing only in unknown JSON keys / HTML attrs must not swap!
+    {
+        let dup_json = concat!(
+            "[",
+            r#"{"id":"dupX","name":"同名","description":"同説明","type":"","key":"","tag":"ALPHA"},"#,
+            r#"{"id":"dupX","name":"同名","description":"同説明","type":"","key":"","tag":"BETA"},"#,
+            r#"{"id":"other1","name":"別スキル","description":"別説明","type":"","key":""}"#,
+            "]"
+        );
+        let dup_lis = concat!(
+            r#"<li data-tag="ALPHA" data-skill-id="dupX" data-skill-name="同名" data-skill-type="" data-skill-description="同説明">同名</li>"#,
+            r#"<li data-tag="BETA" data-skill-id="dupX" data-skill-name="同名" data-skill-type="" data-skill-description="同説明">同名</li>"#,
+            r#"<li data-skill-id="other1" data-skill-name="別スキル" data-skill-type="" data-skill-description="別説明">別スキル</li>"#,
+            "<li></li>",
+            "<li> </li>"
+        );
+        let dup_bytes = synthetic_g3a_sheet(dup_json, dup_lis);
+        let (dup_orig, mut s) = write_and_open(tmp.path(), "dup.html", &dup_bytes);
+        let dup_saved = tmp.path().join("dup-saved.html");
+        let dup_rec_dir = tmp.path().join("rec-dup-id-unknown");
+        s.edit_original_skill(2, "別スキル改", "別説明", false)
+            .unwrap();
+        s.save_as(&dup_saved, &SaveDestination::New, &WindowsSaveOps)
+            .unwrap();
+        assert!(s.undo().unwrap());
+        let expected_bytes = s.render_draft_bytes().unwrap();
+        let out = String::from_utf8(expected_bytes.clone()).unwrap();
+        let alpha_json = out.find(r#""tag":"ALPHA""#).expect("ALPHA JSON present");
+        let beta_json = out.find(r#""tag":"BETA""#).expect("BETA JSON present");
+        let alpha_li = out.find(r#"data-tag="ALPHA""#).expect("ALPHA li present");
+        let beta_li = out.find(r#"data-tag="BETA""#).expect("BETA li present");
+        assert!(
+            alpha_json < beta_json,
+            "duplicate-ID JSON unknown keys must not swap"
+        );
+        assert!(
+            alpha_li < beta_li,
+            "duplicate-ID HTML unknown attrs must not swap"
+        );
+
+        let mut store = RecoveryStore::open(&dup_rec_dir).unwrap();
+        let cp = s.save_recovery_checkpoint(&mut store).unwrap();
+        let mut r =
+            Session::open_file(&dup_saved, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        r.apply_recovered_checkpoint(&cp).unwrap();
+        assert_eq!(r.render_draft_bytes().unwrap(), expected_bytes);
+        let _ = dup_orig;
+    }
+
+    // AUD-72: rejected post-save Undo leaves Draft, stacks, generation, and recovery_retained untouched!
+    {
+        let (_, mut rs) = write_and_open(tmp.path(), "aud72-check.html", &default_rich_sheet());
+        rs.edit_original_skill(2, "修復後", "d", true).unwrap();
+        let saved = tmp.path().join("aud72-saved.html");
+        rs.save_as(&saved, &SaveDestination::New, &WindowsSaveOps)
+            .unwrap();
+        let draft_before = rs.draft().clone();
+        let gen_before = rs.generation();
+        let rec_before = rs.recovery_retained();
+        assert!(rs.undo().is_err());
+        assert_eq!(rs.draft(), &draft_before);
+        assert_eq!(rs.generation(), gen_before);
+        assert_eq!(rs.recovery_retained(), rec_before);
+        assert!(!rs.redo().unwrap());
+    }
+}
+
 fn serde_json_like_str(s: &str) -> String {
     String::from_utf8(sheet_core::encode_script_safe_json_string(s)).unwrap()
 }

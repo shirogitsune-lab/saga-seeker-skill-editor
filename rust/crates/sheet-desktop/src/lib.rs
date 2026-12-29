@@ -1063,6 +1063,12 @@ impl MainWindow {
         self.workspace.clone()
     }
 
+    /// Focuses the live GPUI Kit `読み仮名（任意）` input widget (used by Web UI input tests).
+    pub fn focus_name_reading_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.name_reading_input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+    }
+
     /// Processes the file-picker selection result through the exact product open path (AUD-91).
     /// Returns `Ok(true)` when a sheet was opened, `Ok(false)` when canceled, `Err(msg)` on error.
     #[cfg(windows)]

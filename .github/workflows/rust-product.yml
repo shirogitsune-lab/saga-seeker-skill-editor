@@ -7,6 +7,7 @@ on:
       - 'rust/**'
       - 'experiments/wasm-gpui/**'
       - '.github/workflows/rust-product.yml'
+      - 'scripts/check_cargo_audit.py'
       - 'scripts/check_vault_consistency.py'
       - 'scripts/collect_rust_binary_report.py'
       - 'scripts/run_r3_s5_mutation_audit.py'
@@ -22,6 +23,7 @@ on:
       - 'rust/**'
       - 'experiments/wasm-gpui/**'
       - '.github/workflows/rust-product.yml'
+      - 'scripts/check_cargo_audit.py'
       - 'scripts/check_vault_consistency.py'
       - 'scripts/collect_rust_binary_report.py'
       - 'scripts/run_r3_s5_mutation_audit.py'
@@ -137,8 +139,13 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $rawDir = Join-Path $env:RUNNER_TEMP 'raw-audit'
-          cargo audit --json | Set-Content -Encoding UTF8 (Join-Path $rawDir 'audit.json')
-          cargo audit
+          $auditJsonPath = Join-Path $rawDir 'audit.json'
+          $PSNativeCommandUseErrorActionPreference = $false
+          cargo audit --json | Set-Content -Encoding UTF8 $auditJsonPath
+          $auditExit = $LASTEXITCODE
+          $PSNativeCommandUseErrorActionPreference = $true
+          python ..\scripts\check_cargo_audit.py --self-test
+          python ..\scripts\check_cargo_audit.py --audit-json $auditJsonPath --exit-code $auditExit
           cargo deny --locked --config deny.toml check licenses bans sources
           cargo tree --locked -e features --target x86_64-pc-windows-msvc | Set-Content -Encoding UTF8 (Join-Path $rawDir 'features.txt')
           cargo tree --locked -d --target x86_64-pc-windows-msvc | Set-Content -Encoding UTF8 (Join-Path $rawDir 'duplicates.txt')
@@ -359,21 +366,79 @@ jobs:
           cargo check -p sheet-core -p sheet-app -p sheet-desktop --no-default-features --target wasm32-unknown-unknown --locked
           git diff --exit-code -- Cargo.lock ../LICENSE LICENSE-AGPL-3.0
 
-      - name: Check isolated Plan 1 GPUI Kit Wasm prototype (non-publishing)
+      - name: Install pinned wasm-bindgen-cli 0.2.131
+        id: wasm-bindgen-install
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = 'https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.131/wasm-bindgen-0.2.131-x86_64-pc-windows-msvc.tar.gz'
+          $expected = '35616827d8492f35aaca103a83ef0fe8a8f6b09b0f3996b892a79b80e5aebae2'
+          $archive = Join-Path $env:RUNNER_TEMP 'wasm-bindgen-0.2.131.tar.gz'
+          Invoke-WebRequest $url -OutFile $archive
+          if ((Get-FileHash $archive).Hash.ToLower() -ne $expected) {
+            throw 'wasm-bindgen-cli checksum mismatch'
+          }
+          $dir = New-Item -ItemType Directory -Path "$archive.dir"
+          tar -xf $archive -C $dir.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'wasm-bindgen extraction failed' }
+          $bin = @(Get-ChildItem $dir.FullName -Recurse -Filter 'wasm-bindgen.exe')
+          if ($bin.Count -ne 1) { throw 'Unexpected wasm-bindgen layout' }
+          $bin[0].DirectoryName >> $env:GITHUB_PATH
+
+      - name: Build Wasm prototype and run browser parity verification (non-publishing)
         id: wasm-proto
         shell: pwsh
-        working-directory: experiments/wasm-gpui
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          cargo fmt --all -- --check
-          cargo check --target wasm32-unknown-unknown --locked
-          foreach ($f in 'web/index.html', 'web/app.js') {
-            if (-not (Test-Path -LiteralPath $f)) {
-              throw "Missing static Wasm prototype file: $f"
+          Push-Location rust
+          try {
+            cargo run -p sheet-app --example generate_wasm_fixture --locked -- ..\work\wasm-verify
+          } finally { Pop-Location }
+
+          Push-Location experiments/wasm-gpui
+          try {
+            cargo fmt --all -- --check
+            cargo check --target wasm32-unknown-unknown --locked
+            cargo build --release --target wasm32-unknown-unknown --locked
+            $siteDir = New-Item -Force -ItemType Directory -Path '..\..\work\wasm-site\saga-seeker-skill-editor'
+            $pkgDir = New-Item -Force -ItemType Directory -Path (Join-Path $siteDir.FullName 'pkg')
+            $fontDir = New-Item -Force -ItemType Directory -Path (Join-Path $siteDir.FullName 'fonts')
+            wasm-bindgen target/wasm32-unknown-unknown/release/wasm_gpui.wasm --target web --out-dir $pkgDir.FullName --no-typescript
+            foreach ($f in 'web/index.html', 'web/app.js') {
+              if (-not (Test-Path -LiteralPath $f)) { throw "Missing static Wasm prototype file: $f" }
+              Copy-Item $f $siteDir.FullName -Force
             }
+            foreach ($sysFont in 'C:\Windows\Fonts\segoeui.ttf', 'C:\Windows\Fonts\arial.ttf') {
+              if (Test-Path -LiteralPath $sysFont) {
+                Copy-Item $sysFont (Join-Path $fontDir.FullName 'latin.ttf') -Force
+                break
+              }
+            }
+            git diff --exit-code -- Cargo.lock
+          } finally { Pop-Location }
+
+          $pubDir = New-Item -Force -ItemType Directory -Path 'work/wasm-public-audit'
+          Copy-Item 'work/wasm-verify/fixture_manifest.json' (Join-Path $pubDir.FullName 'fixture_manifest.json') -Force
+          node experiments/wasm-gpui/verify_browsers.mjs --commit-sha "${{ github.sha }}" --env-label "github-actions-windows-2025" --out-json (Join-Path $pubDir.FullName 'browser-audit-report.json')
+          node experiments/wasm-gpui/verify_firefox.mjs --commit-sha "${{ github.sha }}" --env-label "github-actions-windows-2025" --out-json (Join-Path $pubDir.FullName 'firefox-audit-report.json') --allow-missing-browser
+
+          $hashLines = @()
+          foreach ($item in Get-ChildItem $pubDir.FullName -File | Sort-Object Name) {
+            $h = (Get-FileHash $item.FullName -Algorithm SHA256).Hash.ToUpper()
+            $hashLines += "$h  $($item.Name)"
           }
-          git diff --exit-code -- Cargo.lock
+          $hashLines | Set-Content -Encoding UTF8 (Join-Path $pubDir.FullName 'SHA256SUMS.txt')
+
+      - name: Upload anonymized Wasm prototype verification JSON (non-publishing)
+        id: wasm-upload
+        if: steps.wasm-proto.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wasm-prototype-audit-${{ github.sha }}
+          path: work/wasm-public-audit/
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Write Wasm Prototype Job Summary
         if: always()
@@ -382,6 +447,7 @@ jobs:
           OUTCOME_TOOLCHAIN: ${{ steps.wasm-toolchain.outcome }}
           OUTCOME_SHARED: ${{ steps.wasm-shared.outcome }}
           OUTCOME_PROTO: ${{ steps.wasm-proto.outcome }}
+          OUTCOME_UPLOAD: ${{ steps.wasm-upload.outcome }}
         run: |
           @"
           ## Wasm Prototype Verification Summary (Non-Publishing)
@@ -390,5 +456,6 @@ jobs:
           - **Publishing / GitHub Pages**: **Disabled** (verification only; no Pages deploy, no Release artifact)
           - **Toolchain (`1.100.1` + `wasm32-unknown-unknown`)**: $env:OUTCOME_TOOLCHAIN
           - **Shared Crates (`sheet-core` / `sheet-app` / `sheet-desktop` `--no-default-features`)**: $env:OUTCOME_SHARED
-          - **Plan 1 GPUI Kit Wasm Prototype (`experiments/wasm-gpui`)**: $env:OUTCOME_PROTO
+          - **Plan 1 Wasm Release Build & Browser Verification**: $env:OUTCOME_PROTO
+          - **Anonymized Wasm Audit Artifact Upload**: $env:OUTCOME_UPLOAD (``wasm-prototype-audit-${{ github.sha }}``)
           "@ >> $env:GITHUB_STEP_SUMMARY

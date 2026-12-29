@@ -2,6 +2,7 @@
 import init, {
   start_gpui_web,
   is_gpui_ready,
+  focus_name_reading_input,
   load_html_bytes,
   get_ui_snapshot,
   apply_web_edits,
@@ -45,6 +46,7 @@ async function boot() {
   window.__ssseWeb = {
     bootMs,
     isReady: is_gpui_ready,
+    focusNameReadingInput: focus_name_reading_input,
     loadHtmlBytes: load_html_bytes,
     getSnapshot: () => JSON.parse(get_ui_snapshot()),
     applyEdits: apply_web_edits,

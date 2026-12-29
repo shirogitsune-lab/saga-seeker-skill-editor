@@ -184,6 +184,26 @@ pub fn is_gpui_ready() -> bool {
     ACTIVE_APP.with(|slot| slot.borrow().is_some())
 }
 
+/// Focuses the live GPUI Kit `読み仮名（任意）` input widget on the canvas so browser keyboard
+/// and text input events flow through GPUI's real input handler (not the test API).
+#[wasm_bindgen]
+pub fn focus_name_reading_input() -> Result<String, JsValue> {
+    ACTIVE_APP.with(|slot| {
+        let borrow = slot.borrow();
+        let Some(app) = borrow.as_ref() else {
+            return Err(JsValue::from_str("GPUI WebWindow is not initialized yet"));
+        };
+        let view = app.main_view.clone();
+        let mut async_app = app.async_app.clone();
+        app.window
+            .update(&mut async_app, |_, window, cx| {
+                view.update(cx, |m, cx| m.focus_name_reading_input(window, cx));
+            })
+            .map_err(|e| JsValue::from_str(&format!("focus update failed: {e}")))?;
+        Ok("ok".to_owned())
+    })
+}
+
 /// Loads raw HTML bytes into the LIVE shared GPUI Kit `MainWindow` (never rendered as DOM!).
 #[wasm_bindgen]
 pub fn load_html_bytes(filename: &str, bytes: &[u8]) -> Result<String, JsValue> {

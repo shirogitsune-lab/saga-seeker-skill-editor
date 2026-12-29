@@ -488,3 +488,218 @@ fn g3a_05_negative_and_boundary_rejections() {
     assert_eq!(sc_skill.name.as_deref(), Some(tricky_name));
     assert_eq!(sc_skill.description.as_deref(), Some(tricky_desc));
 }
+
+#[test]
+fn aud_111_unedited_vacant_li_byte_preservation() {
+    let def1 = sample_default("1");
+    let skills_json = format!(
+        concat!(
+            "[",
+            r#"{{"id":"sk1","name":"既存1","description":"説明1","type":"","key":"","extra1":"keep1"}},"#,
+            r#"{{"id":"{}","name":"{}","description":"{}","type":"{}","key":"{}"}},"#,
+            r#"{{"id":"sk2","name":"既存2","description":"説明2","type":"","key":"","extra2":"keep2"}}"#,
+            "]"
+        ),
+        def1.id, def1.name, def1.description, def1.skill_type, def1.key
+    );
+    let skills_html_lis = format!(
+        concat!(
+            r#"<li data-u="1" data-skill-id="sk1" data-skill-name="既存1" data-skill-type="" data-skill-description="説明1">既存1</li>"#,
+            r#"<li data-d="1" data-skill-id="{}" data-skill-name="{}" data-skill-type="{}" data-skill-description="{}">{}</li>"#,
+            r#"<li data-u="2" data-skill-id="sk2" data-skill-name="既存2" data-skill-type="" data-skill-description="説明2">既存2</li>"#,
+            "<li></li>",
+            "<li> </li>",
+            "<li>&nbsp;</li>",
+            "<li>\u{00A0}</li>",
+            "<li>\t\r\n</li>"
+        ),
+        def1.id, def1.name, def1.skill_type, def1.description, def1.name
+    );
+    let orig_html = build_synthetic_sheet(&SyntheticSheetOptions {
+        skills_json: &skills_json,
+        skills_html_lis: &skills_html_lis,
+        ..Default::default()
+    });
+    let sheet = load_character_sheet(orig_html.clone()).unwrap();
+    assert_eq!(sheet.skills().len(), 3);
+    assert_eq!(sheet.vacant_skill_slot_count(), 5);
+
+    // (a) Add 1 skill -> occupies slot 3 (`<li></li>`); slots 4..8 MUST keep exact bytes!
+    let mut d1 = CharacterSheetDraft::new();
+    d1.add_vacant_original_skill(&sheet, 3, "追加1", "d1")
+        .unwrap();
+    let r1 = render_and_verify(&sheet, &d1).unwrap();
+    let out1 = std::str::from_utf8(r1.bytes()).unwrap();
+    assert!(
+        out1.contains("<li> </li><li>&nbsp;</li><li>\u{00A0}</li><li>\t\r\n</li>"),
+        "AUD-111: untouched vacant <li> bytes must remain preserved after 1 add; got: {out1}"
+    );
+    assert!(out1.contains(r#""extra1":"keep1""#));
+    assert!(out1.contains(r#""extra2":"keep2""#));
+    assert!(out1.contains(r#"data-u="1""#));
+    assert!(out1.contains(r#"data-u="2""#));
+
+    // (b) Add 2 skills -> occupies slots 3 & 4; slots 5..8 MUST keep exact bytes!
+    let mut d2 = CharacterSheetDraft::new();
+    d2.add_vacant_original_skill(&sheet, 3, "追加1", "d1")
+        .unwrap();
+    d2.add_vacant_original_skill(&sheet, 4, "追加2", "d2")
+        .unwrap();
+    let r2 = render_and_verify(&sheet, &d2).unwrap();
+    let out2 = std::str::from_utf8(r2.bytes()).unwrap();
+    assert!(
+        out2.contains("<li>&nbsp;</li><li>\u{00A0}</li><li>\t\r\n</li>"),
+        "AUD-111: untouched vacant <li> bytes must remain preserved after multi add"
+    );
+
+    // (c) Tail delete baseline skill 2 -> only slot 2 becomes `<li>&nbsp;</li>`; slots 3..8 verbatim!
+    let mut d3 = CharacterSheetDraft::new();
+    d3.delete_skill(&sheet, 2).unwrap();
+    let r3 = render_and_verify(&sheet, &d3).unwrap();
+    let out3 = std::str::from_utf8(r3.bytes()).unwrap();
+    assert!(
+        out3.contains("<li>&nbsp;</li><li></li><li> </li><li>&nbsp;</li><li>\u{00A0}</li><li>\t\r\n</li>"),
+        "AUD-111: tail delete must only reset freed slot 2 and preserve original vacant slots"
+    );
+
+    // (d) Middle delete slot 0 -> only slot 0 becomes `<li>&nbsp;</li>`; vacant slots verbatim!
+    let mut d4 = CharacterSheetDraft::new();
+    d4.delete_skill(&sheet, 0).unwrap();
+    let r4 = render_and_verify(&sheet, &d4).unwrap();
+    let out4 = std::str::from_utf8(r4.bytes()).unwrap();
+    assert!(
+        out4.contains("<li></li><li> </li><li>&nbsp;</li><li>\u{00A0}</li><li>\t\r\n</li>"),
+        "AUD-111: middle delete must preserve original vacant slots"
+    );
+
+    // (e) Reorder + default apply + protected replace preserve untouched vacant slots & unknown attrs!
+    let mut d5 = CharacterSheetDraft::new();
+    d5.replace_default_skill_with_original(&sheet, 1, "置換", "説明", true, true)
+        .unwrap();
+    d5.reorder_skills(&sheet, vec![2, 0, 1]).unwrap();
+    let r5 = render_and_verify(&sheet, &d5).unwrap();
+    let out5 = std::str::from_utf8(r5.bytes()).unwrap();
+    assert!(
+        out5.contains("<li></li><li> </li><li>&nbsp;</li><li>\u{00A0}</li><li>\t\r\n</li>"),
+        "AUD-111: reorder + protected replace must preserve untouched vacant slots"
+    );
+    assert!(out5.contains(r#"data-d="1""#));
+    assert!(out5.contains(r#""extra1":"keep1""#));
+    assert!(out5.contains(r#""extra2":"keep2""#));
+
+    // (f) Add vacant skill then tail-delete it back -> 0 byte diff against original HTML!
+    let mut d6 = CharacterSheetDraft::new();
+    d6.add_vacant_original_skill(&sheet, 3, "一時追加", "すぐ削除")
+        .unwrap();
+    d6.delete_skill(&sheet, 3).unwrap();
+    assert!(!d6.has_changes());
+    let r6 = render_and_verify(&sheet, &d6).unwrap();
+    assert_eq!(r6.bytes(), orig_html.as_slice());
+
+    // Original buffer untouched
+    assert_eq!(sheet.raw_bytes(), orig_html.as_slice());
+}
+
+#[test]
+fn aud_112_rejected_operations_preserve_draft_invariance() {
+    let def1 = sample_default("1");
+    let skills_json = format!(
+        concat!(
+            "[",
+            r#"{{"id":"sk1","name":"既存","description":"説明","type":"","key":""}},"#,
+            r#"{{"id":"{}","name":"{}","description":"{}","type":"{}","key":"{}"}},"#,
+            r#"{{"id":"","name":"要修復","description":"修復説明","type":"","key":""}},"#,
+            r#"{{"id":"sk2","name":"","description":"未知","type":"","key":""}}"#,
+            "]"
+        ),
+        def1.id, def1.name, def1.description, def1.skill_type, def1.key
+    );
+    let skills_html_lis = format!(
+        concat!(
+            r#"<li data-skill-id="sk1" data-skill-name="既存" data-skill-type="" data-skill-description="説明">既存</li>"#,
+            r#"<li data-skill-id="{}" data-skill-name="{}" data-skill-type="{}" data-skill-description="{}">{}</li>"#,
+            r#"<li data-skill-id="" data-skill-name="要修復" data-skill-type="" data-skill-description="修復説明">要修復</li>"#,
+            r#"<li data-skill-id="sk2" data-skill-name="" data-skill-type="" data-skill-description="未知"></li>"#,
+            r#"<li>&nbsp;</li>"#
+        ),
+        def1.id, def1.name, def1.skill_type, def1.description, def1.name
+    );
+    let orig_html = build_synthetic_sheet(&SyntheticSheetOptions {
+        skills_json: &skills_json,
+        skills_html_lis: &skills_html_lis,
+        ..Default::default()
+    });
+    let sheet = load_character_sheet(orig_html.clone()).unwrap();
+
+    let run_rejections = |d: &mut CharacterSheetDraft, expect_clean: bool| {
+        let before = d.clone();
+        let before_has_changes = d.has_changes();
+        let check = |d: &CharacterSheetDraft, label: &str| {
+            assert_eq!(d, &before, "AUD-112 [{label}]: draft mutated on rejection");
+            assert_eq!(
+                d.has_changes(),
+                before_has_changes,
+                "AUD-112 [{label}]: has_changes() mutated on rejection"
+            );
+            if expect_clean {
+                assert!(
+                    !d.has_changes(),
+                    "AUD-112 [{label}]: clean draft became dirty on rejection"
+                );
+                let out = render_and_verify(&sheet, d).unwrap();
+                assert_eq!(out.bytes(), orig_html.as_slice(), "AUD-112 [{label}]");
+            }
+        };
+
+        let mut bad_cat = def1.clone();
+        bad_cat.key = "tampered".to_owned();
+
+        assert!(d.reorder_skills(&sheet, vec![0, 1, 2]).is_err());
+        check(d, "reorder-short");
+        assert!(d.reorder_skills(&sheet, vec![0, 1, 2, 3, 4]).is_err());
+        check(d, "reorder-long");
+        assert!(d.reorder_skills(&sheet, vec![0, 0, 1, 2]).is_err());
+        check(d, "reorder-dup");
+        assert!(d.reorder_skills(&sheet, vec![0, 1, 2, 99]).is_err());
+        check(d, "reorder-oob");
+        assert!(d.edit_original_skill(&sheet, 3, "改", "d", true).is_err());
+        check(d, "edit-unknown");
+        assert!(d.edit_original_skill(&sheet, 1, "改", "d", true).is_err());
+        check(d, "edit-default");
+        assert!(d.edit_empty_skill(&sheet, 0, "改", "d").is_err());
+        check(d, "edit-empty-on-orig");
+        assert!(d.edit_original_skill(&sheet, 2, "修復", "d", false).is_err());
+        check(d, "missing-id-repair-consent");
+        assert!(
+            d.replace_default_skill_with_original(&sheet, 1, "置換", "d", true, false)
+                .is_err()
+        );
+        check(d, "missing-replace-consent");
+        assert!(d.apply_default_skill(&sheet, 0, bad_cat).is_err());
+        check(d, "tampered-catalog");
+        assert!(d.edit_original_skill(&sheet, 0, "", "d", false).is_err());
+        check(d, "empty-name-orig");
+        assert!(d.add_vacant_original_skill(&sheet, 4, "", "d").is_err());
+        check(d, "empty-name-vacant");
+        assert!(
+            d.replace_default_skill_with_original(&sheet, 1, "", "d", true, true)
+                .is_err()
+        );
+        check(d, "empty-name-replace");
+    };
+
+    // Clean draft must stay completely clean (`has_changes() == false`) and unchanged.
+    let mut clean = CharacterSheetDraft::new();
+    run_rejections(&mut clean, true);
+    // Verify ID allocation had zero side effects (first added skill still gets `sk3`).
+    clean
+        .add_vacant_original_skill(&sheet, 4, "新規", "d")
+        .unwrap();
+    assert_eq!(clean.effective_skill_id(&sheet, 4), Some("sk3"));
+
+    // Draft with unrelated edit (`set_name`) must preserve that edit untouched.
+    let mut dirty = CharacterSheetDraft::new();
+    dirty.set_name(&sheet, "保持される名前").unwrap();
+    run_rejections(&mut dirty, false);
+    assert_eq!(dirty.name_value(&sheet), Some("保持される名前"));
+}

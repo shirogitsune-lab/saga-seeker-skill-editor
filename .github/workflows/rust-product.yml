@@ -602,7 +602,9 @@ jobs:
           OUTCOME_PKG: ${{ steps.wasm-package.outcome }}
           OUTCOME_UPLOAD: ${{ steps.wasm-upload.outcome }}
           REG_CACHE_HIT: ${{ steps.wasm-reg-cache.outputs.cache-hit }}
+          REG_CACHE_OUTCOME: ${{ steps.wasm-reg-cache.outcome }}
           TARGET_CACHE_HIT: ${{ steps.wasm-target-cache.outputs.cache-hit }}
+          TARGET_CACHE_OUTCOME: ${{ steps.wasm-target-cache.outcome }}
         run: |
           $summaryLine = '結果取得不能'
           $sumPath = 'work/wasm-public-audit/wasm-verification-summary.json'
@@ -617,8 +619,14 @@ jobs:
               $summaryLine = '結果取得不能（JSON解析失敗）'
             }
           }
-          $regHit = if ($env:REG_CACHE_HIT) { $env:REG_CACHE_HIT } else { 'n/a' }
-          $tgtHit = if ($env:TARGET_CACHE_HIT) { $env:TARGET_CACHE_HIT } else { 'n/a' }
+          function Format-CacheStatus([string]$hit, [string]$outcome) {
+            if ($hit -eq 'true') { return 'hit' }
+            if ($hit -eq 'false' -or ($outcome -eq 'success' -and -not $hit)) { return 'miss' }
+            $outLabel = if ($outcome) { $outcome } else { 'n/a' }
+            return "unknown (outcome=$outLabel)"
+          }
+          $regHit = Format-CacheStatus $env:REG_CACHE_HIT $env:REG_CACHE_OUTCOME
+          $tgtHit = Format-CacheStatus $env:TARGET_CACHE_HIT $env:TARGET_CACHE_OUTCOME
           $tShared = if ($env:WASM_SEC_SHARED) { "$($env:WASM_SEC_SHARED)s" } else { 'n/a' }
           $tFixture = if ($env:WASM_SEC_FIXTURE) { "$($env:WASM_SEC_FIXTURE)s" } else { 'n/a' }
           $tCheck = if ($env:WASM_SEC_CHECK) { "$($env:WASM_SEC_CHECK)s" } else { 'n/a' }

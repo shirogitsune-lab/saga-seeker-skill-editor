@@ -6,7 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["webp-encode"]
+webp-encode = ["dep:webp"]
+
 [dependencies]
 thiserror.workspace = true
 image.workspace = true
-webp.workspace = true
+webp = { workspace = true, optional = true }

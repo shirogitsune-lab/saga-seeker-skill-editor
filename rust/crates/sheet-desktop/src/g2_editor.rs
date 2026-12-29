@@ -87,6 +87,27 @@ impl SheetWorkspace {
         Ok(Self::from_session(session))
     }
 
+    pub fn open_bytes(
+        display_name: impl Into<std::path::PathBuf>,
+        bytes: Vec<u8>,
+        gate: ProcessSaveGate,
+    ) -> Result<Self, AppError> {
+        let session = Session::open_bytes(display_name, bytes, gate)?;
+        Ok(Self::from_session(session))
+    }
+
+    pub fn render_draft_bytes(&self) -> Result<Vec<u8>, AppError> {
+        self.session.render_draft_bytes()
+    }
+
+    pub fn export_recovery_payload(&self) -> String {
+        self.session.export_recovery_payload()
+    }
+
+    pub fn apply_recovery_payload(&mut self, payload: &str) -> Result<(), AppError> {
+        self.session.apply_recovery_payload(payload)
+    }
+
     pub fn from_session(session: Session) -> Self {
         Self {
             session,

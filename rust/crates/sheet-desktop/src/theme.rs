@@ -8,10 +8,6 @@ use sheet_app::{BackgroundMode, ThemeMode};
 
 /// Semantic status tone always paired with an explicit text badge (color + text).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    dead_code,
-    reason = "All four R2 §4.5 status tones are defined for G1..G5"
-)]
 pub enum StatusTone {
     Normal,
     Modified,

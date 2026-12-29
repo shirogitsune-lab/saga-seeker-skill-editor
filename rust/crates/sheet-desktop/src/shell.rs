@@ -117,6 +117,10 @@ impl G1ShellState {
         background_asset_available: bool,
     ) -> Self {
         let settings = store.load_with_legacy_migration(legacy_reader);
+        Self::from_settings(settings, background_asset_available)
+    }
+
+    pub fn from_settings(settings: AppSettings, background_asset_available: bool) -> Self {
         Self {
             settings,
             active_tab: TabId::BasicInfo,

@@ -10,8 +10,12 @@ publish.workspace = true
 name = "SagaSeekerCharacterSheetEditor"
 path = "src/main.rs"
 
+[features]
+default = ["webp-encode"]
+webp-encode = ["sheet-app/webp-encode", "sheet-core/webp-encode"]
+
 [dependencies]
-sheet-app.workspace = true
-sheet-core.workspace = true
+sheet-app = { workspace = true, default-features = false }
+sheet-core = { workspace = true, default-features = false }
 gpui-kit.workspace = true
 image.workspace = true

@@ -68,8 +68,18 @@ impl WebpEncoder for LibwebpEncoder {
                 "invalid WebP quality value: {quality}"
             )));
         }
-        let encoded = webp::Encoder::from_rgba(rgba, width, height).encode(quality);
-        Ok(encoded.to_vec())
+        #[cfg(feature = "webp-encode")]
+        {
+            let encoded = webp::Encoder::from_rgba(rgba, width, height).encode(quality);
+            Ok(encoded.to_vec())
+        }
+        #[cfg(not(feature = "webp-encode"))]
+        {
+            Err(CoreError::InvalidEdit(
+                "native libwebp encoder is disabled on this target; supply a host WebpEncoder"
+                    .to_owned(),
+            ))
+        }
     }
 }
 

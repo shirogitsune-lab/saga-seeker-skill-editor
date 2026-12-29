@@ -394,6 +394,61 @@ impl Session {
         })
     }
 
+    /// Opens an HTML character sheet from an in-memory byte buffer (portable across native and Wasm).
+    pub fn open_bytes(
+        display_name: impl Into<PathBuf>,
+        bytes: Vec<u8>,
+        gate: ProcessSaveGate,
+    ) -> Result<Self, AppError> {
+        let path = display_name.into();
+        let sha256 = Sha256Digest::of(&bytes);
+        let len = bytes.len() as u64;
+        let sheet = load_character_sheet(bytes)?;
+        let snapshot = TargetSnapshot {
+            identity: crate::FileIdentity {
+                volume_serial: 0,
+                file_index_high: 0,
+                file_index_low: 0,
+                final_path: path.clone(),
+            },
+            file_size: len,
+            last_write_time: 0,
+            sha256,
+        };
+        let initial_original = InitialOriginalPin::new(path.clone(), snapshot);
+        let current = EditSnapshot {
+            semantic: snapshot_semantic(&sheet),
+            baseline_sha: sha256,
+            draft: CharacterSheetDraft::new(),
+        };
+        let verified_baseline = VerifiedBaseline {
+            sheet,
+            sha256,
+            path,
+        };
+
+        Ok(Self {
+            session_id: SessionId::next_unique(),
+            gate,
+            initial_original,
+            verified_baseline,
+            current,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            last_saved_dir: None,
+            generation: SessionGeneration::new(1),
+            in_flight_request: None,
+            recovery_retained: false,
+            stale_published_state: None,
+        })
+    }
+
+    /// Renders and verifies the current draft into an output HTML byte vector without touching disk.
+    pub fn render_draft_bytes(&self) -> Result<Vec<u8>, AppError> {
+        let rendered = render_and_verify(self.verified_baseline.sheet(), &self.current.draft)?;
+        Ok(rendered.bytes().to_vec())
+    }
+
     pub fn session_id(&self) -> SessionId {
         self.session_id
     }
@@ -523,18 +578,10 @@ impl Session {
         )?)
     }
 
-    /// Serializes all `Session`-editable draft state (`name`, 7 `profile` fields, 6 `status`
-    /// ranks, `skills` including confirmed ID repairs, `personalities`, and `memories` including
-    /// order and tags) pinned to `VerifiedBaseline`'s SHA-256 (`SSSE-DRAFT-2`), and writes the
-    /// next alternating recovery generation into `store` (AUD-38 / AUD-82).
-    ///
-    /// Note: Sections without `Session` editing APIs (`icon`, `subIcons`, `voiceId`, skill
-    /// reorder, and protected default-skill replacement) are outside current `Session` recovery
-    /// scope and remain unchanged from `VerifiedBaseline`.
-    pub fn save_recovery_checkpoint(
-        &mut self,
-        store: &mut crate::RecoveryStore,
-    ) -> Result<crate::RecoveredCheckpoint, AppError> {
+    /// Serializes all `Session`-editable draft state (`name`, `nameReading`, 7 `profile` fields,
+    /// 6 `status` ranks, `skills`, `personalities`, and `memories`) into `SSSE-DRAFT-2` text pinned
+    /// to `VerifiedBaseline`'s SHA-256 (shared by Desktop `RecoveryStore` and Web storage).
+    pub fn export_recovery_payload(&self) -> String {
         let baseline = self.verified_baseline.sheet();
         let mut lines = vec![
             "SSSE-DRAFT-2".to_owned(),
@@ -648,23 +695,32 @@ impl Session {
             }
         }
 
-        let payload = lines.join("\n");
+        lines.join("\n")
+    }
+
+    /// Writes the `SSSE-DRAFT-2` recovery checkpoint to the next alternating slot in `store`.
+    pub fn save_recovery_checkpoint(
+        &mut self,
+        store: &mut crate::RecoveryStore,
+    ) -> Result<crate::RecoveredCheckpoint, AppError> {
+        let payload = self.export_recovery_payload();
         let cp = store.write_next_generation(&payload)?;
         self.recovery_retained = true;
         Ok(cp)
     }
 
-    /// Atomically validates and applies a verified [`RecoveredCheckpoint`] (`SSSE-DRAFT-2`) to
-    /// this session without deleting the checkpoint file, keeping `VerifiedBaseline` unchanged.
-    ///
-    /// Rejects legacy `SSSE-DRAFT-1` (lacks `baseline_sha256` and only recorded `name`/`profile`),
-    /// baseline SHA-256 mismatches (different sheet or externally updated original), unknown/corrupt
-    /// fields, and invalid edits BEFORE mutating any live session state (AUD-38 / AUD-82).
+    /// Atomically validates and applies a verified [`RecoveredCheckpoint`] (`SSSE-DRAFT-2`).
     pub fn apply_recovered_checkpoint(
         &mut self,
         cp: &crate::RecoveredCheckpoint,
     ) -> Result<(), AppError> {
-        let mut lines = cp.payload.split('\n');
+        self.apply_recovery_payload(&cp.payload)
+    }
+
+    /// Atomically validates and applies a raw `SSSE-DRAFT-2` recovery payload string (portable
+    /// across Desktop `RecoveryStore` and Web browser storage).
+    pub fn apply_recovery_payload(&mut self, payload: &str) -> Result<(), AppError> {
+        let mut lines = payload.split('\n');
         match lines.next() {
             Some("SSSE-DRAFT-2") => {}
             Some("SSSE-DRAFT-1") => {

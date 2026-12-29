@@ -376,3 +376,103 @@ fn nr_07_new_sheet_and_markdown_roundtrip_with_and_without_name_reading() {
     assert_eq!(legacy_plan.name_reading, None);
     assert_eq!(legacy_plan.name, "旧形式勇者");
 }
+
+#[test]
+fn nr_08_windows_web_roundtrip_and_fixture_parity() {
+    let dir = temp_dir("nr08-parity");
+    let ops = WindowsSaveOps;
+
+    // Synthetic input with fixed ID/timestamp, unknown key, and mixed line endings.
+    let blank = create_blank_sheet_html(DEFAULT_MINIMAL_WEBP_ICON, &inputs("nr08-cross")).unwrap();
+    let input_bytes = with_raw_data_member(&blank, "\"unknownFutureKey\": \"keep-me\"");
+    let input_path = dir.join("synthetic_in.html");
+    fs::write(&input_path, &input_bytes).unwrap();
+    let orig_sha = Sha256Digest::of(&input_bytes);
+
+    // 1. Windows NTFS path (open_file -> edit -> save_as)
+    let mut win_session = Session::open_file(&input_path, ProcessSaveGate::new(), &ops).unwrap();
+    win_session.edit_name("白銀 花子").unwrap();
+    win_session.edit_name_reading("しろがね はなこ").unwrap();
+    win_session
+        .edit_profile_field(
+            ProfileField::BasicSettings,
+            "一行目\n二行目（Web⇔Windows 往復 <>&\"'）",
+        )
+        .unwrap();
+    win_session
+        .edit_status_rank(StatusField::Strength, StatusRank::S)
+        .unwrap();
+    let win_saved_path = dir.join("windows_out.html");
+    win_session
+        .save_as(&win_saved_path, &SaveDestination::New, &ops)
+        .unwrap();
+    let win_out = fs::read(&win_saved_path).unwrap();
+    assert_eq!(Sha256Digest::of(&fs::read(&input_path).unwrap()), orig_sha);
+
+    // 2. Portable in-memory Wasm path (open_bytes -> identical edits -> render_draft_bytes)
+    let mut web_session = Session::open_bytes(
+        "synthetic_in.html",
+        input_bytes.clone(),
+        ProcessSaveGate::new(),
+    )
+    .unwrap();
+    web_session.edit_name("白銀 花子").unwrap();
+    web_session.edit_name_reading("しろがね はなこ").unwrap();
+    web_session
+        .edit_profile_field(
+            ProfileField::BasicSettings,
+            "一行目\n二行目（Web⇔Windows 往復 <>&\"'）",
+        )
+        .unwrap();
+    web_session
+        .edit_status_rank(StatusField::Strength, StatusRank::S)
+        .unwrap();
+    let web_out = web_session.render_draft_bytes().unwrap();
+
+    // Windows -> Web and Web -> Windows produce 100% byte-identical HTML!
+    assert_eq!(
+        win_out, web_out,
+        "Windows and Web outputs must be byte-identical"
+    );
+
+    // 3. Reverse round-trip: load Web output on Windows -> edit -> reload in Web!
+    let roundtrip_path = dir.join("from_web.html");
+    fs::write(&roundtrip_path, &web_out).unwrap();
+    let mut win_from_web =
+        Session::open_file(&roundtrip_path, ProcessSaveGate::new(), &ops).unwrap();
+    assert_eq!(win_from_web.name_value(), Some("白銀 花子"));
+    assert_eq!(win_from_web.name_reading_value(), Some("しろがね はなこ"));
+    assert_eq!(
+        win_from_web.status_rank(StatusField::Strength),
+        Some(StatusRank::S)
+    );
+    win_from_web.edit_name_reading("はくぎん はなこ").unwrap();
+    let win_rt_path = dir.join("win_roundtrip.html");
+    win_from_web
+        .save_as(&win_rt_path, &SaveDestination::New, &ops)
+        .unwrap();
+    let win_rt_bytes = fs::read(&win_rt_path).unwrap();
+    let web_reloaded = Session::open_bytes(
+        "win_roundtrip.html",
+        win_rt_bytes.clone(),
+        ProcessSaveGate::new(),
+    )
+    .unwrap();
+    assert_eq!(web_reloaded.name_value(), Some("白銀 花子"));
+    assert_eq!(web_reloaded.name_reading_value(), Some("はくぎん はなこ"));
+    assert!(
+        String::from_utf8(win_rt_bytes)
+            .unwrap()
+            .contains("\"unknownFutureKey\": \"keep-me\"")
+    );
+
+    // Optional local fixture export for real-browser verification (`experiments/wasm-gpui/verify_browsers.mjs`).
+    if let Some(out_dir) = std::env::var_os("SAGA_SEEKER_WASM_FIXTURE_DIR") {
+        let out_dir = PathBuf::from(out_dir);
+        fs::create_dir_all(&out_dir).unwrap();
+        fs::write(out_dir.join("synthetic_in.html"), &input_bytes).unwrap();
+        fs::write(out_dir.join("windows_expected.html"), &win_out).unwrap();
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

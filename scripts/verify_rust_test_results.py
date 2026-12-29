@@ -164,6 +164,8 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "aud_108_readonly_skills_does_not_block_other_section_recovery",
         "aud_109_pending_confirm_composite_recovery_and_saved_default_protection",
         "aud_110_post_save_undo_redo_recovery_roundtrip_and_meta_sync",
+        "aud_113_post_save_undo_reorder_all_24_permutations_and_repair_guard",
+        "aud_114_post_save_undo_duplicate_semantic_reorder_preserves_unknown_fields",
     ),
 }
 
@@ -456,6 +458,8 @@ def run_self_test() -> int:
         ("aud_108_readonly_skills_does_not_block_other_section_recovery", "R4-G3A"),
         ("aud_109_pending_confirm_composite_recovery_and_saved_default_protection", "R4-G3A"),
         ("aud_110_post_save_undo_redo_recovery_roundtrip_and_meta_sync", "R4-G3A"),
+        ("aud_113_post_save_undo_reorder_all_24_permutations_and_repair_guard", "R4-G3A"),
+        ("aud_114_post_save_undo_duplicate_semantic_reorder_preserves_unknown_fields", "R4-G3A"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -464,7 +468,7 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (56/56 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (58/58 cases passed)")
     return 0
 
 

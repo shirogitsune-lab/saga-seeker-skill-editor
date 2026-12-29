@@ -1303,8 +1303,10 @@ impl Session {
         let mut next = self.current.clone();
         next.draft
             .add_vacant_original_skill(baseline, slot_index, name, description)?;
-        let slot = sync_skill_snapshot_from_draft(baseline, &next.draft, slot_index)
-            .ok_or_else(|| AppError::Core(CoreError::InvalidEdit("added skill missing".to_owned())))?;
+        let slot =
+            sync_skill_snapshot_from_draft(baseline, &next.draft, slot_index).ok_or_else(|| {
+                AppError::Core(CoreError::InvalidEdit("added skill missing".to_owned()))
+            })?;
         next.semantic.skills.push(slot);
         next.skill_meta.push(SkillHistoryMeta {
             source_index: None,
@@ -1349,9 +1351,10 @@ impl Session {
         {
             return Ok(());
         }
-        let slot = sync_skill_snapshot_from_draft(baseline, &next.draft, index).ok_or_else(|| {
-            AppError::Core(CoreError::InvalidEdit("applied default missing".to_owned()))
-        })?;
+        let slot =
+            sync_skill_snapshot_from_draft(baseline, &next.draft, index).ok_or_else(|| {
+                AppError::Core(CoreError::InvalidEdit("applied default missing".to_owned()))
+            })?;
         if index == was_len {
             next.semantic.skills.push(slot);
             next.skill_meta.push(SkillHistoryMeta {
@@ -1363,11 +1366,10 @@ impl Session {
         } else {
             next.semantic.skills[index] = slot;
             if let Some(meta) = next.skill_meta.get_mut(index) {
-                meta.op = if meta.source_index.is_some() {
+                meta.op = if let Some(src_idx) = meta.source_index {
                     if next.draft.skill_source_index(baseline, index).is_some()
-                        && baseline.skills()[meta.source_index.unwrap()].id == next.semantic.skills[index].id
-                        && baseline.skills()[meta.source_index.unwrap()].classification.kind
-                            == SkillKind::Default
+                        && baseline.skills()[src_idx].id == next.semantic.skills[index].id
+                        && baseline.skills()[src_idx].classification.kind == SkillKind::Default
                     {
                         SkillOpKind::Unchanged
                     } else {
@@ -1417,9 +1419,10 @@ impl Session {
         let mut next = self.current.clone();
         next.draft
             .apply_default_skill(baseline, index, record.clone())?;
-        let slot = sync_skill_snapshot_from_draft(baseline, &next.draft, index).ok_or_else(|| {
-            AppError::Core(CoreError::InvalidEdit("pending default missing".to_owned()))
-        })?;
+        let slot =
+            sync_skill_snapshot_from_draft(baseline, &next.draft, index).ok_or_else(|| {
+                AppError::Core(CoreError::InvalidEdit("pending default missing".to_owned()))
+            })?;
         if index == was_len {
             next.semantic.skills.push(slot);
             next.skill_meta.push(SkillHistoryMeta {
@@ -1946,8 +1949,7 @@ impl Session {
             };
             self.last_saved_dir = Some(exec.dest_dir);
             self.stale_published_state = None;
-            let (semantic, skill_meta) =
-                snapshot_semantic_and_meta(self.verified_baseline.sheet());
+            let (semantic, skill_meta) = snapshot_semantic_and_meta(self.verified_baseline.sheet());
             self.current = EditSnapshot {
                 semantic,
                 skill_meta,

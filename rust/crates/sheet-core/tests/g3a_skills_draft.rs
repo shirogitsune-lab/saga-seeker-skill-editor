@@ -55,13 +55,19 @@ fn g3a_01_default_catalog_apply_and_exact_validation() {
     draft.apply_default_skill(&sheet, 2, def1.clone()).unwrap();
     draft.apply_default_skill(&sheet, 3, def2.clone()).unwrap();
     assert_eq!(draft.skill_len(&sheet), 4);
-    assert_eq!(draft.effective_skill_kind(&sheet, 0), Some(SkillKind::Default));
+    assert_eq!(
+        draft.effective_skill_kind(&sheet, 0),
+        Some(SkillKind::Default)
+    );
     assert_eq!(draft.effective_skill_id(&sheet, 3), Some(def2.id.as_str()));
     assert_eq!(
         draft.effective_skill_type(&sheet, 3),
         Some(def2.skill_type.as_str())
     );
-    assert_eq!(draft.effective_skill_key(&sheet, 3), Some(def2.key.as_str()));
+    assert_eq!(
+        draft.effective_skill_key(&sheet, 3),
+        Some(def2.key.as_str())
+    );
 
     let rendered = render_and_verify(&sheet, &draft).unwrap();
     let out = std::str::from_utf8(rendered.bytes()).unwrap();
@@ -73,7 +79,10 @@ fn g3a_01_default_catalog_apply_and_exact_validation() {
         assert_eq!(s.classification.kind, SkillKind::Default);
         assert_eq!(s.id.as_deref(), Some(expected.id.as_str()));
         assert_eq!(s.name.as_deref(), Some(expected.name.as_str()));
-        assert_eq!(s.description.as_deref(), Some(expected.description.as_str()));
+        assert_eq!(
+            s.description.as_deref(),
+            Some(expected.description.as_str())
+        );
         assert_eq!(s.skill_type.as_deref(), Some(expected.skill_type.as_str()));
         assert_eq!(s.key.as_deref(), Some(expected.key.as_str()));
     }
@@ -89,7 +98,10 @@ fn g3a_01_default_catalog_apply_and_exact_validation() {
     let mut d2 = CharacterSheetDraft::new();
     d2.apply_default_skill(reloaded, 0, def2.clone()).unwrap();
     let r2 = render_and_verify(reloaded, &d2).unwrap();
-    assert_eq!(r2.reloaded().skills()[0].id.as_deref(), Some(def2.id.as_str()));
+    assert_eq!(
+        r2.reloaded().skills()[0].id.as_deref(),
+        Some(def2.id.as_str())
+    );
 
     // Applying the exact same default as baseline produces a no-op (no changes).
     let mut noop = CharacterSheetDraft::new();
@@ -137,9 +149,7 @@ fn g3a_02_empty_slot_vacant_append_and_contiguous_multi_add() {
     draft
         .add_vacant_original_skill(&sheet, 4, "新規B", "未使用枠4")
         .unwrap();
-    draft
-        .apply_default_skill(&sheet, 5, def1.clone())
-        .unwrap();
+    draft.apply_default_skill(&sheet, 5, def1.clone()).unwrap();
 
     // Repeated pre-save edit on a newly added vacant original reuses `sk3`.
     draft
@@ -237,7 +247,10 @@ fn g3a_03_middle_and_tail_deletion_and_variable_reorder() {
     // Newly added item is at pos 2.
     assert_eq!(reloaded.skills()[2].name.as_deref(), Some("追加X"));
     // Middle-deleted item is at pos 3 as explicit empty skill with <li>&nbsp;</li>.
-    assert_eq!(reloaded.skills()[3].classification.kind, SkillKind::EmptySlot);
+    assert_eq!(
+        reloaded.skills()[3].classification.kind,
+        SkillKind::EmptySlot
+    );
     assert_eq!(
         reloaded.skills()[3].key.as_deref(),
         Some("__ce2_empty_slot__")
@@ -293,7 +306,10 @@ fn g3a_04_protected_default_replacement_and_id_repair() {
     let rendered = render_and_verify(&sheet, &draft).unwrap();
     let reloaded = rendered.reloaded();
     assert_eq!(reloaded.skills()[0].id.as_deref(), Some("sk1"));
-    assert_eq!(reloaded.skills()[0].name.as_deref(), Some("置換オリジナル改"));
+    assert_eq!(
+        reloaded.skills()[0].name.as_deref(),
+        Some("置換オリジナル改")
+    );
     assert_eq!(reloaded.skills()[1].id.as_deref(), Some("ai_custom_7"));
     assert_eq!(reloaded.skills()[2].id.as_deref(), Some("sk2"));
     assert_eq!(
@@ -366,7 +382,11 @@ fn g3a_05_negative_and_boundary_rejections() {
     assert_eq!(full_draft, full_before);
 
     // 4. Unknown edit / delete / default-apply / replace rejected
-    assert!(draft.edit_original_skill(&sheet, 1, "改", "d", true).is_err());
+    assert!(
+        draft
+            .edit_original_skill(&sheet, 1, "改", "d", true)
+            .is_err()
+    );
     assert!(draft.delete_skill(&sheet, 1).is_err());
     assert!(draft.apply_default_skill(&sheet, 1, def1.clone()).is_err());
     assert!(

@@ -299,9 +299,11 @@ fn g3a_07_variable_count_undo_redo_and_post_save_rebuild() {
     assert_eq!(s.skills()[0].kind, SkillKind::Default);
 
     // AUD-72 contract strictly preserved: saving an ID repair MUST reject post-save Undo!
-    let (repair_path, mut rs) = write_and_open(tmp.path(), "repair_orig.html", &default_rich_sheet());
+    let (repair_path, mut rs) =
+        write_and_open(tmp.path(), "repair_orig.html", &default_rich_sheet());
     let _ = repair_path;
-    rs.edit_original_skill(2, "修復後", "同意あり", true).unwrap();
+    rs.edit_original_skill(2, "修復後", "同意あり", true)
+        .unwrap();
     let saved_repair = tmp.path().join("saved_repair.html");
     rs.save_as(&saved_repair, &SaveDestination::New, &WindowsSaveOps)
         .unwrap();
@@ -417,20 +419,14 @@ fn g3a_08_ssse_draft2_recovery_roundtrip_all_13_scenarios() {
         &|r| assert_eq!(r.skills().len(), 6),
     );
     // 8. Middle deletion
-    run_case(
-        "08-middle-delete",
-        &|s| s.delete_skill(0).unwrap(),
-        &|r| {
-            assert_eq!(r.skills()[0].kind, SkillKind::EmptySlot);
-            assert_eq!(r.skills()[0].key.as_deref(), Some("__ce2_empty_slot__"));
-        },
-    );
+    run_case("08-middle-delete", &|s| s.delete_skill(0).unwrap(), &|r| {
+        assert_eq!(r.skills()[0].kind, SkillKind::EmptySlot);
+        assert_eq!(r.skills()[0].key.as_deref(), Some("__ce2_empty_slot__"));
+    });
     // 9. Tail deletion
-    run_case(
-        "09-tail-delete",
-        &|s| s.delete_skill(3).unwrap(),
-        &|r| assert_eq!(r.skills().len(), 3),
-    );
+    run_case("09-tail-delete", &|s| s.delete_skill(3).unwrap(), &|r| {
+        assert_eq!(r.skills().len(), 3)
+    });
     // 10. Reorder
     run_case(
         "10-reorder",

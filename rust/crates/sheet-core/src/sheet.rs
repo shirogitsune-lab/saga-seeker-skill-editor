@@ -1149,7 +1149,9 @@ impl CharacterSheetDraft {
                 "cannot leave an unregistered gap before skill slot {index} (current length {current_len})"
             )));
         }
-        if index < current_len && self.effective_skill_kind(baseline, index) == Some(SkillKind::Unknown) {
+        if index < current_len
+            && self.effective_skill_kind(baseline, index) == Some(SkillKind::Unknown)
+        {
             return Err(CoreError::InvalidEdit(
                 "unrecognized skills cannot be changed to a default skill".to_owned(),
             ));
@@ -1328,7 +1330,11 @@ impl CharacterSheetDraft {
     /// - Tail slot (`index == current_len - 1`): removes the JSON object and restores `<li>&nbsp;</li>`.
     /// - Middle slot (`index < current_len - 1`): replaces with an explicit empty skill (`key: "__ce2_empty_slot__"`).
     /// - Rejects `SkillKind::Unknown` slots.
-    pub fn delete_skill(&mut self, baseline: &CharacterSheet, index: usize) -> Result<(), CoreError> {
+    pub fn delete_skill(
+        &mut self,
+        baseline: &CharacterSheet,
+        index: usize,
+    ) -> Result<(), CoreError> {
         Self::check_skills_editable(baseline)?;
         let current_len = self.skill_len(baseline);
         if index >= current_len {
@@ -2480,7 +2486,9 @@ pub fn render_and_verify(
             match item {
                 SkillDraftItem::Existing { source_index, edit } => {
                     let entry = base_skills.get(*source_index).ok_or_else(|| {
-                        CoreError::InvalidEdit(format!("skill source index {source_index} out of range"))
+                        CoreError::InvalidEdit(format!(
+                            "skill source index {source_index} out of range"
+                        ))
                     })?;
                     let li_span = entry
                         .html_li_span
@@ -2518,7 +2526,8 @@ pub fn render_and_verify(
                             description,
                             assigned_id,
                         } => {
-                            let obj_patched = encode_original_skill_json(assigned_id, name, description);
+                            let obj_patched =
+                                encode_original_skill_json(assigned_id, name, description);
                             let li_patched = if is_attr_free_li(li_bytes) {
                                 build_new_skill_li(assigned_id, name, "", description)
                             } else {
@@ -2641,8 +2650,7 @@ pub fn render_and_verify(
                     items.len()
                 )));
             }
-            let obj_spans: Vec<ByteSpan> =
-                base_skills.iter().map(|e| e.json_object_span).collect();
+            let obj_spans: Vec<ByteSpan> = base_skills.iter().map(|e| e.json_object_span).collect();
             let mut order: Vec<isize> = Vec::with_capacity(items.len());
             let mut overrides: BTreeMap<isize, Vec<u8>> = BTreeMap::new();
             let mut desired_lis: Vec<Vec<u8>> = Vec::with_capacity(items.len());

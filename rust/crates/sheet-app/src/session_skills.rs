@@ -59,9 +59,7 @@ impl SkillOpKind {
             "replace_default" => Ok(Self::ReplaceDefault),
             "delete_middle_empty" => Ok(Self::DeleteMiddleEmpty),
             "pending_default_original" => Ok(Self::PendingDefaultOriginal),
-            _ => Err(AppError::Io(format!(
-                "invalid recovery skill op '{raw}'"
-            ))),
+            _ => Err(AppError::Io(format!("invalid recovery skill op '{raw}'"))),
         }
     }
 }
@@ -130,16 +128,12 @@ pub(crate) fn sync_skill_snapshot_from_draft(
     }
     Some(SkillSnapshot {
         id: draft.effective_skill_id(baseline, idx).map(str::to_owned),
-        name: draft
-            .effective_skill_name(baseline, idx)
-            .map(str::to_owned),
+        name: draft.effective_skill_name(baseline, idx).map(str::to_owned),
         description: draft
             .effective_skill_description(baseline, idx)
             .map(str::to_owned),
         kind: draft.effective_skill_kind(baseline, idx)?,
-        skill_type: draft
-            .effective_skill_type(baseline, idx)
-            .map(str::to_owned),
+        skill_type: draft.effective_skill_type(baseline, idx).map(str::to_owned),
         key: draft.effective_skill_key(baseline, idx).map(str::to_owned),
     })
 }
@@ -153,7 +147,9 @@ pub(crate) fn lookup_default_catalog_id(id: &str) -> Result<DefaultSkillRecord, 
     })
 }
 
-pub(crate) fn verify_exact_default_match(snap: &SkillSnapshot) -> Result<DefaultSkillRecord, AppError> {
+pub(crate) fn verify_exact_default_match(
+    snap: &SkillSnapshot,
+) -> Result<DefaultSkillRecord, AppError> {
     let id = snap.id.as_deref().ok_or_else(|| {
         AppError::Core(CoreError::InvalidEdit(
             "default skill is missing catalog id".to_owned(),
@@ -166,10 +162,7 @@ pub(crate) fn verify_exact_default_match(snap: &SkillSnapshot) -> Result<Default
         .skill_type
         .as_deref()
         .is_none_or(|t| t == record.skill_type.as_str());
-    let key_ok = snap
-        .key
-        .as_deref()
-        .is_none_or(|k| k == record.key.as_str());
+    let key_ok = snap.key.as_deref().is_none_or(|k| k == record.key.as_str());
     if !(name_ok && desc_ok && type_ok && key_ok) {
         return Err(AppError::Core(CoreError::InvalidEdit(format!(
             "skill '{id}' fields do not match bundled 96-entry default catalog"
@@ -239,10 +232,7 @@ pub(crate) fn emit_skill_recovery_lines(
                     "skill.{idx}.pending_prev.was_vacant={}",
                     prev.was_vacant
                 ));
-                lines.push(format!(
-                    "skill.{idx}.pending_prev.op={}",
-                    prev.op.as_str()
-                ));
+                lines.push(format!("skill.{idx}.pending_prev.op={}", prev.op.as_str()));
                 let prev_src = match prev.source_index {
                     Some(si) => si.to_string(),
                     None => "null".to_owned(),
@@ -292,9 +282,10 @@ pub(crate) fn parse_optional_skill_meta(
     let has_new_keys = raw_src.is_some();
     let source_index = match raw_src {
         Some("null") => None,
-        Some(s) => Some(s.parse::<usize>().map_err(|_| {
-            AppError::Io(format!("invalid skill.{idx}.source_index '{s}'"))
-        })?),
+        Some(s) => Some(
+            s.parse::<usize>()
+                .map_err(|_| AppError::Io(format!("invalid skill.{idx}.source_index '{s}'")))?,
+        ),
         None => (idx < base_skills.len()).then_some(idx),
     };
 
@@ -369,9 +360,7 @@ pub(crate) fn parse_optional_skill_meta(
             let was_vacant = parse_bool_strict(raw)?;
             let prev_op_raw = kv
                 .remove(format!("skill.{idx}.pending_prev.op").as_str())
-                .ok_or_else(|| {
-                    AppError::Io(format!("missing skill.{idx}.pending_prev.op"))
-                })?;
+                .ok_or_else(|| AppError::Io(format!("missing skill.{idx}.pending_prev.op")))?;
             let prev_op = SkillOpKind::parse(prev_op_raw)?;
             let prev_src_raw = kv
                 .remove(format!("skill.{idx}.pending_prev.source_index").as_str())
@@ -409,12 +398,11 @@ pub(crate) fn parse_optional_skill_meta(
                                 ))
                             })?,
                     )?;
-                    let ptype = match kv
-                        .remove(format!("skill.{idx}.pending_prev.skill_type").as_str())
-                    {
-                        Some(r) => decode_recovery_opt_str(r)?,
-                        None => None,
-                    };
+                    let ptype =
+                        match kv.remove(format!("skill.{idx}.pending_prev.skill_type").as_str()) {
+                            Some(r) => decode_recovery_opt_str(r)?,
+                            None => None,
+                        };
                     let pkey = match kv.remove(format!("skill.{idx}.pending_prev.key").as_str()) {
                         Some(r) => decode_recovery_opt_str(r)?,
                         None => None,
@@ -641,7 +629,9 @@ pub(crate) fn replay_skills_into_draft(
                         "recovered protected replacement {t_idx} missing description"
                     )))
                 })?;
-                draft.replace_default_skill_with_original(baseline, cur_pos, name, desc, true, true)?;
+                draft.replace_default_skill_with_original(
+                    baseline, cur_pos, name, desc, true, true,
+                )?;
             }
             SkillOpKind::PendingDefaultOriginal => {
                 let pending = meta.pending_default.as_ref().ok_or_else(|| {
@@ -763,8 +753,8 @@ pub(crate) fn replay_skills_into_draft(
         ))));
     }
     let mut final_perm: Vec<usize> = Vec::with_capacity(final_len);
-    for t_idx in 0..final_len {
-        let cur_pos = if let Some(src) = metas[t_idx].source_index {
+    for (t_idx, meta) in metas.iter().enumerate().take(final_len) {
+        let cur_pos = if let Some(src) = meta.source_index {
             cur_origins
                 .iter()
                 .position(|&o| o == Some(src))
@@ -906,9 +896,9 @@ pub(crate) fn rebuild_skills_draft(
         }
         if t.kind == SkillKind::Default {
             let _ = verify_exact_default_match(t)?;
-            if let Some(bi) = (0..base_skills.len())
-                .find(|&bi| !used_base[bi] && base_skills[bi].classification.kind != SkillKind::Unknown)
-            {
+            if let Some(bi) = (0..base_skills.len()).find(|&bi| {
+                !used_base[bi] && base_skills[bi].classification.kind != SkillKind::Unknown
+            }) {
                 used_base[bi] = true;
                 matched_src[ti] = Some(bi);
                 ops[ti] = SkillOpKind::ApplyDefault;
@@ -923,9 +913,9 @@ pub(crate) fn rebuild_skills_draft(
             continue;
         }
         if t.kind == SkillKind::EmptySlot && t.key.as_deref() == Some(EMPTY_SKILL_KEY) {
-            if let Some(bi) = (0..base_skills.len())
-                .find(|&bi| !used_base[bi] && base_skills[bi].classification.kind != SkillKind::Unknown)
-            {
+            if let Some(bi) = (0..base_skills.len()).find(|&bi| {
+                !used_base[bi] && base_skills[bi].classification.kind != SkillKind::Unknown
+            }) {
                 used_base[bi] = true;
                 matched_src[ti] = Some(bi);
                 ops[ti] = SkillOpKind::DeleteMiddleEmpty;
@@ -954,9 +944,9 @@ pub(crate) fn rebuild_skills_draft(
             ))));
         }
         if t.kind == SkillKind::Original {
-            if let Some(bi) = (0..base_skills.len())
-                .find(|&bi| !used_base[bi] && base_skills[bi].classification.kind == SkillKind::Default)
-            {
+            if let Some(bi) = (0..base_skills.len()).find(|&bi| {
+                !used_base[bi] && base_skills[bi].classification.kind == SkillKind::Default
+            }) {
                 used_base[bi] = true;
                 matched_src[ti] = Some(bi);
                 ops[ti] = SkillOpKind::ReplaceDefault;
@@ -988,8 +978,6 @@ fn parse_bool_strict(raw: &str) -> Result<bool, AppError> {
     match raw {
         "true" => Ok(true),
         "false" => Ok(false),
-        _ => Err(AppError::Io(format!(
-            "invalid recovery boolean '{raw}'"
-        ))),
+        _ => Err(AppError::Io(format!("invalid recovery boolean '{raw}'"))),
     }
 }

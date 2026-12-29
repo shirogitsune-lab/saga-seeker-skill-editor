@@ -12,6 +12,7 @@ mod ops;
 pub(crate) mod platform;
 mod recovery;
 mod session;
+mod session_skills;
 mod settings;
 
 use std::path::PathBuf;

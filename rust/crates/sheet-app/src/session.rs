@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use sheet_core::{
-    CharacterSheet, CharacterSheetDraft, CoreError, MemoryField, MemoryRecord,
+    CharacterSheet, CharacterSheetDraft, CoreError, DefaultSkillRecord, MemoryField, MemoryRecord,
     PersonalityKeywordRecord, ProfileField, SkillKind, StatusField, StatusRank,
     load_character_sheet, render_and_verify,
 };
@@ -18,6 +18,11 @@ use crate::identity::{
     InitialOriginalPin, SaveDestination, Sha256Digest, TargetProbe, TargetSnapshot,
 };
 use crate::ops::{SaveOps, SaveStage};
+use crate::session_skills::{
+    PendingSkillBackup, SkillHistoryMeta, SkillOpKind, emit_skill_recovery_lines,
+    normalize_newlines, parse_optional_skill_meta, rebuild_skills_draft, replay_skills_into_draft,
+    snapshot_skills_from_baseline, sync_skill_snapshot_from_draft,
+};
 use crate::{AppError, SaveFailure, Win32Error};
 
 pub const ERROR_UNABLE_TO_REMOVE_REPLACED: u32 = 1175;
@@ -307,13 +312,15 @@ impl SaveResult {
     }
 }
 
-/// Semantic snapshot of one skill slot tracked in Undo/Redo and stale-save checks (AUD-69).
+/// Semantic snapshot of one skill slot tracked in Undo/Redo and stale-save checks (AUD-69 / AUD-107).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillSnapshot {
     pub id: Option<String>,
     pub name: Option<String>,
     pub description: Option<String>,
     pub kind: SkillKind,
+    pub skill_type: Option<String>,
+    pub key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -330,6 +337,7 @@ struct SemanticState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct EditSnapshot {
     semantic: SemanticState,
+    skill_meta: Vec<SkillHistoryMeta>,
     baseline_sha: Sha256Digest,
     draft: CharacterSheetDraft,
 }
@@ -367,8 +375,10 @@ impl Session {
         let sha256 = snapshot.sha256;
         let sheet = load_character_sheet(bytes)?;
         let initial_original = InitialOriginalPin::new(path.clone(), snapshot);
+        let (semantic, skill_meta) = snapshot_semantic_and_meta(&sheet);
         let current = EditSnapshot {
-            semantic: snapshot_semantic(&sheet),
+            semantic,
+            skill_meta,
             baseline_sha: sha256,
             draft: CharacterSheetDraft::new(),
         };
@@ -416,8 +426,10 @@ impl Session {
             sha256,
         };
         let initial_original = InitialOriginalPin::new(path.clone(), snapshot);
+        let (semantic, skill_meta) = snapshot_semantic_and_meta(&sheet);
         let current = EditSnapshot {
-            semantic: snapshot_semantic(&sheet),
+            semantic,
+            skill_meta,
             baseline_sha: sha256,
             draft: CharacterSheetDraft::new(),
         };
@@ -441,6 +453,39 @@ impl Session {
             recovery_retained: false,
             stale_published_state: None,
         })
+    }
+
+    /// Returns the current sparse [`CharacterSheetDraft`] relative to `verified_baseline`.
+    pub fn draft(&self) -> &CharacterSheetDraft {
+        &self.current.draft
+    }
+
+    /// Returns the pending catalog skill record at `index`, if any (R4-G3a / AUD-107).
+    pub fn pending_default_skill(&self, index: usize) -> Option<&DefaultSkillRecord> {
+        self.current
+            .skill_meta
+            .get(index)
+            .and_then(|m| m.pending_default.as_ref())
+    }
+
+    /// Returns `true` if any skill slot currently holds an unpersisted pending catalog selection.
+    pub fn has_pending_default_skills(&self) -> bool {
+        self.current
+            .skill_meta
+            .iter()
+            .any(|m| m.pending_default.is_some())
+    }
+
+    /// Returns the total number of registered + vacant HTML skill slots on the current baseline.
+    pub fn total_skill_slot_count(&self) -> usize {
+        let base = self.verified_baseline.sheet();
+        base.skills().len() + base.vacant_skill_slot_count()
+    }
+
+    /// Returns the number of currently unused trailing skill slots.
+    pub fn vacant_skill_slot_count(&self) -> usize {
+        self.total_skill_slot_count()
+            .saturating_sub(self.current.semantic.skills.len())
     }
 
     /// Renders and verifies the current draft into an output HTML byte vector without touching disk.
@@ -610,34 +655,12 @@ impl Session {
             }
         }
 
-        let base_skills = baseline.skills();
-        lines.push(format!(
-            "skills.count={}",
-            self.current.semantic.skills.len()
-        ));
-        for (idx, skill) in self.current.semantic.skills.iter().enumerate() {
-            let repaired = base_skills
-                .get(idx)
-                .is_some_and(|b| b.classification.needs_id_repair)
-                && skill.kind == SkillKind::Original;
-            lines.push(format!(
-                "skill.{idx}.id={}",
-                encode_recovery_opt_str(skill.id.as_deref())
-            ));
-            lines.push(format!(
-                "skill.{idx}.kind={}",
-                skill_kind_to_str(skill.kind)
-            ));
-            lines.push(format!(
-                "skill.{idx}.name={}",
-                encode_recovery_opt_str(skill.name.as_deref())
-            ));
-            lines.push(format!(
-                "skill.{idx}.description={}",
-                encode_recovery_opt_str(skill.description.as_deref())
-            ));
-            lines.push(format!("skill.{idx}.repaired={repaired}"));
-        }
+        emit_skill_recovery_lines(
+            &mut lines,
+            baseline,
+            &self.current.semantic.skills,
+            &self.current.skill_meta,
+        );
 
         lines.push(format!(
             "personalities.count={}",
@@ -796,17 +819,19 @@ impl Session {
         }
 
         let baseline = self.verified_baseline.sheet();
+        let total_skill_slots = baseline.skills().len() + baseline.vacant_skill_slot_count();
         let skills_count: usize = take(&mut kv, "skills.count")?
             .parse()
             .map_err(|_| AppError::Io("invalid skills.count in recovery draft".to_owned()))?;
-        // AUD-86: Validate count against baseline & remaining payload lines BEFORE allocation.
-        if skills_count != baseline.skills().len() || skills_count > kv.len() {
+        // AUD-86 / AUD-107: Validate count against total baseline+vacant slots & remaining payload lines BEFORE allocation.
+        if skills_count > total_skill_slots || skills_count > kv.len() {
             return Err(AppError::Core(CoreError::InvalidEdit(format!(
-                "recovery skills.count ({skills_count}) exceeds allowed/baseline count ({})",
-                baseline.skills().len()
+                "recovery skills.count ({skills_count}) exceeds allowed slot capacity ({total_skill_slots})"
             ))));
         }
-        let mut parsed_skills: Vec<(SkillSnapshot, bool)> = Vec::with_capacity(skills_count);
+        let mut parsed_skills: Vec<SkillSnapshot> = Vec::with_capacity(skills_count);
+        let mut parsed_repaired: Vec<bool> = Vec::with_capacity(skills_count);
+        let mut parsed_skill_meta: Vec<SkillHistoryMeta> = Vec::with_capacity(skills_count);
         for idx in 0..skills_count {
             let id = decode_recovery_opt_str(take(&mut kv, &format!("skill.{idx}.id"))?)?;
             let kind = parse_skill_kind(take(&mut kv, &format!("skill.{idx}.kind"))?)?;
@@ -814,15 +839,26 @@ impl Session {
             let description =
                 decode_recovery_opt_str(take(&mut kv, &format!("skill.{idx}.description"))?)?;
             let repaired = parse_recovery_bool(take(&mut kv, &format!("skill.{idx}.repaired"))?)?;
-            parsed_skills.push((
-                SkillSnapshot {
-                    id,
-                    name,
-                    description,
-                    kind,
-                },
-                repaired,
-            ));
+            let mut snap = SkillSnapshot {
+                id,
+                name,
+                description,
+                kind,
+                skill_type: None,
+                key: None,
+            };
+            // Peek optional `skill_type`/`key` before calling `parse_optional_skill_meta`? Actually
+            // we can capture them directly here so `replay_skills_into_draft` verifies `EMPTY_SKILL_KEY`.
+            if let Some(raw_st) = kv.get(format!("skill.{idx}.skill_type").as_str()).copied() {
+                snap.skill_type = decode_recovery_opt_str(raw_st)?;
+            }
+            if let Some(raw_key) = kv.get(format!("skill.{idx}.key").as_str()).copied() {
+                snap.key = decode_recovery_opt_str(raw_key)?;
+            }
+            let (meta, _) = parse_optional_skill_meta(&mut kv, idx, &snap, repaired, baseline)?;
+            parsed_skills.push(snap);
+            parsed_repaired.push(repaired);
+            parsed_skill_meta.push(meta);
         }
 
         let personalities_count: usize =
@@ -920,7 +956,7 @@ impl Session {
         // 3. Stage full CharacterSheetDraft and SemanticState against VerifiedBaseline;
         //    validate everything before mutating live Session state.
         let mut draft = CharacterSheetDraft::new();
-        let mut staged_semantic = snapshot_semantic(baseline);
+        let (mut staged_semantic, _) = snapshot_semantic_and_meta(baseline);
 
         if parsed_name != staged_semantic.name {
             let Some(new_name) = parsed_name else {
@@ -961,61 +997,18 @@ impl Session {
             }
         }
 
-        let base_skills = baseline.skills();
-        if parsed_skills.len() != base_skills.len() {
-            return Err(AppError::Core(CoreError::InvalidEdit(
-                "recovery skill count does not match baseline".to_owned(),
-            )));
-        }
-        // Apply repaired skill slots in ascending numeric skN order so multi-slot ID repairs
-        // reproduce the exact allocated IDs deterministically.
-        let mut skill_indices: Vec<usize> = (0..parsed_skills.len()).collect();
-        skill_indices.sort_by_key(|&idx| {
-            let (ref snap, repaired) = parsed_skills[idx];
-            let sk_num = snap
-                .id
-                .as_deref()
-                .and_then(|s| s.strip_prefix("sk"))
-                .and_then(|n| n.parse::<u64>().ok())
-                .unwrap_or(u64::MAX);
-            (!repaired, sk_num, idx)
-        });
-        for idx in skill_indices {
-            let (ref target, repaired) = parsed_skills[idx];
-            let base = &base_skills[idx];
-            let changed = base.id != target.id
-                || base.classification.kind != target.kind
-                || base.name != target.name
-                || base.description != target.description;
-            if !changed {
-                continue;
-            }
-            let name_str = target.name.as_deref().ok_or_else(|| {
-                AppError::Core(CoreError::InvalidEdit(format!(
-                    "recovered skill {idx} is missing name"
-                )))
-            })?;
-            let desc_str = target.description.as_deref().ok_or_else(|| {
-                AppError::Core(CoreError::InvalidEdit(format!(
-                    "recovered skill {idx} is missing description"
-                )))
-            })?;
-            draft.edit_original_skill(baseline, idx, name_str, desc_str, repaired)?;
-            let eff_id = draft.effective_skill_id(baseline, idx).map(str::to_owned);
-            let eff_kind = draft.effective_skill_kind(baseline, idx);
-            if eff_id != target.id || eff_kind != Some(target.kind) {
-                return Err(AppError::Core(CoreError::InvalidEdit(format!(
-                    "recovered skill {idx} effective id/kind mismatch (expected {:?}/{:?}, got {:?}/{:?})",
-                    target.id, target.kind, eff_id, eff_kind
-                ))));
-            }
-            if let Some(slot) = staged_semantic.skills.get_mut(idx) {
-                slot.id = eff_id;
-                slot.kind = target.kind;
-                slot.name = Some(name_str.to_owned());
-                slot.description = Some(desc_str.to_owned());
-            }
-        }
+        replay_skills_into_draft(
+            baseline,
+            &mut draft,
+            &parsed_skills,
+            &parsed_repaired,
+            &parsed_skill_meta,
+        )?;
+        let synced_skills: Vec<SkillSnapshot> = (0..draft.skill_len(baseline))
+            .filter_map(|i| sync_skill_snapshot_from_draft(baseline, &draft, i))
+            .collect();
+        staged_semantic.skills = synced_skills;
+        let staged_skill_meta = parsed_skill_meta;
 
         if parsed_personalities != staged_semantic.personalities {
             draft.set_personalities(baseline, parsed_personalities.clone())?;
@@ -1085,10 +1078,11 @@ impl Session {
         // 4. Commit atomically.
         let next = EditSnapshot {
             semantic: staged_semantic,
+            skill_meta: staged_skill_meta,
             baseline_sha: self.verified_baseline.sha256,
             draft,
         };
-        if next.semantic != self.current.semantic {
+        if next.semantic != self.current.semantic || next.skill_meta != self.current.skill_meta {
             self.commit_edit(next);
         }
         self.recovery_retained = true;
@@ -1124,8 +1118,10 @@ impl Session {
         &mut self,
         store: &mut crate::RecoveryStore,
     ) -> Result<(), AppError> {
+        let (semantic, skill_meta) = snapshot_semantic_and_meta(&self.verified_baseline.sheet);
         self.current = EditSnapshot {
-            semantic: snapshot_semantic(&self.verified_baseline.sheet),
+            semantic,
+            skill_meta,
             baseline_sha: self.verified_baseline.sha256,
             draft: CharacterSheetDraft::new(),
         };
@@ -1241,31 +1237,489 @@ impl Session {
     ) -> Result<(), AppError> {
         let name = name.into();
         let description = description.into();
+        let baseline = self.verified_baseline.sheet();
         let mut next = self.current.clone();
-        next.draft.edit_original_skill(
-            self.verified_baseline.sheet(),
-            index,
-            name.clone(),
-            description.clone(),
-            repair_id_confirmed,
-        )?;
+        next.draft
+            .edit_original_skill(baseline, index, name, description, repair_id_confirmed)?;
         if next.draft == self.current.draft {
             return Ok(());
         }
-        if let Some(slot) = next.semantic.skills.get_mut(index) {
-            slot.id = next
-                .draft
-                .effective_skill_id(self.verified_baseline.sheet(), index)
-                .map(str::to_owned);
-            if let Some(kind) = next
-                .draft
-                .effective_skill_kind(self.verified_baseline.sheet(), index)
-            {
-                slot.kind = kind;
-            }
-            slot.name = Some(name);
-            slot.description = Some(description);
+        if let Some(slot) = sync_skill_snapshot_from_draft(baseline, &next.draft, index)
+            && let Some(target) = next.semantic.skills.get_mut(index)
+        {
+            *target = slot;
         }
+        if let Some(meta) = next.skill_meta.get_mut(index) {
+            if meta.op == SkillOpKind::Unchanged {
+                meta.op = SkillOpKind::EditOriginal;
+            }
+            meta.pending_default = None;
+            meta.pending_prev = None;
+        }
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Populates or edits an existing `EmptySlot` (including middle-deleted empty slots).
+    pub fn edit_empty_skill(
+        &mut self,
+        index: usize,
+        name: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Result<(), AppError> {
+        let baseline = self.verified_baseline.sheet();
+        let mut next = self.current.clone();
+        next.draft
+            .edit_empty_skill(baseline, index, name, description)?;
+        if next.draft == self.current.draft {
+            return Ok(());
+        }
+        if let Some(slot) = sync_skill_snapshot_from_draft(baseline, &next.draft, index)
+            && let Some(target) = next.semantic.skills.get_mut(index)
+        {
+            *target = slot;
+        }
+        if let Some(meta) = next.skill_meta.get_mut(index) {
+            meta.op = if meta.source_index.is_some() {
+                SkillOpKind::EditEmpty
+            } else {
+                SkillOpKind::AddVacantOriginal
+            };
+            meta.pending_default = None;
+            meta.pending_prev = None;
+        }
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Appends a new original skill into the next contiguous trailing vacant slot.
+    pub fn add_vacant_original_skill(
+        &mut self,
+        slot_index: usize,
+        name: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Result<(), AppError> {
+        let baseline = self.verified_baseline.sheet();
+        let mut next = self.current.clone();
+        next.draft
+            .add_vacant_original_skill(baseline, slot_index, name, description)?;
+        let slot = sync_skill_snapshot_from_draft(baseline, &next.draft, slot_index)
+            .ok_or_else(|| AppError::Core(CoreError::InvalidEdit("added skill missing".to_owned())))?;
+        next.semantic.skills.push(slot);
+        next.skill_meta.push(SkillHistoryMeta {
+            source_index: None,
+            op: SkillOpKind::AddVacantOriginal,
+            pending_default: None,
+            pending_prev: None,
+        });
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Appends a validated 96-entry default skill into the next contiguous trailing vacant slot.
+    pub fn add_vacant_default_skill(
+        &mut self,
+        slot_index: usize,
+        record: DefaultSkillRecord,
+    ) -> Result<(), AppError> {
+        if slot_index != self.current.semantic.skills.len() {
+            return Err(AppError::Core(CoreError::InvalidEdit(format!(
+                "add_vacant_default_skill requires contiguous trailing slot {} (got {slot_index})",
+                self.current.semantic.skills.len()
+            ))));
+        }
+        self.apply_default_skill(slot_index, record)
+    }
+
+    /// Applies a validated 96-entry bundled default skill record immediately (non-pending).
+    pub fn apply_default_skill(
+        &mut self,
+        index: usize,
+        record: DefaultSkillRecord,
+    ) -> Result<(), AppError> {
+        let baseline = self.verified_baseline.sheet();
+        let mut next = self.current.clone();
+        let was_len = next.semantic.skills.len();
+        next.draft.apply_default_skill(baseline, index, record)?;
+        if next.draft == self.current.draft
+            && next
+                .skill_meta
+                .get(index)
+                .is_none_or(|m| m.pending_default.is_none())
+        {
+            return Ok(());
+        }
+        let slot = sync_skill_snapshot_from_draft(baseline, &next.draft, index).ok_or_else(|| {
+            AppError::Core(CoreError::InvalidEdit("applied default missing".to_owned()))
+        })?;
+        if index == was_len {
+            next.semantic.skills.push(slot);
+            next.skill_meta.push(SkillHistoryMeta {
+                source_index: None,
+                op: SkillOpKind::AddVacantDefault,
+                pending_default: None,
+                pending_prev: None,
+            });
+        } else {
+            next.semantic.skills[index] = slot;
+            if let Some(meta) = next.skill_meta.get_mut(index) {
+                meta.op = if meta.source_index.is_some() {
+                    if next.draft.skill_source_index(baseline, index).is_some()
+                        && baseline.skills()[meta.source_index.unwrap()].id == next.semantic.skills[index].id
+                        && baseline.skills()[meta.source_index.unwrap()].classification.kind
+                            == SkillKind::Default
+                    {
+                        SkillOpKind::Unchanged
+                    } else {
+                        SkillOpKind::ApplyDefault
+                    }
+                } else {
+                    SkillOpKind::AddVacantDefault
+                };
+                meta.pending_default = None;
+                meta.pending_prev = None;
+            }
+        }
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Selects a 96-entry bundled default skill as an unpersisted **pending** choice so the user
+    /// can edit its text before save without triggering the protected-default 2-confirmation flow.
+    pub fn select_pending_default_skill(
+        &mut self,
+        index: usize,
+        record: DefaultSkillRecord,
+    ) -> Result<(), AppError> {
+        let baseline = self.verified_baseline.sheet();
+        let was_len = self.current.semantic.skills.len();
+        let backup = if index < was_len {
+            let existing_meta = &self.current.skill_meta[index];
+            if let Some(prev_backup) = &existing_meta.pending_prev {
+                prev_backup.clone()
+            } else {
+                Box::new(PendingSkillBackup {
+                    was_vacant: false,
+                    snapshot: Some(self.current.semantic.skills[index].clone()),
+                    op: existing_meta.op,
+                    source_index: existing_meta.source_index,
+                })
+            }
+        } else {
+            Box::new(PendingSkillBackup {
+                was_vacant: true,
+                snapshot: None,
+                op: SkillOpKind::AddVacantDefault,
+                source_index: None,
+            })
+        };
+
+        let mut next = self.current.clone();
+        next.draft
+            .apply_default_skill(baseline, index, record.clone())?;
+        let slot = sync_skill_snapshot_from_draft(baseline, &next.draft, index).ok_or_else(|| {
+            AppError::Core(CoreError::InvalidEdit("pending default missing".to_owned()))
+        })?;
+        if index == was_len {
+            next.semantic.skills.push(slot);
+            next.skill_meta.push(SkillHistoryMeta {
+                source_index: None,
+                op: SkillOpKind::AddVacantDefault,
+                pending_default: Some(record),
+                pending_prev: Some(backup),
+            });
+        } else {
+            next.semantic.skills[index] = slot;
+            let meta = &mut next.skill_meta[index];
+            meta.op = if meta.source_index.is_some() {
+                SkillOpKind::ApplyDefault
+            } else {
+                SkillOpKind::AddVacantDefault
+            };
+            meta.pending_default = Some(record);
+            meta.pending_prev = Some(backup);
+        }
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Edits the text of an unpersisted pending catalog choice.
+    ///
+    /// - Matching normalized (`\r\n`/`\r` -> `\n`) `(name, description)` confirms the exact default.
+    /// - Diverging text (with non-empty `name`) converts the slot into an `Original` skill with a
+    ///   newly allocated `skN` ID without requiring the 2-step persisted-default confirmations.
+    pub fn edit_pending_default_skill(
+        &mut self,
+        index: usize,
+        name: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Result<(), AppError> {
+        let Some(record) = self.pending_default_skill(index).cloned() else {
+            return Err(AppError::Core(CoreError::InvalidEdit(format!(
+                "skill slot {index} does not have an active pending default selection"
+            ))));
+        };
+        let name = name.into();
+        let description = description.into();
+        let baseline = self.verified_baseline.sheet();
+        let matches_catalog = normalize_newlines(&name) == normalize_newlines(&record.name)
+            && normalize_newlines(&description) == normalize_newlines(&record.description);
+
+        let mut next = self.current.clone();
+        if matches_catalog {
+            next.draft
+                .apply_default_skill(baseline, index, record.clone())?;
+            next.skill_meta[index].op = if next.skill_meta[index].source_index.is_some() {
+                SkillOpKind::ApplyDefault
+            } else {
+                SkillOpKind::AddVacantDefault
+            };
+        } else {
+            next.draft
+                .convert_pending_default_to_original(baseline, index, name, description)?;
+            next.skill_meta[index].op = SkillOpKind::PendingDefaultOriginal;
+        }
+        if let Some(slot) = sync_skill_snapshot_from_draft(baseline, &next.draft, index) {
+            next.semantic.skills[index] = slot;
+        }
+        if next.semantic == self.current.semantic && next.skill_meta == self.current.skill_meta {
+            return Ok(());
+        }
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Cancels an unpersisted pending catalog choice and restores the pre-selection slot state.
+    pub fn cancel_pending_default_skill(&mut self, index: usize) -> Result<(), AppError> {
+        let Some(backup) = self
+            .current
+            .skill_meta
+            .get(index)
+            .and_then(|m| m.pending_prev.as_deref())
+            .cloned()
+        else {
+            return Err(AppError::Core(CoreError::InvalidEdit(format!(
+                "skill slot {index} does not have an active pending default selection"
+            ))));
+        };
+        let baseline = self.verified_baseline.sheet();
+        let mut next_skills = self.current.semantic.skills.clone();
+        let mut next_meta = self.current.skill_meta.clone();
+        if backup.was_vacant {
+            next_skills.remove(index);
+            next_meta.remove(index);
+        } else {
+            let prev_snap = backup.snapshot.ok_or_else(|| {
+                AppError::Core(CoreError::InvalidEdit(
+                    "pending backup is missing previous snapshot".to_owned(),
+                ))
+            })?;
+            next_skills[index] = prev_snap;
+            next_meta[index] = SkillHistoryMeta {
+                source_index: backup.source_index,
+                op: backup.op,
+                pending_default: None,
+                pending_prev: None,
+            };
+        }
+
+        let mut next_draft = self.current.draft.clone();
+        // Rebuild ONLY the skill slice while preserving edits in all other sections.
+        let mut rebuilt = CharacterSheetDraft::new();
+        if let Some(name) = next_draft.edited_name() {
+            rebuilt.set_name(baseline, name.to_owned())?;
+        }
+        if let Some(nr) = next_draft.edited_name_reading() {
+            rebuilt.set_name_reading(baseline, nr.to_owned())?;
+        }
+        for (&f, v) in next_draft.edited_profile_fields() {
+            rebuilt.set_profile_field(baseline, f, v.clone())?;
+        }
+        for (&f, &r) in next_draft.edited_status_fields() {
+            rebuilt.set_status_rank(baseline, f, r)?;
+        }
+        let repaired_flags: Vec<bool> = next_skills
+            .iter()
+            .zip(&next_meta)
+            .map(|(s, m)| {
+                m.source_index
+                    .and_then(|si| baseline.skills().get(si))
+                    .is_some_and(|b| b.classification.needs_id_repair)
+                    && s.kind == SkillKind::Original
+            })
+            .collect();
+        replay_skills_into_draft(
+            baseline,
+            &mut rebuilt,
+            &next_skills,
+            &repaired_flags,
+            &next_meta,
+        )?;
+        let base_pers: Vec<PersonalityKeywordRecord> = baseline
+            .personalities()
+            .iter()
+            .map(|e| e.keyword.clone())
+            .collect();
+        if self.current.semantic.personalities != base_pers {
+            rebuilt.set_personalities(baseline, self.current.semantic.personalities.clone())?;
+        }
+        let base_mems: Vec<MemoryRecord> = baseline
+            .memories()
+            .iter()
+            .map(|e| e.record.clone())
+            .collect();
+        if self.current.semantic.memories != base_mems {
+            let mut working = base_mems;
+            for (pos, target) in self.current.semantic.memories.iter().enumerate() {
+                if let Some(src_pos) = (pos..working.len()).find(|&i| {
+                    if target.is_placeholder {
+                        working[i].is_placeholder
+                    } else {
+                        !working[i].is_placeholder && working[i].id == target.id
+                    }
+                }) && src_pos != pos
+                {
+                    rebuilt.move_memory(baseline, src_pos, pos)?;
+                    let item = working.remove(src_pos);
+                    working.insert(pos, item);
+                }
+            }
+            const ALL_MEM_FIELDS: [MemoryField; 5] = [
+                MemoryField::Title,
+                MemoryField::Summary,
+                MemoryField::Location,
+                MemoryField::Intent,
+                MemoryField::Outcome,
+            ];
+            for (pos, target) in self.current.semantic.memories.iter().enumerate() {
+                if !working[pos].is_placeholder && !target.is_placeholder {
+                    for field in ALL_MEM_FIELDS {
+                        if working[pos].field_value(field) != target.field_value(field) {
+                            rebuilt.set_memory_field(
+                                baseline,
+                                pos,
+                                field,
+                                target.field_value(field).to_owned(),
+                            )?;
+                        }
+                    }
+                    if working[pos].tags != target.tags {
+                        rebuilt.set_memory_tags(baseline, pos, target.tags.clone())?;
+                    }
+                }
+            }
+        }
+        next_draft = rebuilt;
+
+        let mut next = self.current.clone();
+        next.semantic.skills = next_skills;
+        next.skill_meta = next_meta;
+        next.draft = next_draft;
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Explicitly confirms an unpersisted pending catalog choice, clearing the pending marker
+    /// while preserving the resulting `Default` or `Original` draft edit.
+    pub fn confirm_pending_default_skill(&mut self, index: usize) -> Result<(), AppError> {
+        if self.pending_default_skill(index).is_none() {
+            return Err(AppError::Core(CoreError::InvalidEdit(format!(
+                "skill slot {index} does not have an active pending default selection"
+            ))));
+        }
+        let mut next = self.current.clone();
+        if let Some(meta) = next.skill_meta.get_mut(index) {
+            meta.pending_default = None;
+            meta.pending_prev = None;
+            if meta.op == SkillOpKind::PendingDefaultOriginal {
+                meta.op = if meta.source_index.is_some() {
+                    SkillOpKind::ReplaceDefault
+                } else {
+                    SkillOpKind::AddVacantOriginal
+                };
+            }
+        }
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Replaces a protected default skill with an original skill (two confirmations required).
+    pub fn replace_default_skill_with_original(
+        &mut self,
+        index: usize,
+        name: impl Into<String>,
+        description: impl Into<String>,
+        first_confirmation: bool,
+        second_confirmation: bool,
+    ) -> Result<(), AppError> {
+        let baseline = self.verified_baseline.sheet();
+        let mut next = self.current.clone();
+        next.draft.replace_default_skill_with_original(
+            baseline,
+            index,
+            name,
+            description,
+            first_confirmation,
+            second_confirmation,
+        )?;
+        if let Some(slot) = sync_skill_snapshot_from_draft(baseline, &next.draft, index)
+            && let Some(target) = next.semantic.skills.get_mut(index)
+        {
+            *target = slot;
+        }
+        if let Some(meta) = next.skill_meta.get_mut(index) {
+            meta.op = if meta.source_index.is_some() {
+                SkillOpKind::ReplaceDefault
+            } else {
+                SkillOpKind::AddVacantOriginal
+            };
+            meta.pending_default = None;
+            meta.pending_prev = None;
+        }
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Deletes a skill slot (middle -> explicit empty slot; tail -> removes object & restores vacant slot).
+    pub fn delete_skill(&mut self, index: usize) -> Result<(), AppError> {
+        let baseline = self.verified_baseline.sheet();
+        let was_len = self.current.semantic.skills.len();
+        let mut next = self.current.clone();
+        next.draft.delete_skill(baseline, index)?;
+        if index == was_len - 1 {
+            next.semantic.skills.pop();
+            next.skill_meta.pop();
+        } else {
+            if let Some(slot) = sync_skill_snapshot_from_draft(baseline, &next.draft, index) {
+                next.semantic.skills[index] = slot;
+            }
+            if let Some(meta) = next.skill_meta.get_mut(index) {
+                meta.op = SkillOpKind::DeleteMiddleEmpty;
+                meta.pending_default = None;
+                meta.pending_prev = None;
+            }
+        }
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Reorders current draft skill entries by permutation while preserving unedited bytes.
+    pub fn reorder_skills(&mut self, new_order: Vec<usize>) -> Result<(), AppError> {
+        let baseline = self.verified_baseline.sheet();
+        let identity: Vec<usize> = (0..self.current.semantic.skills.len()).collect();
+        if new_order == identity {
+            return Ok(());
+        }
+        let mut next = self.current.clone();
+        next.draft.reorder_skills(baseline, new_order.clone())?;
+        next.semantic.skills = new_order
+            .iter()
+            .map(|&i| self.current.semantic.skills[i].clone())
+            .collect();
+        next.skill_meta = new_order
+            .iter()
+            .map(|&i| self.current.skill_meta[i].clone())
+            .collect();
         self.commit_edit(next);
         Ok(())
     }
@@ -1337,6 +1791,7 @@ impl Session {
         self.redo_stack.push(self.current.clone());
         self.current = EditSnapshot {
             semantic: prev.semantic,
+            skill_meta: prev.skill_meta,
             baseline_sha: self.verified_baseline.sha256,
             draft: next_draft,
         };
@@ -1361,6 +1816,7 @@ impl Session {
         self.undo_stack.push(self.current.clone());
         self.current = EditSnapshot {
             semantic: next.semantic,
+            skill_meta: next.skill_meta,
             baseline_sha: self.verified_baseline.sha256,
             draft: next_draft,
         };
@@ -1490,8 +1946,11 @@ impl Session {
             };
             self.last_saved_dir = Some(exec.dest_dir);
             self.stale_published_state = None;
+            let (semantic, skill_meta) =
+                snapshot_semantic_and_meta(self.verified_baseline.sheet());
             self.current = EditSnapshot {
-                semantic: snapshot_semantic(self.verified_baseline.sheet()),
+                semantic,
+                skill_meta,
                 baseline_sha: self.verified_baseline.sha256,
                 draft: CharacterSheetDraft::new(),
             };
@@ -2058,6 +2517,10 @@ fn diagnostics_match_expected(
 }
 
 fn snapshot_semantic(sheet: &CharacterSheet) -> SemanticState {
+    snapshot_semantic_and_meta(sheet).0
+}
+
+fn snapshot_semantic_and_meta(sheet: &CharacterSheet) -> (SemanticState, Vec<SkillHistoryMeta>) {
     let mut profile = BTreeMap::new();
     for &field in &ProfileField::ALL {
         if let Some(val) = sheet.profile_value(field) {
@@ -2070,28 +2533,23 @@ fn snapshot_semantic(sheet: &CharacterSheet) -> SemanticState {
             status.insert(field, rank);
         }
     }
-    SemanticState {
-        name: sheet.name_value().map(str::to_owned),
-        name_reading: sheet.name_reading_value().map(str::to_owned),
-        profile,
-        status,
-        skills: sheet
-            .skills()
-            .iter()
-            .map(|e| SkillSnapshot {
-                id: e.id.clone(),
-                name: e.name.clone(),
-                description: e.description.clone(),
-                kind: e.classification.kind,
-            })
-            .collect(),
-        personalities: sheet
-            .personalities()
-            .iter()
-            .map(|e| e.keyword.clone())
-            .collect(),
-        memories: sheet.memories().iter().map(|e| e.record.clone()).collect(),
-    }
+    let (skills, skill_meta) = snapshot_skills_from_baseline(sheet);
+    (
+        SemanticState {
+            name: sheet.name_value().map(str::to_owned),
+            name_reading: sheet.name_reading_value().map(str::to_owned),
+            profile,
+            status,
+            skills,
+            personalities: sheet
+                .personalities()
+                .iter()
+                .map(|e| e.keyword.clone())
+                .collect(),
+            memories: sheet.memories().iter().map(|e| e.record.clone()).collect(),
+        },
+        skill_meta,
+    )
 }
 
 fn rebuild_draft(
@@ -2125,32 +2583,8 @@ fn rebuild_draft(
         }
     }
 
-    // Reconstruct skill edits against the updated baseline (AUD-69 / AUD-72).
-    let base_skills = baseline.skills();
-    if snapshot.semantic.skills.len() != base_skills.len() {
-        return Err(AppError::Core(CoreError::InvalidEdit(
-            "cannot rebuild skill draft across differing skill counts".to_owned(),
-        )));
-    }
-    for (idx, target) in snapshot.semantic.skills.iter().enumerate() {
-        let base = &base_skills[idx];
-        // Never silently succeed when target ID or classification differs from the updated
-        // verified baseline (e.g. reverting a saved repaired ID back to an abnormal ID) (AUD-72).
-        if base.id != target.id || base.classification.kind != target.kind {
-            return Err(AppError::Core(CoreError::InvalidEdit(format!(
-                "cannot revert saved skill id/classification change at index {idx} across verified baseline"
-            ))));
-        }
-        if base.name != target.name || base.description != target.description {
-            draft.edit_original_skill(
-                baseline,
-                idx,
-                target.name.as_deref().unwrap_or(""),
-                target.description.as_deref().unwrap_or(""),
-                false,
-            )?;
-        }
-    }
+    // Reconstruct skill edits against the updated baseline (AUD-69 / AUD-72 / AUD-107).
+    rebuild_skills_draft(baseline, &mut draft, &snapshot.semantic.skills)?;
 
     let base_personalities: Vec<PersonalityKeywordRecord> = baseline
         .personalities()
@@ -2227,14 +2661,14 @@ fn encode_recovery_str(s: &str) -> String {
     String::from_utf8(sheet_core::encode_script_safe_json_string(s)).expect("utf-8")
 }
 
-fn encode_recovery_opt_str(s: Option<&str>) -> String {
+pub(crate) fn encode_recovery_opt_str(s: Option<&str>) -> String {
     match s {
         Some(v) => encode_recovery_str(v),
         None => "null".to_owned(),
     }
 }
 
-fn decode_recovery_opt_str(raw: &str) -> Result<Option<String>, AppError> {
+pub(crate) fn decode_recovery_opt_str(raw: &str) -> Result<Option<String>, AppError> {
     if raw == "null" {
         Ok(None)
     } else {
@@ -2242,7 +2676,7 @@ fn decode_recovery_opt_str(raw: &str) -> Result<Option<String>, AppError> {
     }
 }
 
-fn skill_kind_to_str(kind: SkillKind) -> &'static str {
+pub(crate) fn skill_kind_to_str(kind: SkillKind) -> &'static str {
     match kind {
         SkillKind::Unknown => "Unknown",
         SkillKind::EmptySlot => "EmptySlot",
@@ -2252,7 +2686,7 @@ fn skill_kind_to_str(kind: SkillKind) -> &'static str {
     }
 }
 
-fn parse_skill_kind(raw: &str) -> Result<SkillKind, AppError> {
+pub(crate) fn parse_skill_kind(raw: &str) -> Result<SkillKind, AppError> {
     match raw {
         "Unknown" => Ok(SkillKind::Unknown),
         "EmptySlot" => Ok(SkillKind::EmptySlot),

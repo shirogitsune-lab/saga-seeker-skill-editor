@@ -8,7 +8,7 @@
 > - **R4-G3 初期対応（`AUD-94`・`AUD-95`・表示文言整理・本書）**: コードレビュー・CI 自動試験範囲で独立監査合格（基点 `c385f9e`、CI #49/#50/#115）。Windows 実窓自動試験はローカル合格報告、Windows 実窓手動確認・物理日本語 IME・代表 4 条件目視は `未判定` 維持。
 > - **R4-G3a（`AUD-106`〜`AUD-114` 編集基盤・Session コマンド・Undo/Redo・復旧）**: **正式合格済み（基点 `139885d`、PR 検証用 SHA `87ba4069`、CI #55/#56/#118 成功、Rust 112/112＝必須 109＋doctest 3、R4-G3a 必須 16、自己試験 58/58、変異 4/4 killed、`AUD-113`/`114` 欠落検出 4/4）**。
 > - **`PERF-CI-01`**: **目標達成・完了**（push #55 `7m02s` / PR #56 `5m38s`、復元 `899,560,057 B` / `899,986,686 B`。恒久的な速度保証ではない）。
-> - **R4-G3b（Tab 4 性格キーワード GUI）**: **開発者承認済み・本格実装開始**。
+> - **R4-G3b（Tab 4 性格キーワード GUI）**: **ローカル実装・検証済み（`bf9b143`・`314d9a9`・依存パッチ `493aabb`、117/117＝必須 114＋doctest 3、自己試験 63/63、実窓 `g3b_05_*` ローカル合格、push 後 CI・GPT 独立再監査待ち。正式合格ではない）**。
 > - **R4-G3c〜d（Tab 3 スキル GUI・統合）**: **未承認・保留**。
 > - **Web 本格実装・公開方針（案 A / 案 B）・リポジトリ改名・GitHub Pages 有効化**: **保留・未承認**。
 
@@ -44,13 +44,13 @@
 
 ## 2. 既存資産の再利用範囲と実装ギャップ（R4-G3a 完了反映・見積もり訂正）
 
-> **見積もり訂正（2026-12-29、`AUD-106`・`AUD-107` 対応）**: 旧版では `sheet-core` を「原則追加不要」と記載していたが、`CharacterSheetDraft` が既存 `Original`/`OriginalNeedsIdRepair` 編集と固定長並替に限定され、`Session` の復旧・`rebuild_draft` も固定長・`edit_original_skill()` 前提だったことが `c385f9e` 独立監査で判明した。**R4-G3a 初回実装（`9ec34eb` 時点履歴: 105/105・必須 102［`R4-G3A` 9 件］・自己試験 51/51）、`AUD-108`〜`112` 再監査対応（`da900cb` 時点履歴: 110/110・必須 107［`R4-G3A` 14 件］・自己試験 56/56）、および `AUD-113`・`114` ローカル修正（現行: 112/112・必須 109［`R4-G3A` 16 件］・自己試験 58/58）**を経て、`AUD-108`・`109`・`111`・`112` 正式合格・`AUD-106` 合格相当まで到達した（`AUD-110`/`107` 部分合格、`AUD-113`・`114` 独立再監査待ち）。この基盤拡張により G3 の実質工数は旧見積もり（GUI 接続中心）比で **約 +2.0〜3.5 人日**（基盤拡張・13 経路復旧往復・境界否定試験・必須試験登録分）増加したが、G3b/G3c の GUI 実装側では編集意味論を再実装せずに済む。
+> **見積もり訂正（2026-12-29、`AUD-106`・`AUD-107` 対応）**: 旧版では `sheet-core` を「原則追加不要」と記載していたが、`CharacterSheetDraft` が既存 `Original`/`OriginalNeedsIdRepair` 編集と固定長並替に限定され、`Session` の復旧・`rebuild_draft` も固定長・`edit_original_skill()` 前提だったことが `c385f9e` 独立監査で判明した。**R4-G3a 初回実装（`9ec34eb` 時点履歴: 105/105・必須 102［`R4-G3A` 9 件］・自己試験 51/51）、`AUD-108`〜`112` 再監査対応（`da900cb` 時点履歴: 110/110・必須 107［`R4-G3A` 14 件］・自己試験 56/56）、および `AUD-113`・`114` 修正（基点 `139885d`: 112/112・必須 109［`R4-G3A` 16 件］・自己試験 58/58）**を経て、`AUD-106`〜`AUD-114` 全件および `R4-G3a` が **正式合格** した（2026-12-30）。この基盤拡張により G3 の実質工数は旧見積もり（GUI 接続中心）比で **約 +2.0〜3.5 人日**（基盤拡張・13 経路復旧往復・境界否定試験・必須試験登録分）増加したが、G3b/G3c の GUI 実装側では編集意味論を再実装せずに済む。
 
 | 層 | 既存／R4-G3a 実装済み | R4-G3b〜d で追加が必要（未実装・未承認） |
 |---|---|---|
 | `sheet-core` | `bundled_default_skill_catalog()`（96 件）、`bundled_personality_catalog()`（150 件）、`classify_skill`、`next_unused_sk_id`、**R4-G3a (`69f3962`, `AUD-106`)**: `SkillDraftItem` 可変長スキル Draft（デフォルト適用・オリジナル編集・空枠編集・末尾未使用枠追加・連続追加・中間削除 `__ce2_empty_slot__`・末尾削除 `<li>&nbsp;</li>`・可変長並替・保護 2 段階置換・pending 変換・ID 修復同意）、`set_personalities`、全 9 区画読取専用診断 | 原則追加不要（`G3b`/`G3c` での軽微な照会補助のみ確認） |
 | `sheet-app` | `Session::skills()`・`personalities()`・`set_personalities()`、**R4-G3a (`7f46cf1`, `AUD-107`)**: 全スキル編集コマンド（`apply_default_skill` / `select_pending_default_skill` / `edit_pending_default_skill` / `cancel_pending_default_skill` / `confirm_pending_default_skill` / `replace_default_skill_with_original` / `edit_empty_skill` / `add_vacant_original_skill` / `add_vacant_default_skill` / `delete_skill` / `reorder_skills` / `edit_original_skill`）、`Session` 側 pending 状態管理、可変長 Undo/Redo・保存後 `rebuild_draft`（`AUD-72`/`73` 保護維持）、後方互換 `SSSE-DRAFT-2` 任意キー拡張と 13 経路復旧往復 | 原則追加不要（GUI 接続時にエラー文言や表示補助が必要になった範囲のみ） |
-| `sheet-desktop` | `MainWindow`・`CompareWindow`・`SheetWorkspace`・`ThemePalette`・`MainCloseGuardState`・`ime_safe_textarea`・`shared_undo_input`・`ImeEditTarget`（`AUD-93`〜`95` 基盤）。なお `QuitApp` アクションハンドラは `request_close_or_quit` へ接続済みだが、独立した終了メニュー／ショートカットは**未接続** | **G3b**: Tab 4 性格キーワード画面（150 件フィルタ・検索・6 枠・Windows DnD［`r2-ui-and-plan.md` 維持］＋必須のボタン/`Enter`/`Alt+Up/Down` 代替・参照件数同期・IME 保護）。**G3c**: Tab 3 スキル画面（一覧・詳細・96 件検索ダイアログ・未使用枠・中間/末尾削除・ID 修復同意と `AUD-72` Undo 不可案内・2 段階保護置換・IME 保護） |
+| `sheet-desktop` | `MainWindow`・`CompareWindow`・`SheetWorkspace`・`ThemePalette`・`MainCloseGuardState`・`ime_safe_textarea`・`shared_undo_input`・`ImeEditTarget`（`AUD-93`〜`95` 基盤）。なお `QuitApp` アクションハンドラは `request_close_or_quit` へ接続済みだが、独立した終了メニュー／ショートカットは**未接続**。**R4-G3b (`bf9b143`)**: Tab 4 性格キーワード画面実装済み（`g3b_personalities.rs`、150 件フィルタ・検索・6 枠・Windows DnD＋必須代替［`Enter`・上下ボタン・`Alt+Up/Down`］・参照名/件数同期・IME 保護。CI・独立再監査待ち） | **G3c**: Tab 3 スキル画面（一覧・詳細・96 件検索ダイアログ・未使用枠・中間/末尾削除・ID 修復同意と `AUD-72` Undo 不可案内・2 段階保護置換・IME 保護） |
 
 ---
 
@@ -86,13 +86,13 @@
 1. **R4-G3a（編集基盤・Session コマンド・履歴・復旧）**:
    - **完了条件**: `AUD-106`〜`AUD-114`、`R4-G3A` 必須試験 16 件および `verify_rust_test_results.py` 欠落検出自己試験 58/58 が通過し、独立監査合格すること。
    - **現在状態**: **正式合格済み（2026-12-30、基点 `139885d`）**。
-2. **R4-G3b（Tab 4 性格キーワード）**: 150 件カタログのフィルタ・検索・6 枠連続制御・Windows DnD（`r2-ui-and-plan.md` 維持）＋必須のボタン/キーボード代替（`Enter`・上下ボタン・`Alt+Up/Down`）・Tab 1/`CompareWindow` 参照件数同期・IME 保護。**完了条件**: `T-G3-03`/`04`/`05`/`07`/`08`/`09` のうち Tab 4 範囲通過＋`verify_rust_test_results.py` 登録＋独立監査。**現在状態**: **開発者承認済み・本格実装開始**。
+2. **R4-G3b（Tab 4 性格キーワード）**: 150 件カタログのフィルタ・検索・6 枠連続制御・Windows DnD（`r2-ui-and-plan.md` 維持）＋必須のボタン/キーボード代替（`Enter`・上下ボタン・`Alt+Up/Down`）・Tab 1/`CompareWindow` 参照件数同期・IME 保護。**完了条件**: `T-G3-03`/`04`/`05`/`07`/`08`/`09` のうち Tab 4 範囲通過＋`verify_rust_test_results.py` 登録＋独立監査。**現在状態**: **ローカル実装・検証済み（`bf9b143`・`314d9a9`・`493aabb`、push 後 CI・独立再監査待ち）**。
 3. **R4-G3c（Tab 3 スキル）**: 一覧・詳細・96 件検索ダイアログ・未使用枠・中間/末尾削除・ギャップ抑止・ID 修復同意と `AUD-72` Undo 不可案内・2 段階保護置換・IME 保護。**完了条件**: `T-G3-01`/`02`/`04`/`05`/`06`/`07`/`08`/`09` のうち Tab 3 範囲通過＋`verify_rust_test_results.py` 登録＋独立監査。**現在状態**: **未着手・未承認**。
 4. **R4-G3d（統合・回帰・互換性検証）**: 既存必須試験全件回帰、Windows 実窓回帰、`wasm32` 互換確認、正本/Vault 同期、独立監査、開発者正式承認。**現在状態**: **未着手・未承認**。
 
 ### 5.2 未確定事項（提案・開発者判断待ち）
 
-- `[提案]` **R4-G3b 以降（Tab 4 → Tab 3 GUI 本格実装）の着手承認**（`R4-G3a` の独立再監査後）。
+- `[提案]` **R4-G3c 以降（Tab 3 スキル GUI 本格実装・統合検証）の着手承認**（`R4-G3b` の独立再監査後）。
 - `[提案]` **v3.0.0 公開形態（案 A Windows 先行 / 案 B Windows＋Web 同時）** および Web 先行確認（日本語サブセット OFL フォント・ブラウザ物理日本語 IME）の採択。
 - **確定済み（R4-G3a 実装反映）**: Tab 3 の pending カタログ状態は `Session` 内（`EditSnapshot::skill_meta`）で保持し、検索文字列・スクロール・フォーカスは GUI 側で管理する（再起動復旧での一貫性を確保）。
 - **方針分離済み**: Tab 4 の Windows 版 DnD は `r2-ui-and-plan.md` の既存要件を維持しつつボタン・キーボード代替（`Enter`・上下・`Alt+Up/Down`）を必須とし、Web 版 DnD は Web 本格実装時の独立判断として分離する。

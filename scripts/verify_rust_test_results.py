@@ -173,6 +173,10 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "g3b_personalities::tests::g3b_03_readonly_isolation_unknown_skill_and_byte_preservation",
         "g3b_personalities::tests::g3b_04_ime_search_guard_and_compare_window_sync",
         "tests::g3b_05_keyboard_actions_dnd_themes_and_real_window_tab4",
+        "g3b_personalities::tests::aud_115_keyboard_navigation_filter_reconcile_and_ime_enter_guard",
+        "g3b_personalities::tests::aud_117_dnd_occupied_insert_empty_append_and_rejection_contract",
+        "g3b_personalities_view::tests::aud_115_keybindings_and_focus_contexts",
+        "g3b_personalities_view::tests::aud_116_real_window_gui_event_flow_and_negative_cases",
     ),
 }
 
@@ -472,6 +476,10 @@ def run_self_test() -> int:
         ("g3b_03_readonly_isolation_unknown_skill_and_byte_preservation", "R4-G3B"),
         ("g3b_04_ime_search_guard_and_compare_window_sync", "R4-G3B"),
         ("g3b_05_keyboard_actions_dnd_themes_and_real_window_tab4", "R4-G3B"),
+        ("aud_115_keyboard_navigation_filter_reconcile_and_ime_enter_guard", "R4-G3B"),
+        ("aud_117_dnd_occupied_insert_empty_append_and_rejection_contract", "R4-G3B"),
+        ("aud_115_keybindings_and_focus_contexts", "R4-G3B"),
+        ("aud_116_real_window_gui_event_flow_and_negative_cases", "R4-G3B"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -480,7 +488,7 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (63/63 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (67/67 cases passed)")
     return 0
 
 

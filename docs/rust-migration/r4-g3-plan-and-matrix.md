@@ -8,7 +8,7 @@
 > - **R4-G3 初期対応（`AUD-94`・`AUD-95`・表示文言整理・本書）**: コードレビュー・CI 自動試験範囲で独立監査合格（基点 `c385f9e`、CI #49/#50/#115）。Windows 実窓自動試験はローカル合格報告、Windows 実窓手動確認・物理日本語 IME・代表 4 条件目視は `未判定` 維持。
 > - **R4-G3a（`AUD-106`〜`AUD-114` 編集基盤・Session コマンド・Undo/Redo・復旧）**: **正式合格済み（基点 `139885d`、PR 検証用 SHA `87ba4069`、CI #55/#56/#118 成功、Rust 112/112＝必須 109＋doctest 3、R4-G3a 必須 16、自己試験 58/58、変異 4/4 killed、`AUD-113`/`114` 欠落検出 4/4）**。
 > - **`PERF-CI-01`**: **目標達成・完了**（push #55 `7m02s` / PR #56 `5m38s`、復元 `899,560,057 B` / `899,986,686 B`。恒久的な速度保証ではない）。
-> - **R4-G3b（Tab 4 性格キーワード GUI）**: **ローカル実装・検証済み（`bf9b143`・`314d9a9`・依存パッチ `493aabb`、117/117＝必須 114＋doctest 3、自己試験 63/63、実窓 `g3b_05_*` ローカル合格、push 後 CI・GPT 独立再監査待ち。正式合格ではない）**。
+> - **R4-G3b（Tab 4 性格キーワード GUI）**: **部分合格（基点 `fae1e40`、PR 検証用 SHA `abedf37a`、CI #57/#58/#119 成功、Rust 117/117＝必須 114＋doctest 3、自己試験 63/63、変異 4/4 killed、G3b 必須 5 試験欠落検出 10/10、`493aabb` 脆弱性パッチ合格、`DOC-01` 正式合格）。残件 `AUD-115`〜`117` 対応中**。
 > - **R4-G3c〜d（Tab 3 スキル GUI・統合）**: **未承認・保留**。
 > - **Web 本格実装・公開方針（案 A / 案 B）・リポジトリ改名・GitHub Pages 有効化**: **保留・未承認**。
 
@@ -38,6 +38,7 @@
 | 絞り込み・検索 | 系統（力・知恵・富・愛・法）とカルマ（美徳・中庸・悪徳）の独立フィルタ＋キーワード名の部分一致検索（系統横断可） | フィルタ切替や検索は編集履歴（Undo/Redo）を作らない |
 | 6 枠連続制御 | 最大 6 件の連続スロット。中間削除時は後続を自動詰め（コンパクション） | `ul#personality-value > li` の 6 枠と位置対応。スキル区画とは独立して編集可否判定 |
 | 操作導線 | ボタン・`Enter`・ドラッグ＆ドロップ（DnD）による追加、ボタン（上へ／下へ）・キーボード・DnD による並替 | 異常ドロップは拒否通知し、状態・履歴を破損させない |
+| 空き枠 DnD 挿入規則（`AUD-117`） | 登録済み枠へのドロップは指定位置への挿入（後続を後方移動）。後方の空き枠へのドロップは連続した末尾（`target_slot.min(current.len())`）への追加とし、実際の挿入位置を利用者へ通知 | **Tab 3 スキルの明示的空き枠（`__ce2_empty_slot__`）とは別仕様**。中間に空白を残す配列、範囲外・異常ペイロード・古いドラッグ元は拒否し、Draft・履歴・世代を変更しない |
 | 二窓連携 | Tab 1 インライン比較および非モーダル `CompareWindow` の「性格キーワード（参照）」件数表示へ即時反映 | 表示同期で世代（`SessionGeneration`）や Undo 履歴を増やさない |
 
 ---
@@ -46,7 +47,7 @@
 
 > **見積もり訂正（2026-12-29、`AUD-106`・`AUD-107` 対応）**: 旧版では `sheet-core` を「原則追加不要」と記載していたが、`CharacterSheetDraft` が既存 `Original`/`OriginalNeedsIdRepair` 編集と固定長並替に限定され、`Session` の復旧・`rebuild_draft` も固定長・`edit_original_skill()` 前提だったことが `c385f9e` 独立監査で判明した。**R4-G3a 初回実装（`9ec34eb` 時点履歴: 105/105・必須 102［`R4-G3A` 9 件］・自己試験 51/51）、`AUD-108`〜`112` 再監査対応（`da900cb` 時点履歴: 110/110・必須 107［`R4-G3A` 14 件］・自己試験 56/56）、および `AUD-113`・`114` 修正（基点 `139885d`: 112/112・必須 109［`R4-G3A` 16 件］・自己試験 58/58）**を経て、`AUD-106`〜`AUD-114` 全件および `R4-G3a` が **正式合格** した（2026-12-30）。この基盤拡張により G3 の実質工数は旧見積もり（GUI 接続中心）比で **約 +2.0〜3.5 人日**（基盤拡張・13 経路復旧往復・境界否定試験・必須試験登録分）増加したが、G3b/G3c の GUI 実装側では編集意味論を再実装せずに済む。
 
-| 層 | 既存／R4-G3a 実装済み | R4-G3b〜d で追加が必要（未実装・未承認） |
+| 層 | 既存／R4-G3a・G3b 実装済み | R4-G3c〜d で追加が必要（未実装・未承認） |
 |---|---|---|
 | `sheet-core` | `bundled_default_skill_catalog()`（96 件）、`bundled_personality_catalog()`（150 件）、`classify_skill`、`next_unused_sk_id`、**R4-G3a (`69f3962`, `AUD-106`)**: `SkillDraftItem` 可変長スキル Draft（デフォルト適用・オリジナル編集・空枠編集・末尾未使用枠追加・連続追加・中間削除 `__ce2_empty_slot__`・末尾削除 `<li>&nbsp;</li>`・可変長並替・保護 2 段階置換・pending 変換・ID 修復同意）、`set_personalities`、全 9 区画読取専用診断 | 原則追加不要（`G3b`/`G3c` での軽微な照会補助のみ確認） |
 | `sheet-app` | `Session::skills()`・`personalities()`・`set_personalities()`、**R4-G3a (`7f46cf1`, `AUD-107`)**: 全スキル編集コマンド（`apply_default_skill` / `select_pending_default_skill` / `edit_pending_default_skill` / `cancel_pending_default_skill` / `confirm_pending_default_skill` / `replace_default_skill_with_original` / `edit_empty_skill` / `add_vacant_original_skill` / `add_vacant_default_skill` / `delete_skill` / `reorder_skills` / `edit_original_skill`）、`Session` 側 pending 状態管理、可変長 Undo/Redo・保存後 `rebuild_draft`（`AUD-72`/`73` 保護維持）、後方互換 `SSSE-DRAFT-2` 任意キー拡張と 13 経路復旧往復 | 原則追加不要（GUI 接続時にエラー文言や表示補助が必要になった範囲のみ） |
@@ -86,7 +87,7 @@
 1. **R4-G3a（編集基盤・Session コマンド・履歴・復旧）**:
    - **完了条件**: `AUD-106`〜`AUD-114`、`R4-G3A` 必須試験 16 件および `verify_rust_test_results.py` 欠落検出自己試験 58/58 が通過し、独立監査合格すること。
    - **現在状態**: **正式合格済み（2026-12-30、基点 `139885d`）**。
-2. **R4-G3b（Tab 4 性格キーワード）**: 150 件カタログのフィルタ・検索・6 枠連続制御・Windows DnD（`r2-ui-and-plan.md` 維持）＋必須のボタン/キーボード代替（`Enter`・上下ボタン・`Alt+Up/Down`）・Tab 1/`CompareWindow` 参照件数同期・IME 保護。**完了条件**: `T-G3-03`/`04`/`05`/`07`/`08`/`09` のうち Tab 4 範囲通過＋`verify_rust_test_results.py` 登録＋独立監査。**現在状態**: **ローカル実装・検証済み（`bf9b143`・`314d9a9`・`493aabb`、push 後 CI・独立再監査待ち）**。
+2. **R4-G3b（Tab 4 性格キーワード）**: 150 件カタログのフィルタ・検索・6 枠連続制御・Windows DnD（`r2-ui-and-plan.md` 維持）＋必須のボタン/キーボード代替（`Enter`・上下ボタン・`Alt+Up/Down`・`Delete`）・Tab 1/`CompareWindow` 参照件数同期・IME 保護。**完了条件**: `T-G3-03`/`04`/`05`/`07`/`08`/`09` のうち Tab 4 範囲通過＋`verify_rust_test_results.py` 登録＋独立監査。**現在状態**: **部分合格（基点 `fae1e40`、`AUD-115`〜`117` 対応中）**。
 3. **R4-G3c（Tab 3 スキル）**: 一覧・詳細・96 件検索ダイアログ・未使用枠・中間/末尾削除・ギャップ抑止・ID 修復同意と `AUD-72` Undo 不可案内・2 段階保護置換・IME 保護。**完了条件**: `T-G3-01`/`02`/`04`/`05`/`06`/`07`/`08`/`09` のうち Tab 3 範囲通過＋`verify_rust_test_results.py` 登録＋独立監査。**現在状態**: **未着手・未承認**。
 4. **R4-G3d（統合・回帰・互換性検証）**: 既存必須試験全件回帰、Windows 実窓回帰、`wasm32` 互換確認、正本/Vault 同期、独立監査、開発者正式承認。**現在状態**: **未着手・未承認**。
 
@@ -121,15 +122,17 @@
 
 自動試験・CI・実窓試験・物理日本語 IME 試験の結果を混同しない。以下を現行の検証状況とする。
 
-### 7.1 試験区分マトリクス（2026-12-29 時点）
+### 7.1 試験区分マトリクス（2026-12-30 更新・7 区分明示）
 
 | 試験区分 | 実行環境 | 対象 | 確認できること | 確認できないこと | 状態 |
 |---|---|---|---|---|---|
-| Rust 単体／状態遷移試験 | ローカル & CI | `g2_editor::tests::aud_94_*`, `aud_95_*`, `shell::tests::r4_g3_init_*` | 世代トークン一致/不一致、遅延イベント無視、閉窓時 `Detached` IME ロック解除、8 条件の `MainCloseGuardState` 遷移、再入抑止、タブ表記整合 | 実際の OS ウィンドウ破棄・強参照リーク・Win32 メッセージ配送 | **コード・CI 自動試験範囲で独立監査合格（`c385f9e`）** |
-| GPUI 実窓自動試験 | ローカル Windows 11 (`SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1`) | `tests::aud_94_95_real_window_compare_lifecycle_and_ime_close_guard` + `aud_91_92_93_*` | 実 `MainWindow`/`CompareWindow` の `remove_window()` 閉窓・`Alt+F4` キーストローク・`WeakEntity` 解放（強参照リークなし）・3 サイクル再表示・古い `WindowId` 無視・`EntityInputHandler` 変換中の閉窓抑止・主窓閉窓カスケード | 物理 `X` ボタンのマウス操作、実際の Win32 `WM_SYSCOMMAND(SC_CLOSE)` 経由の `Alt+F4`、OS ネイティブ `TaskDialog` 描画、物理日本語 IME | **ローカル合格報告（独立監査上は未実行・環境依存）** |
-| CI 自動試験 | GitHub Actions `windows-2025` | `cargo test --workspace --locked` + `verify_rust_test_results.py` | モデル試験・単体試験・結合試験・キー割当検査・`wasm32` ビルド・供給網検査（GPU 実窓なし） | 実 GPU ウィンドウ挙動、物理 IME、画面目視 | **独立監査合格（`c385f9e`、CI #49/#50 96/96・必須 93/93）** |
-| Windows 実窓手動試験 | 開発者 Windows 11 実機 | `SagaSeekerCharacterSheetEditor.exe` | タイトルバー `X` ボタン、OS `Alt+F4`、タスクバー閉じる、確認ダイアログ表示と連打、描画・DPI | 自動化との同一再現性（手順書で実施記録を残す） | **未判定（追試待ち）** |
-| 物理日本語 IME 試験 | 開発者 Windows 11 実機（Microsoft IME 等） | 実キーボード入力（変換・候補選択・取消・再変換） | `WM_IME_STARTCOMPOSITION` / `WM_IME_COMPOSITION` 中の `X`・`Alt+F4`・アプリ終了保護、候補位置、二重確定なし | なし（最終実機根拠） | **未判定（追試待ち）** |
+| CI 常時実行試験 | GitHub Actions `windows-2025`（GPU 実窓なし） | `cargo test --workspace --locked` + `verify_rust_test_results.py` | モデル試験・単体試験・結合試験・キー割当/`KeyContext` 検査・`wasm32` ビルド・供給網検査 | 実 GPU ウィンドウ挙動、GUI イベント配送、物理 IME、画面目視 | `fae1e40` で `117/117`（必須 114＋doctest 3）合格。環境変数未設定による早期 `return` は実窓成功に数えない |
+| モデル直接呼び出しによる試験 | ローカル & CI | `g2_editor::tests::aud_94_*`, `aud_95_*`, `g3b_personalities::tests::g3b_01`〜`04`, `shell::tests::r4_g3_init_*` | 状態遷移、世代トークン、境界値、拒否時不変性、読取専用隔離、復旧往復、空き枠 DnD 契約（`AUD-117`） | 実 GPUI フォーカス・キーボード/マウスイベント配送、スクロール追従 | `fae1e40` 範囲合格（`AUD-115`/`117` 拡張分を対応中） |
+| ローカル実窓自動試験（一部直接呼出し併用） | ローカル Windows 11 (`SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1`) | `tests::aud_94_95_real_window_*`, `aud_91_92_93_*`, `g3b_05_*` | 実 `MainWindow`/`CompareWindow` 閉窓・`Alt+F4`・`WeakEntity` 解放・IME ガード・`CompareWindow` 同期 | 物理 `X` ボタン・Win32 `WM_SYSCOMMAND`・物理日本語 IME・画面目視 | ローカル合格報告（CI では `CI_ONLY` / 早期スキップ） |
+| GUI イベント経由の実窓試験 | ローカル Windows 11 (`SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1`) | `g3b_personalities_view::tests::aud_116_real_window_gui_event_flow_and_negative_cases`（新規） | `Alt+4`・`Ctrl+F`・検索・上下選択・スクロール追従・`Enter` 追加・`PersonalitySlots` 選択・`Alt+Up/Down`・`Delete`・`Ctrl+Z/Y`・比較窓同期を GUI イベント経由で通貫確認 | OS ネイティブ `TaskDialog` 描画、物理日本語 IME、画面目視 | `AUD-116` で実装予定（未完了） |
+| 物理日本語 IME 試験 | 開発者 Windows 11 実機（Microsoft IME 等） | 実キーボード入力（変換・候補選択・取消・再変換） | `WM_IME_STARTCOMPOSITION` / `WM_IME_COMPOSITION` 中の上下キー・`Enter`・`絞り込み解除`・`X`/`Alt+F4` 保護、候補位置 | なし（最終実機根拠） | **未判定（追試待ち）** |
+| 手動操作試験 | 開発者 Windows 11 実機 | `SagaSeekerCharacterSheetEditor.exe` | タイトルバー `×` ボタン、OS `Alt+F4`、ドラッグ＆ドロップ実操作、タブ巡回、確認ダイアログ連打 | 自動化との同一再現性 | **未判定（追試待ち）** |
+| DPI・アクセシビリティ実機目視 | 開発者 Windows 11 実機 | ライト 100%・ダーク 150%・200%・ハイコントラスト | 折り返し、文字切れ、フォーカスリング視認性、色＋文字バッジ、コントラスト、比較別窓レイアウト | なし（最終実機根拠） | **未判定（追試待ち）** |
 
 ### 7.2 開発者追試手順（AUD-94 / AUD-95）
 

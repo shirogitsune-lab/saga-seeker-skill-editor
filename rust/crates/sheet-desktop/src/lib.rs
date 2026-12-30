@@ -14,6 +14,7 @@
 
 pub mod background;
 pub mod g2_editor;
+pub mod g3b_personalities;
 pub mod shell;
 pub mod theme;
 
@@ -46,6 +47,10 @@ use crate::g2_editor::{
     CloseRequestDecision, ImeCompositionSource, ImeEditTarget, MainCloseGuardState,
     ProfileCompareMode, SheetWorkspace, profile_field_label, status_field_label,
 };
+use crate::g3b_personalities::{
+    MAX_PERSONALITY_SLOTS, PERSONALITY_KARMAS, PERSONALITY_SYSTEMS, PersonalityDragPayload,
+    PersonalityDropTarget, PersonalityTabState, format_personality_summary,
+};
 use crate::shell::{G1ShellState, TabId};
 use crate::theme::{StatusTone, ThemePalette, background_button_label, theme_button_label};
 
@@ -70,6 +75,8 @@ actions!(
         ToggleProfileCompare,
         UndoEdit,
         RedoEdit,
+        MovePersonalityUp,
+        MovePersonalityDown,
         CloseWindow,
         QuitApp,
         Tab1,
@@ -129,6 +136,8 @@ fn shell_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-shift-p", ToggleProfileCompare, Some("G1Shell")),
         KeyBinding::new("ctrl-z", UndoEdit, Some("G1Shell")),
         KeyBinding::new("ctrl-y", RedoEdit, Some("G1Shell")),
+        KeyBinding::new("alt-up", MovePersonalityUp, Some("G1Shell")),
+        KeyBinding::new("alt-down", MovePersonalityDown, Some("G1Shell")),
         KeyBinding::new("alt-f4", CloseWindow, Some("G1Shell")),
         KeyBinding::new("alt-1", Tab1, Some("G1Shell")),
         KeyBinding::new("alt-2", Tab2, Some("G1Shell")),
@@ -252,6 +261,35 @@ fn ime_safe_textarea(
             }
         })
         .child(Textarea::new(field).aria_label(aria).h_32())
+}
+
+/// Ghost element rendered under the pointer while dragging a Tab 4 personality keyword.
+struct PersonalityDragGhost {
+    label: SharedString,
+    high_contrast: bool,
+}
+
+impl Render for PersonalityDragGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .when(self.high_contrast, |d| {
+                d.border_2()
+                    .border_color(rgb(0x00d7ff))
+                    .bg(rgb(0x000000))
+                    .text_color(rgb(0xffffff))
+            })
+            .when(!self.high_contrast, |d| {
+                d.border_1()
+                    .border_color(rgb(0x1f6feb))
+                    .bg(rgb(0x18212b))
+                    .text_color(rgb(0xffffff))
+            })
+            .text_sm()
+            .child(self.label.clone())
+    }
 }
 
 /// Weakly tracked handle to the active detached `CompareWindow` (AUD-94).
@@ -484,10 +522,7 @@ impl Render for CompareWindow {
         let left_field = ws.expanded_profile();
         let right_field = ws.compare_field();
         let editable = ws.is_profile_editable();
-        let personalities_summary = format!(
-            "選択中の性格キーワード（参照）: {}/6 件",
-            ws.session().personalities().len()
-        );
+        let personalities_summary = format_personality_summary(ws.session().personalities());
         let ws_handle = Some(self.workspace.clone());
 
         div()
@@ -662,10 +697,13 @@ pub struct MainWindow {
     name_reading_input: Entity<InputState>,
     profile_area: Entity<TextareaState>,
     compare_area: Entity<TextareaState>,
+    personality_tab: PersonalityTabState,
+    personality_search_input: Entity<InputState>,
     ime_name_target: Option<ImeEditTarget>,
     ime_name_reading_target: Option<ImeEditTarget>,
     ime_profile_target: Option<ImeEditTarget>,
     ime_compare_target: Option<ImeEditTarget>,
+    ime_personality_search_target: Option<ImeEditTarget>,
     syncing_inputs: bool,
     focus_handle: FocusHandle,
     _input_subs: Vec<Subscription>,
@@ -705,6 +743,9 @@ impl MainWindow {
         let name_reading_input = cx.new(|cx| InputState::new(window, cx));
         let profile_area = cx.new(|cx| TextareaState::new(window, cx));
         let compare_area = cx.new(|cx| TextareaState::new(window, cx));
+        let personality_search_input = cx.new(|cx| InputState::new(window, cx));
+        let personality_tab = PersonalityTabState::new()
+            .expect("bundled 150-entry personality keyword catalog must validate");
 
         let mut this = Self {
             state,
@@ -722,10 +763,13 @@ impl MainWindow {
             name_reading_input: name_reading_input.clone(),
             profile_area: profile_area.clone(),
             compare_area: compare_area.clone(),
+            personality_tab,
+            personality_search_input: personality_search_input.clone(),
             ime_name_target: None,
             ime_name_reading_target: None,
             ime_profile_target: None,
             ime_compare_target: None,
+            ime_personality_search_target: None,
             syncing_inputs: false,
             focus_handle,
             _input_subs: Vec::new(),
@@ -963,6 +1007,78 @@ impl MainWindow {
                 }
             },
         );
+        let obs_personality_search =
+            cx.observe_in(&personality_search_input, window, |this, input, _, cx| {
+                if this.syncing_inputs {
+                    return;
+                }
+                let composing = input.read(cx).is_composing();
+                if composing && this.ime_personality_search_target.is_none() {
+                    this.ime_personality_search_target = Some(ImeEditTarget::PersonalitySearch);
+                    let preedit = input.read(cx).value().to_string();
+                    if let Some(ws) = &this.workspace {
+                        ws.update(cx, |w, cx| {
+                            w.begin_ime_for_target(
+                                ImeCompositionSource::MainPersonalitySearch,
+                                ImeEditTarget::PersonalitySearch,
+                                preedit,
+                            );
+                            cx.notify();
+                        });
+                    }
+                } else if !composing && this.ime_personality_search_target.is_some() {
+                    this.ime_personality_search_target = None;
+                    if let Some(ws) = &this.workspace {
+                        ws.update(cx, |w, cx| {
+                            w.end_ime_for_source(ImeCompositionSource::MainPersonalitySearch);
+                            cx.notify();
+                        });
+                    }
+                }
+            });
+
+        let personality_search_sub = cx.subscribe_in(
+            &personality_search_input,
+            window,
+            |this, input, ev: &InputEvent, _, cx| {
+                if this.syncing_inputs || input.read(cx).is_composing() {
+                    return;
+                }
+                match ev {
+                    InputEvent::Change => {
+                        let val = input.read(cx).value().to_string();
+                        this.personality_tab.set_query(val.clone());
+                        if let Some(locked_target) = this.ime_personality_search_target.take()
+                            && let Some(ws) = &this.workspace
+                        {
+                            ws.update(cx, |w, cx| {
+                                let _ = w.commit_ime_target_edit(
+                                    ImeCompositionSource::MainPersonalitySearch,
+                                    locked_target,
+                                    val,
+                                );
+                                cx.notify();
+                            });
+                        }
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        if this.state.active_tab() == TabId::Personalities
+                            && !this.is_any_input_composing(cx)
+                            && let Some(ws) = &this.workspace
+                        {
+                            ws.update(cx, |w, cx| {
+                                let _ = this.personality_tab.add_selected_catalog_keyword(w);
+                                cx.notify();
+                            });
+                            cx.notify();
+                        }
+                    }
+                    _ => {}
+                }
+            },
+        );
+
         let main_weak_close = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             main_weak_close
@@ -1007,10 +1123,12 @@ impl MainWindow {
             obs_name_reading,
             obs_prof,
             obs_cmp,
+            obs_personality_search,
             name_sub,
             name_reading_sub,
             prof_sub,
             cmp_sub,
+            personality_search_sub,
             window_closed_sub,
         ];
 
@@ -1035,6 +1153,12 @@ impl MainWindow {
         self.ime_name_reading_target = None;
         self.ime_profile_target = None;
         self.ime_compare_target = None;
+        self.ime_personality_search_target = None;
+        self.personality_tab.reset_view_state();
+        self.syncing_inputs = true;
+        self.personality_search_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.syncing_inputs = false;
         let ws_sub = cx.observe_in(&ws, window, |this, _, window, cx| {
             this.sync_inputs_from_workspace(window, cx);
             cx.notify();
@@ -1479,6 +1603,7 @@ impl MainWindow {
             || self.name_reading_input.read(cx).is_composing()
             || self.profile_area.read(cx).is_composing()
             || self.compare_area.read(cx).is_composing()
+            || self.personality_search_input.read(cx).is_composing()
             || self
                 .workspace
                 .as_ref()
@@ -1608,7 +1733,7 @@ impl MainWindow {
         let cmp_mode = w.compare_mode();
         let cmp_field = w.compare_field();
         let detach_disabled = w.is_detached_open_or_opening() || w.is_ime_composing();
-        let personalities_count = w.session().personalities().len();
+        let personalities_summary = format_personality_summary(w.personalities());
         let ws_handle = Some(ws.clone());
 
         let mut accordion_bar = div().flex().flex_wrap().gap_1();
@@ -1683,7 +1808,7 @@ impl MainWindow {
                             div()
                                 .text_sm()
                                 .text_color(pal.muted)
-                                .child(Label::new(format!("{personalities_count}/6 件"))),
+                                .child(Label::new(personalities_summary)),
                         ),
                 )
         });
@@ -1866,6 +1991,562 @@ impl MainWindow {
         }
         rows
     }
+
+    fn render_personalities_tab(
+        &self,
+        pal: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let Some(ws) = self.workspace.as_ref() else {
+            return div()
+                .id("tab4-unloaded")
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(Label::new(TabId::Personalities.skeleton_summary()));
+        };
+        let hc = pal.high_contrast;
+        let composing = self.is_any_input_composing(cx);
+        let w = ws.read(cx);
+        let section_editable = w.is_personalities_editable();
+        let readonly_reason = w.personalities_readonly_reason();
+        let can_edit = section_editable && !composing;
+        let current = w.personalities().to_vec();
+        let selected_slot = self.personality_tab.selected_slot();
+        let selected_catalog_id = self.personality_tab.selected_catalog_id();
+        let sys_filter = self.personality_tab.system_filter();
+        let karma_filter = self.personality_tab.karma_filter();
+        let filtered_items: Vec<_> = self
+            .personality_tab
+            .filtered_items()
+            .into_iter()
+            .cloned()
+            .collect();
+        let feedback = self
+            .personality_tab
+            .last_feedback()
+            .map(|(msg, is_err)| (msg.to_owned(), is_err));
+
+        let can_move_up = can_edit && selected_slot.is_some_and(|s| s > 0 && s < current.len());
+        let can_move_down = can_edit && selected_slot.is_some_and(|s| s + 1 < current.len());
+        let can_remove = can_edit && selected_slot.is_some_and(|s| s < current.len());
+        let can_add_selected = can_edit
+            && current.len() < MAX_PERSONALITY_SLOTS
+            && selected_catalog_id.is_some_and(|id| {
+                filtered_items.iter().any(|k| k.id == id) && !current.iter().any(|k| k.id == id)
+            });
+
+        let mut slot_rows = div().flex().flex_col().gap_2();
+        for slot_idx in 0..MAX_PERSONALITY_SLOTS {
+            let entry = current.get(slot_idx).cloned();
+            let is_selected = selected_slot == Some(slot_idx);
+            let slot_border = if is_selected { pal.accent } else { pal.border };
+
+            let mut row = div()
+                .id(("personality-slot", slot_idx))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .p_2()
+                .rounded_md()
+                .when(is_selected || hc, |d| d.border_2())
+                .when(!is_selected && !hc, |d| d.border_1())
+                .border_color(slot_border)
+                .bg(pal.inner_bg)
+                .can_drop(|value, _, _| value.is::<PersonalityDragPayload>())
+                .drag_over::<PersonalityDragPayload>(move |style, _, _, _| {
+                    style.border_2().border_color(pal.accent)
+                })
+                .on_drop(
+                    cx.listener(move |this, payload: &PersonalityDragPayload, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(ws) = &this.workspace {
+                            ws.update(cx, |w, cx| {
+                                let _ = this.personality_tab.handle_drop(
+                                    w,
+                                    payload,
+                                    PersonalityDropTarget::Slot(slot_idx),
+                                );
+                                cx.notify();
+                            });
+                        }
+                        cx.notify();
+                    }),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.personality_tab.select_slot(slot_idx);
+                    cx.notify();
+                }));
+
+            if let Some(kw) = entry {
+                let drag_label = SharedString::from(format!("枠 {}: {}", slot_idx + 1, kw.name));
+                let payload = PersonalityDragPayload::SelectedSlot {
+                    slot_index: slot_idx,
+                    id: kw.id,
+                    name: kw.name.clone(),
+                };
+                if can_edit {
+                    row = row.on_drag(payload, move |_, _, _, cx| {
+                        cx.new(|_| PersonalityDragGhost {
+                            label: drag_label.clone(),
+                            high_contrast: hc,
+                        })
+                    });
+                }
+                row = row
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(div().font_bold().child(Label::new(format!(
+                                "枠 {}: {}",
+                                slot_idx + 1,
+                                kw.name
+                            ))))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(pal.muted)
+                                    .child(Label::new(format!(
+                                        "[{}] [{}]",
+                                        kw.keyword_type, kw.karma
+                                    ))),
+                            )
+                            .when(is_selected, |d| {
+                                d.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(pal.accent)
+                                        .child(Label::new("[選択中]")),
+                                )
+                            }),
+                    )
+                    .child(
+                        Button::new(("personality-slot-remove", slot_idx))
+                            .label("削除")
+                            .disabled(!can_edit)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(ws) = &this.workspace {
+                                    ws.update(cx, |w, cx| {
+                                        let _ = this.personality_tab.remove_slot(w, slot_idx);
+                                        cx.notify();
+                                    });
+                                }
+                                cx.notify();
+                            })),
+                    );
+            } else {
+                row = row.child(
+                    div()
+                        .text_sm()
+                        .text_color(pal.muted)
+                        .child(Label::new(format!(
+                            "枠 {}: （空き・ここにドロップまたは右から追加）",
+                            slot_idx + 1
+                        ))),
+                );
+            }
+
+            slot_rows = slot_rows.child(row);
+        }
+
+        let mut system_bar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(div().text_sm().font_bold().child(Label::new("系統:")));
+        for sys in PERSONALITY_SYSTEMS {
+            let active = sys_filter == Some(sys);
+            let label = if active {
+                format!("{sys} [適用]")
+            } else {
+                sys.to_owned()
+            };
+            system_bar = system_bar.child(
+                Button::new((ElementId::from("personality-sys"), sys))
+                    .label(label)
+                    .when(active, |b| b.primary())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.personality_tab.toggle_system_filter(sys);
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let mut karma_bar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(div().text_sm().font_bold().child(Label::new("カルマ:")));
+        for karma in PERSONALITY_KARMAS {
+            let active = karma_filter == Some(karma);
+            let label = if active {
+                format!("{karma} [適用]")
+            } else {
+                karma.to_owned()
+            };
+            karma_bar = karma_bar.child(
+                Button::new((ElementId::from("personality-karma"), karma))
+                    .label(label)
+                    .when(active, |b| b.primary())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.personality_tab.toggle_karma_filter(karma);
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let mut catalog_list = div()
+            .id("personality-catalog-scroll")
+            .max_h(px(320.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_1()
+            .rounded_md()
+            .border_1()
+            .border_color(pal.border)
+            .bg(pal.inner_bg);
+
+        if filtered_items.is_empty() {
+            catalog_list = catalog_list.child(
+                div()
+                    .p_3()
+                    .text_sm()
+                    .text_color(pal.muted)
+                    .child(Label::new("該当する性格キーワードがありません（0 件）。")),
+            );
+        } else {
+            for kw in &filtered_items {
+                let id = kw.id;
+                let already_assigned = current.iter().any(|c| c.id == id);
+                let is_candidate = selected_catalog_id == Some(id);
+                let drag_label = SharedString::from(format!("{} [{}]", kw.name, kw.keyword_type));
+                let payload = PersonalityDragPayload::CatalogItem {
+                    id,
+                    name: kw.name.clone(),
+                };
+                let mut item_row = div()
+                    .id(("personality-catalog-item", u64::try_from(id).unwrap_or(0)))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .p_2()
+                    .rounded_sm()
+                    .when(is_candidate, |d| d.border_2().border_color(pal.accent))
+                    .when(!is_candidate, |d| d.border_1().border_color(pal.border))
+                    .bg(pal.card_bg)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let _ = this.personality_tab.select_catalog_id(id);
+                        cx.notify();
+                    }));
+                if can_edit {
+                    item_row = item_row.on_drag(payload, move |_, _, _, cx| {
+                        cx.new(|_| PersonalityDragGhost {
+                            label: drag_label.clone(),
+                            high_contrast: hc,
+                        })
+                    });
+                }
+                item_row = item_row
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(div().font_bold().child(Label::new(kw.name.clone())))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(pal.muted)
+                                    .child(Label::new(format!(
+                                        "[{}] [{}]",
+                                        kw.keyword_type, kw.karma
+                                    ))),
+                            )
+                            .when(already_assigned, |d| {
+                                d.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(pal.status_normal)
+                                        .child(Label::new("[選択済み]")),
+                                )
+                            })
+                            .when(is_candidate, |d| {
+                                d.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(pal.accent)
+                                        .child(Label::new("[候補]")),
+                                )
+                            }),
+                    )
+                    .child(
+                        Button::new(("personality-catalog-add", u64::try_from(id).unwrap_or(0)))
+                            .label("追加")
+                            .disabled(
+                                !can_edit
+                                    || already_assigned
+                                    || current.len() >= MAX_PERSONALITY_SLOTS,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(ws) = &this.workspace {
+                                    ws.update(cx, |w, cx| {
+                                        let _ = this.personality_tab.add_keyword_by_id(w, id);
+                                        cx.notify();
+                                    });
+                                }
+                                cx.notify();
+                            })),
+                    );
+                catalog_list = catalog_list.child(item_row);
+            }
+        }
+
+        div()
+            .id("tab4-personalities-root")
+            .flex()
+            .flex_col()
+            .gap_3()
+            .on_drop(cx.listener(|this, payload: &PersonalityDragPayload, _, cx| {
+                if let Some(ws) = &this.workspace {
+                    ws.update(cx, |w, cx| {
+                        let _ = this.personality_tab.handle_drop(
+                            w,
+                            payload,
+                            PersonalityDropTarget::OutsideSlots,
+                        );
+                        cx.notify();
+                    });
+                }
+                cx.notify();
+            }))
+            .when_some(readonly_reason, |d, reason| {
+                d.child(
+                    div()
+                        .p_2()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(pal.status_warning)
+                        .text_color(pal.status_warning)
+                        .child(Label::new(format!("[読取専用] {reason}"))),
+                )
+            })
+            .when(composing, |d| {
+                d.child(
+                    div()
+                        .p_2()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(pal.status_warning)
+                        .text_color(pal.status_warning)
+                        .child(Label::new(
+                            "[IME 変換中] 変換を確定または取り消すまで追加・削除・並べ替えは抑止されます。",
+                        )),
+                )
+            })
+            .when_some(feedback, |d, (msg, is_err)| {
+                let color = if is_err {
+                    pal.status_uncertain
+                } else {
+                    pal.status_normal
+                };
+                let badge = if is_err { "[拒否]" } else { "[更新]" };
+                d.child(
+                    div()
+                        .p_2()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(color)
+                        .text_color(color)
+                        .child(Label::new(format!("{badge} {msg}"))),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(300.))
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .p_3()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(pal.border)
+                            .bg(pal.panel_bg)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(div().font_bold().child(Label::new(format!(
+                                        "選択済み性格キーワード（{}/{MAX_PERSONALITY_SLOTS} 枠）",
+                                        current.len()
+                                    ))))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .gap_1()
+                                            .child(
+                                                Button::new("personality-move-up")
+                                                    .label("上へ (Alt+Up)")
+                                                    .disabled(!can_move_up)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        if let Some(ws) = &this.workspace {
+                                                            ws.update(cx, |w, cx| {
+                                                                let _ = this
+                                                                    .personality_tab
+                                                                    .move_selected_up(w);
+                                                                cx.notify();
+                                                            });
+                                                        }
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                            .child(
+                                                Button::new("personality-move-down")
+                                                    .label("下へ (Alt+Down)")
+                                                    .disabled(!can_move_down)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        if let Some(ws) = &this.workspace {
+                                                            ws.update(cx, |w, cx| {
+                                                                let _ = this
+                                                                    .personality_tab
+                                                                    .move_selected_down(w);
+                                                                cx.notify();
+                                                            });
+                                                        }
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                            .child(
+                                                Button::new("personality-remove-selected")
+                                                    .label("選択枠を削除")
+                                                    .disabled(!can_remove)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        if let Some(slot) =
+                                                            this.personality_tab.selected_slot()
+                                                            && let Some(ws) = &this.workspace
+                                                        {
+                                                            ws.update(cx, |w, cx| {
+                                                                let _ = this
+                                                                    .personality_tab
+                                                                    .remove_slot(w, slot);
+                                                                cx.notify();
+                                                            });
+                                                        }
+                                                        cx.notify();
+                                                    })),
+                                            ),
+                                    ),
+                            )
+                            .child(slot_rows)
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(pal.muted)
+                                    .child(Label::new(
+                                        "先頭から連続格納されます。中間枠を削除すると後続枠を自動で詰めます。DnD が使えない環境でもボタン・Enter・Alt+Up/Down で完結します。",
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(340.))
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .p_3()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(pal.border)
+                            .bg(pal.panel_bg)
+                            .child(
+                                div()
+                                    .font_bold()
+                                    .child(Label::new(
+                                        "内蔵カタログ（150 件・自由入力不可）",
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div().flex_1().min_w(px(180.)).child(
+                                            Input::new(&self.personality_search_input)
+                                                .aria_label("性格キーワード検索"),
+                                        ),
+                                    )
+                                    .child(
+                                        Button::new("personality-clear-filters")
+                                            .label("絞り込み解除")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.personality_tab.clear_filters();
+                                                this.syncing_inputs = true;
+                                                this.personality_search_input.update(
+                                                    cx,
+                                                    |s, cx| s.set_value("", window, cx),
+                                                );
+                                                this.syncing_inputs = false;
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("personality-add-selected")
+                                            .label("選択中を追加 (Enter)")
+                                            .disabled(!can_add_selected)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if let Some(ws) = &this.workspace {
+                                                    ws.update(cx, |w, cx| {
+                                                        let _ = this
+                                                            .personality_tab
+                                                            .add_selected_catalog_keyword(w);
+                                                        cx.notify();
+                                                    });
+                                                }
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                            .child(system_bar)
+                            .child(karma_bar)
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(pal.muted)
+                                    .child(Label::new(format!(
+                                        "該当: {} / 150 件（検索・絞り込みは編集履歴を作りません）",
+                                        filtered_items.len()
+                                    ))),
+                            )
+                            .child(catalog_list),
+                    ),
+            )
+    }
 }
 
 impl Render for MainWindow {
@@ -1899,22 +2580,22 @@ impl Render for MainWindow {
         };
         let subtitle = if self.workspace.is_some() {
             if self.web_bridge.is_some() {
-                "Web 試作（端末内完結・外部送信なし：Tab 1〜2 編集・別名ダウンロード可／Tab 3〜6 は未接続）"
+                "Web 試作（端末内完結・外部送信なし：Tab 1・2・4 編集・別名ダウンロード可／Tab 3・5・6 は未接続）"
             } else {
-                "読込済み（Tab 1〜2 編集可／Tab 3〜6・保存・新規作成・Markdown 入出力は未接続）"
+                "読込済み（Tab 1・2・4 編集可／Tab 3・5・6・保存・新規作成・Markdown 入出力は未接続）"
             }
         } else if self.web_bridge.is_some() {
-            "Web 試作（未読込：「開く…」からローカル HTML シートを選択／外部送信なし・Tab 3〜6 は未接続）"
+            "Web 試作（未読込：「開く…」からローカル HTML シートを選択／外部送信なし・Tab 3・5・6 は未接続）"
         } else {
-            "未読込（「開く…」から HTML シートを選択してください／Tab 3〜6・保存・新規作成は未接続）"
+            "未読込（「開く…」から HTML シートを選択してください／Tab 3・5・6・保存・新規作成は未接続）"
         };
         let bottom_status = if let Some(notice) = &self.web_download_notice {
             notice.as_str()
         } else if self.workspace.is_some() {
             if self.web_bridge.is_some() {
-                "シート読込済み（Tab 1〜2 編集はブラウザ内完結。「別名で保存…」で別ファイルとしてダウンロード可。Tab 3〜6 は未接続）"
+                "シート読込済み（Tab 1・2・4 編集はブラウザ内完結。「別名で保存…」で別ファイルとしてダウンロード可。Tab 3・5・6 は未接続）"
             } else {
-                "シート読込済み（Tab 1〜2 のみ編集可。Tab 3〜6・保存・新規作成・Markdown 入出力は未接続）"
+                "シート読込済み（Tab 1・2・4 編集可。Tab 3・5・6・保存・新規作成・Markdown 入出力は未接続）"
             }
         } else {
             self.state.status_message()
@@ -2125,6 +2806,7 @@ impl Render for MainWindow {
         let tab_body: AnyElement = match active_tab {
             TabId::BasicInfo => self.render_basic_info_tab(pal, cx).into_any_element(),
             TabId::Status => self.render_status_tab(pal, cx).into_any_element(),
+            TabId::Personalities => self.render_personalities_tab(pal, cx).into_any_element(),
             _ => div()
                 .p_3()
                 .rounded_md()
@@ -2288,6 +2970,30 @@ impl Render for MainWindow {
                         let _ = w.redo();
                         cx.notify();
                     });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &MovePersonalityUp, _, cx| {
+                if this.state.active_tab() == TabId::Personalities
+                    && !this.is_any_input_composing(cx)
+                    && let Some(ws) = &this.workspace
+                {
+                    ws.update(cx, |w, cx| {
+                        let _ = this.personality_tab.move_selected_up(w);
+                        cx.notify();
+                    });
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &MovePersonalityDown, _, cx| {
+                if this.state.active_tab() == TabId::Personalities
+                    && !this.is_any_input_composing(cx)
+                    && let Some(ws) = &this.workspace
+                {
+                    ws.update(cx, |w, cx| {
+                        let _ = this.personality_tab.move_selected_down(w);
+                        cx.notify();
+                    });
+                    cx.notify();
                 }
             }))
             .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
@@ -2586,6 +3292,8 @@ mod tests {
             ("ctrl-shift-p", "g1_shell::ToggleProfileCompare"),
             ("ctrl-z", "g1_shell::UndoEdit"),
             ("ctrl-y", "g1_shell::RedoEdit"),
+            ("alt-up", "g1_shell::MovePersonalityUp"),
+            ("alt-down", "g1_shell::MovePersonalityDown"),
             ("alt-f4", "g1_shell::CloseWindow"),
             ("alt-1", "g1_shell::Tab1"),
             ("alt-2", "g1_shell::Tab2"),
@@ -3754,6 +4462,260 @@ mod tests {
         });
 
         assert!(completed.get(), "AUD-94/95 real-window test must complete");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[::core::prelude::v1::test]
+    fn g3b_05_keyboard_actions_dnd_themes_and_real_window_tab4() {
+        // 1. Always-on CI checks: Alt+Up / Alt+Down bindings, 3-theme palette tokens, and status badges.
+        let bindings = shell_keybindings();
+        for (key, action_name) in [
+            ("alt-up", "g1_shell::MovePersonalityUp"),
+            ("alt-down", "g1_shell::MovePersonalityDown"),
+        ] {
+            assert!(
+                bindings.iter().any(|b| {
+                    b.keystrokes().len() == 1
+                        && b.keystrokes()[0].inner() == &Keystroke::parse(key).unwrap()
+                        && b.action().name() == action_name
+                }),
+                "R4-G3b: {key} must bind to {action_name}"
+            );
+        }
+        assert!(TabId::Personalities.is_connected());
+        assert_eq!(TabId::Personalities.tab_bar_label(), "性格キーワード");
+        for theme in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::HighContrast] {
+            let pal = ThemePalette::for_theme(theme);
+            assert_ne!(pal.foreground, pal.card_bg);
+            assert_ne!(pal.accent, pal.panel_bg);
+            assert_eq!(pal.high_contrast, theme == ThemeMode::HighContrast);
+        }
+
+        // 2. Real Windows 11 GPUI window Tab 4 verification (IME search guard, Enter, Alt+Up/Down, CompareWindow sync).
+        if std::env::var_os("SAGA_SEEKER_RUN_REAL_GPUI_WINDOW").is_none() {
+            println!(
+                "[R4-G3B] CI_ONLY: keybinding, Tab 4 label, and 3-theme palette checks executed; real GPUI Tab 4 window checks skipped (SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1 unset). Manual 4-condition visual DPI and physical Japanese IME remain 未判定."
+            );
+            return;
+        }
+        let dir = temp_dir("g3b-05-real");
+        let store = SettingsStore::new(dir.join("settings-v3.ini"));
+        let empty_legacy = MockLegacyReader {
+            values: BTreeMap::new(),
+        };
+        let state = G1ShellState::load(&store, &empty_legacy, false);
+        let sheet_path = dir.join("g3b_05.html");
+        let html = Session::create_blank_sheet_html(
+            DEFAULT_MINIMAL_WEBP_ICON,
+            &NewSheetInputs {
+                character_id: "g3b-05".to_owned(),
+                exported_at: "2026-12-30T00:00:00.0000000Z".to_owned(),
+            },
+        )
+        .unwrap();
+        fs::write(&sheet_path, &html).unwrap();
+
+        let completed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let completed_ref = completed.clone();
+        let options = build_window_options(StartupDisplayMode::Windowed);
+
+        gpui_kit::application().run(move |cx| {
+            gpui_kit::init(cx);
+            bind_shell_keys(cx);
+            let ws_entity = cx.new(|_| {
+                SheetWorkspace::open_file(&sheet_path, ProcessSaveGate::new(), &WindowsSaveOps)
+                    .expect("open synthetic sheet")
+            });
+            let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| MainWindow::with_state(state, store, None, Some(ws_entity), window, cx))
+            });
+            cx.spawn(async move |cx| {
+                let (main_win, main_view) = opened.await.expect("open MainWindow");
+                let (kw1, kw2) = main_view.read_with(cx, |m, _| {
+                    let all = m.personality_tab.catalog().all();
+                    (all[0].clone(), all[1].clone())
+                });
+
+                // Switch to Tab 4 via Alt+4 and verify IME composition on search input blocks add/tab switch/close.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let fh = main_view.read(cx).focus_handle.clone();
+                        window.focus(&fh, cx);
+                        let ks = Keystroke::parse("alt-4").unwrap();
+                        window.dispatch_keystroke(ks.clone(), cx);
+                        window
+                            .dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: ks }), cx);
+                        assert_eq!(main_view.read(cx).state.active_tab(), TabId::Personalities);
+
+                        // Select kw1 candidate, start IME in search box, press Enter -> MUST NOT add!
+                        main_view.update(cx, |m, _| {
+                            assert!(m.personality_tab.select_catalog_id(kw1.id));
+                        });
+                        let search = main_view.read(cx).personality_search_input.clone();
+                        let sfh = search.read(cx).focus_handle(cx);
+                        window.focus(&sfh, cx);
+                        search.update(cx, |s, cx| {
+                            s.replace_and_mark_text_in_range(None, "へんかん", None, window, cx);
+                        });
+                        assert!(search.read(cx).is_composing());
+                    })
+                    .unwrap();
+
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let ws = main_view.read(cx).workspace.clone().unwrap();
+                        assert!(ws.read(cx).is_ime_composing());
+                        // Enter during IME composition must NOT add the selected catalog keyword.
+                        let ent = Keystroke::parse("enter").unwrap();
+                        window.dispatch_keystroke(ent.clone(), cx);
+                        window.dispatch_event(
+                            PlatformInput::KeyUp(KeyUpEvent { keystroke: ent }),
+                            cx,
+                        );
+                        assert_eq!(ws.read(cx).personalities().len(), 0);
+                        // Tab switch & close must be blocked while search IME is active.
+                        let ks = Keystroke::parse("alt-1").unwrap();
+                        window.dispatch_keystroke(ks.clone(), cx);
+                        window
+                            .dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: ks }), cx);
+                        assert_eq!(main_view.read(cx).state.active_tab(), TabId::Personalities);
+                        let allowed =
+                            main_view.update(cx, |m, cx| m.handle_os_close_request(window, cx));
+                        assert!(!allowed);
+                        // Commit search IME -> query updates, Session stays clean & 0 keywords!
+                        let search = main_view.read(cx).personality_search_input.clone();
+                        search.update(cx, |s, cx| {
+                            s.replace_text_in_range(None, &kw1.name, window, cx);
+                        });
+                    })
+                    .unwrap();
+
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let ws = main_view.read(cx).workspace.clone().unwrap();
+                        assert!(!ws.read(cx).is_ime_composing());
+                        assert!(!ws.read(cx).dirty());
+                        assert_eq!(ws.read(cx).personalities().len(), 0);
+                        // Add kw1 and kw2, select slot 1, dispatch real Alt+Up and Alt+Down!
+                        main_view.update(cx, |m, cx| {
+                            ws.update(cx, |w, cx| {
+                                m.personality_tab.add_keyword_by_id(w, kw1.id).unwrap();
+                                m.personality_tab.add_keyword_by_id(w, kw2.id).unwrap();
+                                m.personality_tab.select_slot(1);
+                                cx.notify();
+                            });
+                        });
+                        let fh = main_view.read(cx).focus_handle.clone();
+                        window.focus(&fh, cx);
+                        let up = Keystroke::parse("alt-up").unwrap();
+                        window.dispatch_keystroke(up.clone(), cx);
+                        window
+                            .dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: up }), cx);
+                        assert_eq!(
+                            ws.read(cx)
+                                .personalities()
+                                .iter()
+                                .map(|k| k.id)
+                                .collect::<Vec<_>>(),
+                            vec![kw2.id, kw1.id]
+                        );
+                        let down = Keystroke::parse("alt-down").unwrap();
+                        window.dispatch_keystroke(down.clone(), cx);
+                        window.dispatch_event(
+                            PlatformInput::KeyUp(KeyUpEvent { keystroke: down }),
+                            cx,
+                        );
+                        assert_eq!(
+                            ws.read(cx)
+                                .personalities()
+                                .iter()
+                                .map(|k| k.id)
+                                .collect::<Vec<_>>(),
+                            vec![kw1.id, kw2.id]
+                        );
+                        // Verify CompareWindow opens & syncs live personality summary without bumping generation.
+                        let gen_before_cmp = ws.read(cx).generation();
+                        main_view.update(cx, |m, cx| m.open_compare_window(cx));
+                        assert_eq!(ws.read(cx).generation(), gen_before_cmp);
+                    })
+                    .unwrap();
+
+                for _ in 0..20 {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(15))
+                        .await;
+                    if main_view.read_with(cx, |m, _| m.detached_compare.is_some()) {
+                        break;
+                    }
+                }
+                let ws_entity = main_view.read_with(cx, |m, _| m.workspace.clone().unwrap());
+                let summary =
+                    ws_entity.read_with(cx, |w, _| format_personality_summary(w.personalities()));
+                assert!(summary.contains("2/6 件"));
+                assert!(summary.contains(&kw1.name));
+                assert!(summary.contains(&kw2.name));
+                // Verify non-IME tab switch away (`alt-1`) and back (`alt-4`) preserves search query & input
+                // without mutating Session or bumping generation; also verify remove/Undo/Redo sync summary.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let gen_before_switch = ws_entity.read(cx).generation();
+                        let fh = main_view.read(cx).focus_handle.clone();
+                        window.focus(&fh, cx);
+                        for key in ["alt-1", "alt-4"] {
+                            let ks = Keystroke::parse(key).unwrap();
+                            window.dispatch_keystroke(ks.clone(), cx);
+                            window.dispatch_event(
+                                PlatformInput::KeyUp(KeyUpEvent { keystroke: ks }),
+                                cx,
+                            );
+                        }
+                        assert_eq!(main_view.read(cx).state.active_tab(), TabId::Personalities);
+                        assert_eq!(main_view.read(cx).personality_tab.query(), kw1.name);
+                        assert_eq!(
+                            main_view
+                                .read(cx)
+                                .personality_search_input
+                                .read(cx)
+                                .value()
+                                .as_ref(),
+                            kw1.name
+                        );
+                        assert_eq!(ws_entity.read(cx).generation(), gen_before_switch);
+
+                        // Removal -> Undo -> Redo live CompareWindow summary sync.
+                        main_view.update(cx, |m, cx| {
+                            ws_entity.update(cx, |w, cx| {
+                                m.personality_tab.remove_slot(w, 0).unwrap();
+                                assert!(
+                                    format_personality_summary(w.personalities())
+                                        .contains("1/6 件")
+                                );
+                                assert!(w.undo().unwrap());
+                                assert!(
+                                    format_personality_summary(w.personalities())
+                                        .contains("2/6 件")
+                                );
+                                assert!(w.redo().unwrap());
+                                assert!(
+                                    format_personality_summary(w.personalities())
+                                        .contains("1/6 件")
+                                );
+                                cx.notify();
+                            });
+                        });
+                        main_view.update(cx, |m, cx| m.close_detached_compare_window(cx));
+                    })
+                    .unwrap();
+                println!(
+                    "[R4-G3B] real-window Tab 4 IME guard + Alt+Up/Down + CompareWindow sync PASS"
+                );
+                completed_ref.set(true);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+
+        assert!(completed.get(), "R4-G3b real-window test must complete");
         let _ = fs::remove_dir_all(&dir);
     }
 }

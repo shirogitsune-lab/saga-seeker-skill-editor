@@ -15,7 +15,7 @@ use sheet_app::{
     AppError, ProcessSaveGate, RecoveredCheckpoint, RecoveryStore, SaveDestination, SaveFailure,
     SaveOps, SaveOutcome, Session, SessionGeneration,
 };
-use sheet_core::{ProfileField, SectionName, StatusField, StatusRank};
+use sheet_core::{PersonalityKeywordRecord, ProfileField, SectionName, StatusField, StatusRank};
 
 /// Display mode of the profile comparison view (R2 §4.5: starts `Hidden`, `Ctrl+Shift+P` toggles
 /// `InlineThreePane`, and the user can detach into a non-modal `DetachedWindow`).
@@ -47,6 +47,7 @@ pub enum ImeEditTarget {
     Name,
     NameReading,
     Profile(ProfileField),
+    PersonalitySearch,
 }
 
 /// Identifies which input control across `MainWindow` or `CompareWindow` owns an active IME lock.
@@ -56,6 +57,7 @@ pub enum ImeCompositionSource {
     MainNameReading,
     MainProfile,
     MainCompare,
+    MainPersonalitySearch,
     DetachedLeft,
     DetachedRight,
     ModelDirect,
@@ -208,6 +210,11 @@ impl SheetWorkspace {
         &self.session
     }
 
+    #[cfg(test)]
+    pub(crate) fn session_mut(&mut self) -> &mut Session {
+        &mut self.session
+    }
+
     pub fn generation(&self) -> SessionGeneration {
         self.session.generation()
     }
@@ -290,6 +297,26 @@ impl SheetWorkspace {
     pub fn is_status_editable(&self) -> bool {
         let sheet = self.session.verified_baseline().sheet();
         !sheet.whole_sheet_read_only() && sheet.is_section_editable(SectionName::Status)
+    }
+
+    pub fn is_personalities_editable(&self) -> bool {
+        let sheet = self.session.verified_baseline().sheet();
+        !sheet.whole_sheet_read_only() && sheet.is_section_editable(SectionName::Personalities)
+    }
+
+    pub fn personalities_readonly_reason(&self) -> Option<&'static str> {
+        let sheet = self.session.verified_baseline().sheet();
+        if sheet.whole_sheet_read_only() {
+            return Some("シート全体が読取専用のため性格キーワードを編集できません。");
+        }
+        if !sheet.is_section_editable(SectionName::Personalities) {
+            return Some("性格キーワード区画は読取専用のため編集できません。");
+        }
+        None
+    }
+
+    pub fn personalities(&self) -> &[PersonalityKeywordRecord] {
+        self.session.personalities()
     }
 
     /// Toggles inline 3-pane profile comparison (`Ctrl+Shift+P`).
@@ -519,6 +546,7 @@ impl SheetWorkspace {
             ImeEditTarget::Name => self.edit_name(committed_value),
             ImeEditTarget::NameReading => self.edit_name_reading(committed_value),
             ImeEditTarget::Profile(field) => self.edit_profile_field(field, committed_value),
+            ImeEditTarget::PersonalitySearch => Ok(()),
         }
     }
 
@@ -682,6 +710,28 @@ impl SheetWorkspace {
                 self.last_error = Some(EditorErrorNotice {
                     section: SectionName::Status,
                     message: format!("能力値を編集できません: {e}"),
+                });
+                Err(e)
+            }
+        }
+    }
+
+    pub fn set_personalities(
+        &mut self,
+        keywords: Vec<PersonalityKeywordRecord>,
+    ) -> Result<(), AppError> {
+        if self.ime_composing {
+            return Ok(());
+        }
+        match self.session.set_personalities(keywords) {
+            Ok(()) => {
+                self.last_error = None;
+                Ok(())
+            }
+            Err(e) => {
+                self.last_error = Some(EditorErrorNotice {
+                    section: SectionName::Personalities,
+                    message: format!("性格キーワードを編集できません: {e}"),
                 });
                 Err(e)
             }

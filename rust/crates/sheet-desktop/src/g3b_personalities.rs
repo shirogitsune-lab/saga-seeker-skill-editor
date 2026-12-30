@@ -73,6 +73,7 @@ pub struct PersonalityTabState {
     karma_filter: Option<&'static str>,
     selected_catalog_id: Option<i64>,
     selected_slot: Option<usize>,
+    ime_commit_enter_guard: bool,
     last_feedback: Option<(String, bool)>,
 }
 
@@ -86,6 +87,7 @@ impl PersonalityTabState {
             karma_filter: None,
             selected_catalog_id: None,
             selected_slot: None,
+            ime_commit_enter_guard: false,
             last_feedback: None,
         })
     }
@@ -96,7 +98,40 @@ impl PersonalityTabState {
         self.karma_filter = None;
         self.selected_catalog_id = None;
         self.selected_slot = None;
+        self.ime_commit_enter_guard = false;
         self.last_feedback = None;
+    }
+
+    pub fn mark_ime_commit_enter_guard(&mut self) {
+        self.ime_commit_enter_guard = true;
+    }
+
+    pub fn clear_ime_commit_enter_guard(&mut self) {
+        self.ime_commit_enter_guard = false;
+    }
+
+    /// Returns `true` once if the preceding `InputEvent::Change` came from committing an IME
+    /// composition, preventing the IME-confirm `Enter` from simultaneously adding a keyword.
+    pub fn consume_ime_commit_enter_guard(&mut self) -> bool {
+        if self.ime_commit_enter_guard {
+            self.ime_commit_enter_guard = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn reconcile_selected_catalog(&mut self) {
+        if let Some(id) = self.selected_catalog_id {
+            let visible = self
+                .catalog
+                .search(&self.query, self.system_filter, self.karma_filter)
+                .iter()
+                .any(|item| item.id == id);
+            if !visible {
+                self.selected_catalog_id = None;
+            }
+        }
     }
 
     pub fn catalog(&self) -> &PersonalityCatalog {
@@ -108,8 +143,11 @@ impl PersonalityTabState {
     }
 
     /// Updates the catalog search query. Never touches `Session`, Undo/Redo, or generation.
+    /// Clears any candidate that is no longer visible under the updated query.
     pub fn set_query(&mut self, query: impl Into<String>) {
         self.query = query.into();
+        self.ime_commit_enter_guard = false;
+        self.reconcile_selected_catalog();
     }
 
     pub const fn system_filter(&self) -> Option<&'static str> {
@@ -117,13 +155,15 @@ impl PersonalityTabState {
     }
 
     /// Independently toggles the system filter (`力` / `知恵` / `富` / `愛` / `法`).
-    /// Never modifies `karma_filter` or `Session`.
+    /// Never modifies `karma_filter` or `Session`. Clears hidden stale candidates.
     pub fn toggle_system_filter(&mut self, system: &'static str) {
         if self.system_filter == Some(system) {
             self.system_filter = None;
         } else {
             self.system_filter = Some(system);
         }
+        self.ime_commit_enter_guard = false;
+        self.reconcile_selected_catalog();
     }
 
     pub const fn karma_filter(&self) -> Option<&'static str> {
@@ -131,13 +171,15 @@ impl PersonalityTabState {
     }
 
     /// Independently toggles the karma filter (`美徳` / `中庸` / `悪徳`).
-    /// Never modifies `system_filter` or `Session`.
+    /// Never modifies `system_filter` or `Session`. Clears hidden stale candidates.
     pub fn toggle_karma_filter(&mut self, karma: &'static str) {
         if self.karma_filter == Some(karma) {
             self.karma_filter = None;
         } else {
             self.karma_filter = Some(karma);
         }
+        self.ime_commit_enter_guard = false;
+        self.reconcile_selected_catalog();
     }
 
     /// Clears search query and both filters without affecting selected sheet data or history.
@@ -145,7 +187,21 @@ impl PersonalityTabState {
         self.query.clear();
         self.system_filter = None;
         self.karma_filter = None;
+        self.ime_commit_enter_guard = false;
+        self.reconcile_selected_catalog();
         self.last_feedback = None;
+    }
+
+    /// Refuses clearing search/filters while IME composition is active so uncommitted preedit
+    /// text is never discarded unexpectedly (AUD-115).
+    pub fn clear_filters_guarded(&mut self, is_ime_composing: bool) -> Result<(), String> {
+        if is_ime_composing {
+            return Err(self.set_err(
+                "日本語 IME 変換中のため絞り込みを解除できません。変換を確定または取り消してください。",
+            ));
+        }
+        self.clear_filters();
+        Ok(())
     }
 
     /// Returns catalog entries matching the current search query and independent filters.
@@ -161,10 +217,58 @@ impl PersonalityTabState {
     pub fn select_catalog_id(&mut self, id: i64) -> bool {
         if self.catalog.get_by_id(id).is_some() {
             self.selected_catalog_id = Some(id);
+            self.ime_commit_enter_guard = false;
             true
         } else {
             false
         }
+    }
+
+    /// Returns the 0-based row index of the currently selected catalog candidate within
+    /// `filtered_items()`, used to scroll long lists into view (AUD-115).
+    pub fn selected_catalog_filtered_index(&self) -> Option<usize> {
+        let id = self.selected_catalog_id?;
+        self.filtered_items().iter().position(|item| item.id == id)
+    }
+
+    /// Moves catalog candidate selection forward inside `filtered_items()` without touching
+    /// `Session`, Undo/Redo, or `SessionGeneration`. Returns the new row index for scroll tracking.
+    pub fn select_next_catalog_item(&mut self) -> Option<usize> {
+        let items = self.filtered_items();
+        if items.is_empty() {
+            self.selected_catalog_id = None;
+            return None;
+        }
+        let next_idx = match self
+            .selected_catalog_id
+            .and_then(|id| items.iter().position(|item| item.id == id))
+        {
+            Some(idx) => (idx + 1).min(items.len() - 1),
+            None => 0,
+        };
+        self.selected_catalog_id = Some(items[next_idx].id);
+        self.ime_commit_enter_guard = false;
+        Some(next_idx)
+    }
+
+    /// Moves catalog candidate selection backward inside `filtered_items()` without touching
+    /// `Session`, Undo/Redo, or `SessionGeneration`. Returns the new row index for scroll tracking.
+    pub fn select_prev_catalog_item(&mut self) -> Option<usize> {
+        let items = self.filtered_items();
+        if items.is_empty() {
+            self.selected_catalog_id = None;
+            return None;
+        }
+        let prev_idx = match self
+            .selected_catalog_id
+            .and_then(|id| items.iter().position(|item| item.id == id))
+        {
+            Some(idx) => idx.saturating_sub(1),
+            None => items.len() - 1,
+        };
+        self.selected_catalog_id = Some(items[prev_idx].id);
+        self.ime_commit_enter_guard = false;
+        Some(prev_idx)
     }
 
     pub const fn selected_slot(&self) -> Option<usize> {
@@ -175,6 +279,56 @@ impl PersonalityTabState {
         if slot < MAX_PERSONALITY_SLOTS {
             self.selected_slot = Some(slot);
         }
+    }
+
+    /// Moves slot selection forward within populated contiguous slots (`0..populated_len`).
+    /// Never modifies `Session`, Undo/Redo, or `SessionGeneration`.
+    pub fn select_next_slot(&mut self, populated_len: usize) -> Option<usize> {
+        if populated_len == 0 {
+            self.selected_slot = None;
+            return None;
+        }
+        let next = match self.selected_slot {
+            Some(idx) if idx < populated_len => (idx + 1).min(populated_len - 1),
+            _ => 0,
+        };
+        self.selected_slot = Some(next);
+        Some(next)
+    }
+
+    /// Moves slot selection backward within populated contiguous slots (`0..populated_len`).
+    /// Never modifies `Session`, Undo/Redo, or `SessionGeneration`.
+    pub fn select_prev_slot(&mut self, populated_len: usize) -> Option<usize> {
+        if populated_len == 0 {
+            self.selected_slot = None;
+            return None;
+        }
+        let prev = match self.selected_slot {
+            Some(idx) if idx < populated_len => idx.saturating_sub(1),
+            _ => populated_len - 1,
+        };
+        self.selected_slot = Some(prev);
+        Some(prev)
+    }
+
+    /// Clamps or clears `selected_slot` after Undo/Redo/removal changes the populated count.
+    pub fn reconcile_selected_slot(&mut self, populated_len: usize) {
+        if populated_len == 0 {
+            self.selected_slot = None;
+        } else if let Some(slot) = self.selected_slot
+            && slot >= populated_len
+        {
+            self.selected_slot = Some(populated_len - 1);
+        }
+    }
+
+    /// Removes the currently selected populated slot via keyboard (`Delete`) or button.
+    pub fn remove_selected_slot(&mut self, ws: &mut SheetWorkspace) -> Result<(), String> {
+        self.check_editable_and_idle(ws)?;
+        let Some(slot) = self.selected_slot else {
+            return Err(self.set_err("削除できる性格キーワードが選択されていません。"));
+        };
+        self.remove_slot(ws, slot)
     }
 
     /// Returns `(message, is_error)` for the most recent Tab 4 operation or rejection.
@@ -278,17 +432,29 @@ impl PersonalityTabState {
                 "性格キーワードは最大 {MAX_PERSONALITY_SLOTS} 件までです。先に既存枠を削除してください。"
             )));
         }
-        let insert_pos = target_slot.min(next.len());
+        let prev_len = next.len();
+        let insert_pos = target_slot.min(prev_len);
         let name = record.name.clone();
         next.insert(insert_pos, record);
         ws.set_personalities(next)
             .map_err(|e| self.set_err(format!("性格キーワードの追加に失敗しました: {e}")))?;
         self.selected_slot = Some(insert_pos);
         self.selected_catalog_id = Some(id);
-        self.set_ok(format!(
-            "「{name}」を枠 {} に追加しました。",
-            insert_pos + 1
-        ));
+        let msg = if target_slot < prev_len {
+            format!(
+                "「{name}」を枠 {} に挿入しました（後続枠を後方へ移動）。",
+                insert_pos + 1
+            )
+        } else if target_slot > prev_len {
+            format!(
+                "空き枠 {} へのドロップを連続末尾の枠 {} に追加しました（「{name}」）。",
+                target_slot + 1,
+                insert_pos + 1
+            )
+        } else {
+            format!("「{name}」を枠 {} に追加しました。", insert_pos + 1)
+        };
+        self.set_ok(msg);
         Ok(())
     }
 
@@ -464,8 +630,27 @@ impl PersonalityTabState {
                 if target_slot >= MAX_PERSONALITY_SLOTS {
                     return Err(self.set_err("ドロップ先の枠番号が範囲外です（1〜6）。"));
                 }
-                let to = target_slot.min(current.len().saturating_sub(1));
-                self.move_slot(ws, *from, to)
+                let len = current.len();
+                let to = target_slot.min(len.saturating_sub(1));
+                let name = entry.name.clone();
+                self.move_slot(ws, *from, to)?;
+                if target_slot >= len {
+                    let msg = if *from == to {
+                        format!(
+                            "空き枠 {} へのドロップにより「{name}」を連続末尾の枠 {} に保持しました。",
+                            target_slot + 1,
+                            to + 1
+                        )
+                    } else {
+                        format!(
+                            "空き枠 {} へのドロップにより「{name}」を連続末尾の枠 {} へ移動しました。",
+                            target_slot + 1,
+                            to + 1
+                        )
+                    };
+                    self.set_ok(msg);
+                }
+                Ok(())
             }
         }
     }
@@ -1041,5 +1226,232 @@ mod tests {
         assert!(restored_summary.contains("1/6 件"));
         assert!(restored_summary.contains(&kw1.name));
         assert_eq!(restored.generation(), gen_after_restore);
+    }
+
+    #[test]
+    fn aud_115_keyboard_navigation_filter_reconcile_and_ime_enter_guard() {
+        let mut ws =
+            SheetWorkspace::open_bytes("aud115.html", blank_html("aud115"), ProcessSaveGate::new())
+                .unwrap();
+        let mut tab = PersonalityTabState::new().unwrap();
+        let gen0 = ws.generation();
+
+        // 1. Catalog Down/Up navigation across 150 items updates index for scroll tracking
+        //    without mutating SessionGeneration or dirty state.
+        assert_eq!(tab.select_next_catalog_item(), Some(0));
+        let first_id = tab.selected_catalog_id().unwrap();
+        for expected in 1..25 {
+            assert_eq!(tab.select_next_catalog_item(), Some(expected));
+        }
+        assert_eq!(tab.selected_catalog_filtered_index(), Some(24));
+        assert_eq!(tab.select_prev_catalog_item(), Some(23));
+        // Clamp at start.
+        assert!(tab.select_catalog_id(first_id));
+        assert_eq!(tab.select_prev_catalog_item(), Some(0));
+        assert_eq!(ws.generation(), gen0);
+        assert!(!ws.dirty());
+
+        // 2. Stale hidden candidate must be cleared when query/system/karma changes.
+        let target_kw = tab.catalog().get_by_id(first_id).unwrap().clone();
+        let other_system = PERSONALITY_SYSTEMS
+            .iter()
+            .copied()
+            .find(|&s| s != target_kw.keyword_type)
+            .unwrap();
+        tab.toggle_system_filter(other_system);
+        assert_eq!(
+            tab.selected_catalog_id(),
+            None,
+            "AUD-115: candidate hidden by system filter must be cleared"
+        );
+        assert!(tab.add_selected_catalog_keyword(&mut ws).is_err());
+
+        tab.clear_filters();
+        assert!(tab.select_catalog_id(first_id));
+        let other_karma = PERSONALITY_KARMAS
+            .iter()
+            .copied()
+            .find(|&k| k != target_kw.karma)
+            .unwrap();
+        tab.toggle_karma_filter(other_karma);
+        assert_eq!(
+            tab.selected_catalog_id(),
+            None,
+            "AUD-115: candidate hidden by karma filter must be cleared"
+        );
+        assert!(tab.add_selected_catalog_keyword(&mut ws).is_err());
+
+        tab.clear_filters();
+        assert!(tab.select_catalog_id(first_id));
+        tab.set_query("___ZERO_MATCH___");
+        assert!(tab.filtered_items().is_empty());
+        assert_eq!(tab.selected_catalog_id(), None);
+        assert_eq!(tab.select_next_catalog_item(), None);
+        assert_eq!(tab.select_prev_catalog_item(), None);
+        assert!(tab.add_selected_catalog_keyword(&mut ws).is_err());
+        assert_eq!(ws.generation(), gen0);
+
+        // 3. Clearing filters during IME composition is blocked to protect uncommitted preedit.
+        tab.set_query("へんかん");
+        assert!(tab.clear_filters_guarded(true).is_err());
+        assert_eq!(tab.query(), "へんかん");
+        assert!(tab.clear_filters_guarded(false).is_ok());
+        assert!(tab.query().is_empty());
+
+        // 4. IME-confirm Enter guard suppresses simultaneous add exactly once.
+        tab.mark_ime_commit_enter_guard();
+        assert!(tab.consume_ime_commit_enter_guard());
+        assert!(!tab.consume_ime_commit_enter_guard());
+        // Manual navigation clears any leftover guard so intentional Enter works.
+        tab.mark_ime_commit_enter_guard();
+        assert_eq!(tab.select_next_catalog_item(), Some(0));
+        assert!(!tab.consume_ime_commit_enter_guard());
+
+        // 5. Slot keyboard navigation + Delete removal + Undo/Redo reconcile.
+        let kw2 = tab.catalog().all()[1].clone();
+        tab.add_selected_catalog_keyword(&mut ws).unwrap();
+        tab.add_keyword_by_id(&mut ws, kw2.id).unwrap();
+        let gen_after_adds = ws.generation();
+        assert_eq!(tab.select_prev_slot(ws.personalities().len()), Some(0));
+        assert_eq!(tab.select_next_slot(ws.personalities().len()), Some(1));
+        assert_eq!(ws.generation(), gen_after_adds);
+        tab.remove_selected_slot(&mut ws).unwrap();
+        assert_eq!(ws.personalities().len(), 1);
+        tab.reconcile_selected_slot(0);
+        assert_eq!(tab.selected_slot(), None);
+        assert!(tab.remove_selected_slot(&mut ws).is_err());
+    }
+
+    #[test]
+    fn aud_117_dnd_occupied_insert_empty_append_and_rejection_contract() {
+        let mut ws =
+            SheetWorkspace::open_bytes("aud117.html", blank_html("aud117"), ProcessSaveGate::new())
+                .unwrap();
+        let mut tab = PersonalityTabState::new().unwrap();
+        let all = tab.catalog().all().to_vec();
+
+        // Start with 1 keyword [all[0]].
+        tab.add_keyword_by_id(&mut ws, all[0].id).unwrap();
+
+        // 1. Dropping onto trailing empty slot 4 (枠 5) appends contiguously at slot 1 (枠 2)
+        //    and explicitly notifies the user of the actual appended position.
+        tab.handle_drop(
+            &mut ws,
+            &PersonalityDragPayload::CatalogItem {
+                id: all[1].id,
+                name: all[1].name.clone(),
+            },
+            PersonalityDropTarget::Slot(4),
+        )
+        .unwrap();
+        assert_eq!(
+            ws.personalities().iter().map(|k| k.id).collect::<Vec<_>>(),
+            vec![all[0].id, all[1].id]
+        );
+        let (msg_append, is_err) = tab.last_feedback().unwrap();
+        assert!(!is_err);
+        assert!(msg_append.contains("空き枠 5"));
+        assert!(msg_append.contains("連続末尾の枠 2"));
+
+        // 2. Dropping onto occupied slot 0 (枠 1) inserts at slot 0 and shifts trailing items back.
+        tab.handle_drop(
+            &mut ws,
+            &PersonalityDragPayload::CatalogItem {
+                id: all[2].id,
+                name: all[2].name.clone(),
+            },
+            PersonalityDropTarget::Slot(0),
+        )
+        .unwrap();
+        assert_eq!(
+            ws.personalities().iter().map(|k| k.id).collect::<Vec<_>>(),
+            vec![all[2].id, all[0].id, all[1].id]
+        );
+        let (msg_insert, is_err) = tab.last_feedback().unwrap();
+        assert!(!is_err);
+        assert!(msg_insert.contains("枠 1 に挿入"));
+
+        // 3. Dragging SelectedSlot(0) onto trailing empty slot 5 moves to contiguous tail (枠 3).
+        tab.handle_drop(
+            &mut ws,
+            &PersonalityDragPayload::SelectedSlot {
+                slot_index: 0,
+                id: all[2].id,
+                name: all[2].name.clone(),
+            },
+            PersonalityDropTarget::Slot(5),
+        )
+        .unwrap();
+        assert_eq!(
+            ws.personalities().iter().map(|k| k.id).collect::<Vec<_>>(),
+            vec![all[0].id, all[1].id, all[2].id]
+        );
+        let (msg_move, is_err) = tab.last_feedback().unwrap();
+        assert!(!is_err);
+        assert!(msg_move.contains("空き枠 6"));
+        assert!(msg_move.contains("連続末尾の枠 3"));
+
+        // 4. Rejections leave Draft, history, and generation strictly unchanged.
+        let snap_ids: Vec<i64> = ws.personalities().iter().map(|k| k.id).collect();
+        let snap_gen = ws.generation();
+        let snap_html = ws.render_draft_bytes().unwrap();
+
+        assert!(
+            tab.apply_slot_array(
+                &mut ws,
+                [Some(all[0].id), None, Some(all[1].id), None, None, None],
+            )
+            .is_err()
+        );
+        assert!(
+            tab.handle_drop(
+                &mut ws,
+                &PersonalityDragPayload::CatalogItem {
+                    id: all[3].id,
+                    name: all[3].name.clone(),
+                },
+                PersonalityDropTarget::Slot(6),
+            )
+            .is_err()
+        );
+        assert!(
+            tab.handle_drop(
+                &mut ws,
+                &PersonalityDragPayload::CatalogItem {
+                    id: all[3].id,
+                    name: all[3].name.clone(),
+                },
+                PersonalityDropTarget::OutsideSlots,
+            )
+            .is_err()
+        );
+        assert!(
+            tab.handle_drop(
+                &mut ws,
+                &PersonalityDragPayload::Invalid {
+                    reason: "壊れたペイロード".to_owned(),
+                },
+                PersonalityDropTarget::Slot(0),
+            )
+            .is_err()
+        );
+        assert!(
+            tab.handle_drop(
+                &mut ws,
+                &PersonalityDragPayload::SelectedSlot {
+                    slot_index: 0,
+                    id: all[9].id,
+                    name: all[9].name.clone(),
+                },
+                PersonalityDropTarget::Slot(1),
+            )
+            .is_err()
+        );
+        assert_eq!(
+            ws.personalities().iter().map(|k| k.id).collect::<Vec<_>>(),
+            snap_ids
+        );
+        assert_eq!(ws.generation(), snap_gen);
+        assert_eq!(ws.render_draft_bytes().unwrap(), snap_html);
     }
 }

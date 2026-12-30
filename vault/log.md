@@ -1,3 +1,11 @@
+## 2026-12-30
+
+- **r4-g3a-formal-pass-perf-ci-01-done-doc-01** | 基点 `139885df5860d11916cb86b7704709aac0503a2c`（PR 検証用 SHA `87ba4069fee9fc8c5a34f9caab32168abbc1d6b3`）の独立再監査結果・`R4-G3a` 正式合格・`PERF-CI-01` 完了・`DOC-01`（`AGENTS.md`）反映、`R4-G3b` 開始
+  - **対象 CI**: [Rust Product push #55 `52543102863`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52543102863)（Wasm `7m02s`）・[PR #56 `52543119159`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52543119159)（Wasm `5m38s`）・[Python CI #118 `52543119104`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52543119104)。
+  - **確定判定**: `AUD-106`〜`AUD-114` 全件正式合格、**`R4-G3a` 正式合格**、**`PERF-CI-01` 目標達成・完了**（`registry`/`deps-target` 命中、復元 `899,560,057 B` / `899,986,686 B`、導入前比約 54.2% / 66.6% 短縮、未命中比約 31.6% / 52.9% 短縮。恒久保証ではない）、**`R4-G3b` 開発者承認済み・本格実装開始**、`R4-G3c` 以降未承認・保留。
+  - **確認実績**: Rust 112/112（必須 109＋doctest 3、R4-G3a 必須 16）、`verify_rust_test_results.py` 自己試験 58/58、変異 4/4 killed、Python 3.11・3.13 各 498 件成功、Chrome 17/Edge 17/Firefox 16、`cargo-audit` 0 脆弱性/5 警告、`cargo-deny` 成功、ZIP 6/6・内部 34/34 SHA-256 一致、`AUD-113`/`114` 個別欠落検出 push/PR 計 4/4。
+  - **`DOC-01`**: `AGENTS.md` の旧工程状態（R4-G2 停止表記）を最新正本参照および現承認状態（`R4-G3a` 合格・`R4-G3b` 承認・`R4-G3c+` 未承認）へ同期（ガバナンス規則は無変更）。
+
 ## 2026-12-29
 
 - **aud-113-114-local-fix-and-perf-ci-01-summary** | `AUD-113`・`AUD-114` の修正前再現・セッション内部一時 `slot_uid` 追跡による修正・必須試験登録、`PERF-CI-01` Job Summary `hit`/`miss`/`unknown` 表示改善

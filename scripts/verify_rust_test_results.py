@@ -167,6 +167,13 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "aud_113_post_save_undo_reorder_all_24_permutations_and_repair_guard",
         "aud_114_post_save_undo_duplicate_semantic_reorder_preserves_unknown_fields",
     ),
+    "R4-G3B": (
+        "g3b_personalities::tests::g3b_01_catalog_filters_search_and_contiguous_edit_flow",
+        "g3b_personalities::tests::g3b_02_bounds_duplicates_invalid_drops_and_invariance",
+        "g3b_personalities::tests::g3b_03_readonly_isolation_unknown_skill_and_byte_preservation",
+        "g3b_personalities::tests::g3b_04_ime_search_guard_and_compare_window_sync",
+        "tests::g3b_05_keyboard_actions_dnd_themes_and_real_window_tab4",
+    ),
 }
 
 S1_GROUPS = ("S1-01", "S1-02", "S1-03", "S1-04", "S1-05", "S1-06", "S1-07")
@@ -189,7 +196,7 @@ S2_GROUPS = (
 S3_GROUPS = ("S3-01", "S3-03", "S3-04", "S3-05", "S3-06", "S3-07", "S3-08", "S3-09")
 S4_GROUPS = ("S4-01", "S4-02", "S4-03", "S4-04", "S4-05")
 S5_GROUPS = ("S5-01", "S5-02", "S5-03")
-R4_GROUPS = ("R4-INIT", "R4-G1", "R4-G2", "V3-NR", "R4-G3-INIT", "R4-G3A")
+R4_GROUPS = ("R4-INIT", "R4-G1", "R4-G2", "V3-NR", "R4-G3-INIT", "R4-G3A", "R4-G3B")
 
 REQUIRED_COMPILE_FAIL_DOCTESTS = 3
 DOCTEST_COMPILE_FAIL_RE = re.compile(
@@ -460,6 +467,11 @@ def run_self_test() -> int:
         ("aud_110_post_save_undo_redo_recovery_roundtrip_and_meta_sync", "R4-G3A"),
         ("aud_113_post_save_undo_reorder_all_24_permutations_and_repair_guard", "R4-G3A"),
         ("aud_114_post_save_undo_duplicate_semantic_reorder_preserves_unknown_fields", "R4-G3A"),
+        ("g3b_01_catalog_filters_search_and_contiguous_edit_flow", "R4-G3B"),
+        ("g3b_02_bounds_duplicates_invalid_drops_and_invariance", "R4-G3B"),
+        ("g3b_03_readonly_isolation_unknown_skill_and_byte_preservation", "R4-G3B"),
+        ("g3b_04_ime_search_guard_and_compare_window_sync", "R4-G3B"),
+        ("g3b_05_keyboard_actions_dnd_themes_and_real_window_tab4", "R4-G3B"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -468,7 +480,7 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (58/58 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (63/63 cases passed)")
     return 0
 
 

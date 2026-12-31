@@ -1514,7 +1514,7 @@ mod tests {
         scroll: &ScrollHandle,
         ix: usize,
         label: &str,
-    ) -> Result<(Bounds<Pixels>, Bounds<Pixels>, Point<Pixels>), String> {
+    ) -> Result<Point<Pixels>, String> {
         let count = scroll.children_count();
         if count <= ix {
             return Err(format!(
@@ -1564,7 +1564,7 @@ mod tests {
             vis_bottom,
             scroll.max_offset().y
         );
-        Ok((viewport, item, off))
+        Ok(off)
     }
 
     #[::core::prelude::v1::test]
@@ -1657,7 +1657,7 @@ mod tests {
                     })
                     .unwrap();
                 pump_frame(&main_win, cx).await;
-                let (_, _, off15) = check_row_visible(&scroll, 15, "down-to-row-15").unwrap();
+                let off15 = check_row_visible(&scroll, 15, "down-to-row-15").unwrap();
                 assert!(off15.y < px(0.), "expected downward scroll offset < 0, got {}", off15.y);
 
                 // (c) Move to 150th item (index 149).
@@ -1676,7 +1676,7 @@ mod tests {
                     })
                     .unwrap();
                 pump_frame(&main_win, cx).await;
-                let (_, _, off149) = check_row_visible(&scroll, 149, "down-to-row-149").unwrap();
+                let off149 = check_row_visible(&scroll, 149, "down-to-row-149").unwrap();
                 assert!(
                     off149.y < off15.y,
                     "expected row 149 offset ({}) < row 15 offset ({})",
@@ -1717,7 +1717,7 @@ mod tests {
                     })
                     .unwrap();
                 pump_frame(&main_win, cx).await;
-                let (_, _, off0) = check_row_visible(&scroll, 0, "up-to-row-0").unwrap();
+                let off0 = check_row_visible(&scroll, 0, "up-to-row-0").unwrap();
                 // ScrollStrategy::FirstVisible aligns item[0].top() to viewport.top();
                 // catalog_list has p_1 (4px) + border_1/border_2 (1-2px), so offset.y is -5px..-6px.
                 assert!(

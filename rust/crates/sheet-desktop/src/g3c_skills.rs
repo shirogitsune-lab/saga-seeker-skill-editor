@@ -1297,7 +1297,7 @@ mod tests {
         );
 
         // Apply Original edit with special characters.
-        assert_eq!(state.apply_selected_detail(&mut ws).unwrap(), true);
+        assert!(state.apply_selected_detail(&mut ws).unwrap());
         assert!(state.row_summary(&ws, 1).unwrap().changed);
         assert!(!state.row_summary(&ws, 1).unwrap().has_uncommitted_draft);
         assert_eq!(ws.skills()[1].name.as_deref(), Some("編集中<>&\"'"));
@@ -1305,12 +1305,12 @@ mod tests {
         // Populate EmptySlot (index 3) and two contiguous vacant slots (4, 5).
         assert!(state.select_slot(3, &ws));
         state.update_detail_draft(3, "空枠埋め", "説明3", &ws);
-        assert_eq!(state.apply_selected_detail(&mut ws).unwrap(), true);
+        assert!(state.apply_selected_detail(&mut ws).unwrap());
         assert_eq!(ws.skills()[3].name.as_deref(), Some("空枠埋め"));
 
         assert!(state.select_slot(4, &ws));
         state.update_detail_draft(4, "新規1", "説明4", &ws);
-        assert_eq!(state.apply_selected_detail(&mut ws).unwrap(), true);
+        assert!(state.apply_selected_detail(&mut ws).unwrap());
         assert_eq!(ws.skills().len(), 5);
         assert_eq!(
             state.row_summary(&ws, 5).unwrap().category,
@@ -1319,7 +1319,7 @@ mod tests {
 
         assert!(state.select_slot(5, &ws));
         state.update_detail_draft(5, "新規2", "説明5", &ws);
-        assert_eq!(state.apply_selected_detail(&mut ws).unwrap(), true);
+        assert!(state.apply_selected_detail(&mut ws).unwrap());
         assert_eq!(ws.skills().len(), 6);
 
         // Rendered HTML round-trips special characters safely inside script#character-sheet-data.
@@ -1404,12 +1404,12 @@ mod tests {
 
         // Editing pending default with CRLF-normalized identical text keeps Default classification.
         state.update_detail_draft(4, &def2.name, def2.description.replace('\n', "\r\n"), &ws);
-        assert_eq!(state.apply_selected_detail(&mut ws).unwrap(), true);
+        assert!(state.apply_selected_detail(&mut ws).unwrap());
         assert_eq!(ws.skills()[4].kind, SkillKind::Default);
 
         // Editing pending default text converts to Original without 2-step confirmation.
         state.update_detail_draft(4, "仮適用から改変", "独自説明", &ws);
-        assert_eq!(state.apply_selected_detail(&mut ws).unwrap(), true);
+        assert!(state.apply_selected_detail(&mut ws).unwrap());
         assert_eq!(ws.skills()[4].kind, SkillKind::Original);
         assert_eq!(
             state.row_summary(&ws, 4).unwrap().category,
@@ -1461,7 +1461,7 @@ mod tests {
         assert!(state.confirm_protected_replace_step2(&mut ws).is_err());
 
         // Step 1 cancel leaves state untouched.
-        assert_eq!(state.toggle_advanced_replace(&ws).unwrap(), true);
+        assert!(state.toggle_advanced_replace(&ws).unwrap());
         assert!(state.begin_protected_replace_step1(&ws).is_ok());
         state.cancel_protected_replace();
         assert_eq!(ws.skills()[0].kind, SkillKind::Default);
@@ -1482,7 +1482,7 @@ mod tests {
 
         // Full 2-step Inherit confirmation converts Default -> Original with new skN ID.
         assert!(state.select_slot(0, &ws));
-        assert_eq!(state.toggle_advanced_replace(&ws).unwrap(), true);
+        assert!(state.toggle_advanced_replace(&ws).unwrap());
         assert!(state.begin_protected_replace_step1(&ws).is_ok());
         let orig_def_name = ws.skills()[0].name.clone().unwrap();
         let (n_inh, d_inh) = state
@@ -1499,7 +1499,7 @@ mod tests {
         assert!(state.select_slot(2, &ws));
         state.update_detail_draft(2, "修復後技", "修復説明", &ws);
         // First apply opens consent without mutating Session.
-        assert_eq!(state.apply_selected_detail(&mut ws).unwrap(), false);
+        assert!(!state.apply_selected_detail(&mut ws).unwrap());
         assert_eq!(ws.skills()[2].kind, SkillKind::OriginalNeedsIdRepair);
         assert!(matches!(
             state.id_repair_consent(),
@@ -1509,7 +1509,7 @@ mod tests {
         assert_eq!(ws.skills()[2].kind, SkillKind::OriginalNeedsIdRepair);
 
         // Confirm repair -> save -> Undo MUST fail with AUD-72 Japanese guidance!
-        assert_eq!(state.apply_selected_detail(&mut ws).unwrap(), false);
+        assert!(!state.apply_selected_detail(&mut ws).unwrap());
         assert!(state.confirm_id_repair(&mut ws).is_ok());
         assert_eq!(ws.skills()[2].kind, SkillKind::Original);
         assert!(ws.skills()[2].id.as_deref().unwrap().starts_with("sk"));
@@ -1555,7 +1555,7 @@ mod tests {
         let saved_txt = String::from_utf8(fs::read(&saved_dup).unwrap()).unwrap();
         assert!(saved_txt.find("BETA").unwrap() < saved_txt.find("ALPHA").unwrap());
 
-        assert_eq!(ws.undo().unwrap(), true);
+        assert!(ws.undo().unwrap());
         let undone_txt = String::from_utf8(ws.render_draft_bytes().unwrap()).unwrap();
         assert!(undone_txt.find("ALPHA").unwrap() < undone_txt.find("BETA").unwrap());
 
@@ -1569,7 +1569,7 @@ mod tests {
             recovered_ws.render_draft_bytes().unwrap(),
             ws.render_draft_bytes().unwrap()
         );
-        assert_eq!(ws.redo().unwrap(), true);
+        assert!(ws.redo().unwrap());
         let redone_txt = String::from_utf8(ws.render_draft_bytes().unwrap()).unwrap();
         assert!(redone_txt.find("BETA").unwrap() < redone_txt.find("ALPHA").unwrap());
 
@@ -1680,7 +1680,7 @@ mod tests {
         assert!(state.delete_selected_skill(&mut ws).is_err());
         assert!(state.move_selected_skill_up(&mut ws).is_err());
         assert!(state.apply_selected_detail(&mut ws).is_err());
-        assert_eq!(state.undo_blocked_check(&mut ws), false);
+        assert!(!state.undo_blocked_check(&mut ws));
         assert_eq!(ws.generation(), gen0);
 
         // End composition -> mark IME commit Enter guard -> first Enter suppressed, second applies.

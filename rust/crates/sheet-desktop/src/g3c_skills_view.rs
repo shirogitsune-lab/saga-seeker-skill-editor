@@ -1890,7 +1890,7 @@ mod tests {
                     v.skill_tab
                         .update_detail_draft(2, "修復済み", "説明", ws.read(cx));
                     ws.update(cx, |w, _| {
-                        assert_eq!(v.skill_tab.apply_selected_detail(w).unwrap(), false);
+                        assert!(!v.skill_tab.apply_selected_detail(w).unwrap());
                         assert!(matches!(
                             v.skill_tab.id_repair_consent(),
                             IdRepairConsentFlow::AwaitingConsent { slot_index: 2, .. }
@@ -1900,7 +1900,7 @@ mod tests {
                             w.skills()[2].kind,
                             sheet_core::SkillKind::OriginalNeedsIdRepair
                         );
-                        assert_eq!(v.skill_tab.apply_selected_detail(w).unwrap(), false);
+                        assert!(!v.skill_tab.apply_selected_detail(w).unwrap());
                         assert!(v.skill_tab.confirm_id_repair(w).is_ok());
                         assert_eq!(w.skills()[2].kind, sheet_core::SkillKind::Original);
                         w.save_as(

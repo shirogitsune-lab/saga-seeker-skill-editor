@@ -1,5 +1,5 @@
 ---
-title: "AUD-01〜127 全体台帳"
+title: "AUD-01〜129 全体台帳"
 type: concept
 status: active
 generated: 2026-12-26
@@ -15,9 +15,9 @@ sources:
     resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/135d070"
 ---
 
-# AUD-01〜127 全体台帳
+# AUD-01〜129 全体台帳
 
-確認日: 2026-12-31（R4-G2 正式合格基点 `022bb07`・R4-G3a 正式合格基点 `139885d`・R4-G3b 正式合格基点 `5212645`・最新独立再監査基点 `b66f160f240b0ad37b294bab6afc26ab477debe5`、**`AUD-119`（通常編集 UID 追従）・`AUD-120`〜`124` 合格［`AUD-123` 物理 IME は `未判定`］・`R4-G3c` 部分合格継続・`AUD-125`〜`127` ローカル修正済み（`a6d84a9`、CI・GPT 独立再監査待ち／未正式合格）**）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
+確認日: 2026-12-31（R4-G2 正式合格基点 `022bb07`・R4-G3a 正式合格基点 `139885d`・R4-G3b 正式合格基点 `5212645`・最新独立再監査基点 `758220ba584bf425ec3ac66e10afb45826688d7a`、**`AUD-125`・`126`・`127` 合格・`R4-G3c` 部分合格継続・`R4-G3d` 未着手/未承認維持・`AUD-128`・`129` ローカル修正済み（`2c0d960`、CI・GPT 独立再監査待ち／未正式合格）**）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
 
 ## 監査フェーズ別サマリー
 
@@ -81,9 +81,11 @@ sources:
 | `AUD-122` | ID 修復同意と入力内容の不一致（高・R4-G3c）: 同意待ち中に詳細入力が変更された場合に古い `draft_name`/`draft_description` を確定する可能性 | `a9cb346`・`b66f160`、`rust/crates/sheet-desktop/src/{g3c_skills.rs,g3c_skills_view.rs}` | **独立監査合格（`b66f160`、CI #65/#66）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
 | `AUD-123` | IME 変換中の入力ウィジェット維持（中〜高・R4-G3c）: `can_edit_detail` が `!composing` を含み、変換中の再描画で `Input`/`Textarea` が外れる可能性 | `a9cb346`・`b66f160`、`rust/crates/sheet-desktop/src/{g3c_skills.rs,g3c_skills_view.rs}` | **実装・試験構造は独立監査合格（`b66f160`）。物理 IME は `未判定` 維持** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
 | `AUD-124` | GUI イベント経由試験の補強（中・R4-G3c）: `g3c_07`/`08` の内部メソッド直接呼出し置換および先頭から追従無効化＋実 `down` キー配送による真のスクロール否定対照 | `a9cb346`・`b66f160`、`rust/crates/sheet-desktop/src/g3c_skills_view.rs`・`scripts/verify_rust_test_results.py` | **独立監査合格（`b66f160`、CI #65/#66。欠落否定 12/12 検出）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
-| `AUD-125` | 保護済みデフォルト置換対象の同一性（高・R4-G3c 阻止事項）: `ProtectedReplaceFlow` が `slot_index` 依存で、Undo/Redo で別 `Default` が同位置へ来た際に旧確認が流用される不具合 | `a6d84a9`、`rust/crates/sheet-desktop/src/{g3c_skills.rs,g3c_skills_view.rs}`・`scripts/verify_rust_test_results.py` | **ローカル修正・検証済み（`a6d84a9`、CI・GPT 独立再監査待ち／未正式合格）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
-| `AUD-126` | 保護置換 2 段階目入力内容の消失（中〜高・R4-G3c 阻止事項）: `Step2FinalConfirm` の入力内容が `clear_transient_confirmations` 等で暗黙破棄される不具合、および 1180×800 での下部ボタン切れ（`y=944px`） | `a6d84a9`、`rust/crates/sheet-desktop/src/{g3c_skills.rs,g3c_skills_view.rs}`・`scripts/verify_rust_test_results.py` | **ローカル修正・検証済み（`a6d84a9`、CI・GPT 独立再監査待ち／未正式合格）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
-| `AUD-127` | Knowledge Compiler 監査索引の同期（低・文書管理）: `vault/wiki/audits/index.md` 等の管理範囲・リンク表示が `AUD-118`（一部 `105`）のままだった差異 | 本コミット、`vault/{index.md,log.md}`・`vault/wiki/{index.md,audits/index.md,audits/audit-overview.md,testing/test-and-ci-matrix.md,roadmap/migration-status-and-r3-s1.md}` | **ローカル同期済み（CI・GPT 独立再監査待ち／未正式合格）** | `vault/wiki/audits/index.md` |
+| `AUD-125` | 保護済みデフォルト置換対象の同一性（高・R4-G3c 阻止事項）: `ProtectedReplaceFlow` が `slot_index` 依存で、Undo/Redo で別 `Default` が同位置へ来た際に旧確認が流用される不具合 | `a6d84a9`・`758220b`、`rust/crates/sheet-desktop/src/{g3c_skills.rs,g3c_skills_view.rs}`・`scripts/verify_rust_test_results.py` | **独立監査合格（`758220b`、CI #67 `52892496554` / #68 `52892503712`）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-126` | 保護置換 2 段階目入力内容の消失（中〜高・R4-G3c 阻止事項）: `Step2FinalConfirm` の入力内容が `clear_transient_confirmations` 等で暗黙破棄される不具合、および 1180×800 での下部ボタン切れ（`y=944px`） | `a6d84a9`・`758220b`、`rust/crates/sheet-desktop/src/{g3c_skills.rs,g3c_skills_view.rs}`・`scripts/verify_rust_test_results.py` | **独立監査合格（`758220b`、CI #67 `52892496554` / #68 `52892503712`）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-127` | Knowledge Compiler 監査索引の同期（低・文書管理）: `vault/wiki/audits/index.md` 等の管理範囲・リンク表示が `AUD-118`（一部 `105`）のままだった差異 | `758220b`、`vault/{index.md,log.md}`・`vault/wiki/{index.md,audits/index.md,audits/audit-overview.md,testing/test-and-ci-matrix.md,roadmap/migration-status-and-r3-s1.md}` | **独立監査合格（`758220b`、CI #67 `52892496554` / #68 `52892503712`）** | `vault/wiki/audits/index.md` |
+| `AUD-128` | 同一 UID の種別/`is_pending` 変化と未反映入力の競合（中〜高・R4-G3c 阻止事項）: 保護置換 `Default -> Original`（同 UID）後の未反映編集を残した Undo、および Redo による編集不可種別遷移を `guard_undo/redo_for_uncommitted` が素通しし、再置換・読取専用表示と Session 乖離の恐れ | `2c0d960`、`rust/crates/sheet-app/src/{lib.rs,session.rs}`・`rust/crates/sheet-desktop/src/{g2_editor.rs,g3c_skills.rs,g3c_skills_view.rs}`・`scripts/verify_rust_test_results.py` | **ローカル修正・検証済み（`2c0d960`、push 後 CI・GPT 独立再監査待ち／未正式合格）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-129` | 正本内部の工程状態の同期（低・文書管理）: `r4-g3-plan-and-matrix.md`（12/54/91/96 行目等）および関連 Vault ノートに残っていた旧基点・旧状態記述の同期 | 本コミット、`docs/HANDOFF.md`・`docs/rust-migration/{README.md,r4-g3-plan-and-matrix.md,v3-wasm-plan-and-report.md}`・`vault/{index.md,log.md}`・`vault/wiki/{index.md,audits/index.md,audits/audit-overview.md,testing/test-and-ci-matrix.md,roadmap/migration-status-and-r3-s1.md}` | **ローカル同期済み（push 後 CI・GPT 独立再監査待ち／未正式合格）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
 
 ## 公開根拠が残る初期監査（AUD-01〜33）の要点
 

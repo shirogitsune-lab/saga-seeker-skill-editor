@@ -195,6 +195,9 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "g3c_skills::tests::aud_122_id_repair_consent_invalidates_on_change_and_matches_committed_values",
         "g3c_skills_view::tests::aud_123_real_window_ime_inputs_stay_mounted_across_rerender",
         "g3c_skills_view::tests::aud_124_real_window_gui_event_buttons_and_true_scroll_negative_control",
+        "g3c_skills::tests::aud_125_protected_replace_target_uid_and_content_identity_guard",
+        "g3c_skills::tests::aud_126_protected_replace_step2_draft_preserved_against_competing_ops",
+        "g3c_skills_view::tests::aud_125_126_real_window_protected_replace_gui_events_and_compare_undo",
     ),
 }
 
@@ -514,6 +517,9 @@ def run_self_test() -> int:
         ("aud_122_id_repair_consent_invalidates_on_change_and_matches_committed_values", "R4-G3C"),
         ("aud_123_real_window_ime_inputs_stay_mounted_across_rerender", "R4-G3C"),
         ("aud_124_real_window_gui_event_buttons_and_true_scroll_negative_control", "R4-G3C"),
+        ("aud_125_protected_replace_target_uid_and_content_identity_guard", "R4-G3C"),
+        ("aud_126_protected_replace_step2_draft_preserved_against_competing_ops", "R4-G3C"),
+        ("aud_125_126_real_window_protected_replace_gui_events_and_compare_undo", "R4-G3C"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -522,7 +528,7 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (83/83 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (86/86 cases passed)")
     return 0
 
 

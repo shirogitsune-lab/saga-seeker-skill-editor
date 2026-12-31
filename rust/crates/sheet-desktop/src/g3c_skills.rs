@@ -100,6 +100,57 @@ pub enum ProtectedReplaceMode {
     InheritNameAndDescription,
 }
 
+/// Immutable identity snapshot of the saved protected `Default` skill captured when entering
+/// the 2-step replacement flow (AUD-125). Prevents a stale confirmation from ever applying to a
+/// different skill that moved into the same slot index or changed content/kind/pending state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProtectedReplaceTarget {
+    pub slot_index: usize,
+    pub slot_uid: u64,
+    pub skill_id: Option<String>,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub skill_type: Option<String>,
+    pub key: Option<String>,
+}
+
+impl ProtectedReplaceTarget {
+    /// Captures identity + exact semantic content if `slot_index` is currently a saved protected
+    /// `Default` skill (not pending, with an ephemeral `slot_uid`).
+    pub fn capture(ws: &SheetWorkspace, slot_index: usize) -> Option<Self> {
+        let snap = ws.skills().get(slot_index)?;
+        if snap.kind != SkillKind::Default || ws.pending_default_skill(slot_index).is_some() {
+            return None;
+        }
+        let slot_uid = ws.skill_slot_uid(slot_index)?;
+        Some(Self {
+            slot_index,
+            slot_uid,
+            skill_id: snap.id.clone(),
+            name: snap.name.clone(),
+            description: snap.description.clone(),
+            skill_type: snap.skill_type.clone(),
+            key: snap.key.clone(),
+        })
+    }
+
+    /// Returns `true` iff `self.slot_index` still holds the exact same saved protected `Default`
+    /// skill (same `slot_uid`, non-pending `Default`, and identical 5 canonical fields).
+    pub fn matches_current(&self, ws: &SheetWorkspace) -> bool {
+        let Some(snap) = ws.skills().get(self.slot_index) else {
+            return false;
+        };
+        ws.skill_slot_uid(self.slot_index) == Some(self.slot_uid)
+            && snap.kind == SkillKind::Default
+            && ws.pending_default_skill(self.slot_index).is_none()
+            && snap.id == self.skill_id
+            && snap.name == self.name
+            && snap.description == self.description
+            && snap.skill_type == self.skill_type
+            && snap.key == self.key
+    }
+}
+
 /// Explicit 2-step confirmation state machine for replacing a saved protected `Default` skill.
 /// Unpersisted pending catalog selections never use this flow.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -107,14 +158,18 @@ pub enum ProtectedReplaceFlow {
     #[default]
     Idle,
     Step1ChooseMode {
-        slot_index: usize,
+        target: ProtectedReplaceTarget,
     },
     Step2FinalConfirm {
-        slot_index: usize,
+        target: ProtectedReplaceTarget,
         mode: ProtectedReplaceMode,
+        initial_name: String,
+        initial_description: String,
         draft_name: String,
         draft_description: String,
         first_confirmed: bool,
+        confirmation_invalidated: bool,
+        invalidation_reason: Option<String>,
     },
 }
 
@@ -256,6 +311,33 @@ impl SkillTabState {
             || !matches!(self.protected_replace, ProtectedReplaceFlow::Idle)
     }
 
+    pub fn has_active_protected_replace_step2(&self) -> bool {
+        matches!(
+            self.protected_replace,
+            ProtectedReplaceFlow::Step2FinalConfirm { .. }
+        )
+    }
+
+    pub fn protected_replace_draft(&self) -> Option<(&str, &str)> {
+        match &self.protected_replace {
+            ProtectedReplaceFlow::Step2FinalConfirm {
+                draft_name,
+                draft_description,
+                ..
+            } => Some((draft_name.as_str(), draft_description.as_str())),
+            _ => None,
+        }
+    }
+
+    fn hold_if_protected_replace_step2(&mut self, action_label: &str) -> Result<(), String> {
+        if self.has_active_protected_replace_step2() {
+            return Err(self.set_err(format!(
+                "保護済みデフォルト置換（2 段階目入力中）のため{action_label}を保留しました。先に確定または「キャンセル」してください。"
+            )));
+        }
+        Ok(())
+    }
+
     /// Returns `true` when GUI-only Tab 3 state (uncommitted detail buffers or an in-progress
     /// confirmation/replacement dialog) would be lost on window close, sheet switch, or export
     /// (AUD-120). Strictly distinct from `Session::dirty()`.
@@ -324,18 +406,22 @@ impl SkillTabState {
         self.clear_transient_confirmations();
     }
 
-    /// Guards Undo so uncommitted drafts whose owning skill would disappear (or vacant drafts that
-    /// would collide with a populated slot) are never silently dropped or mis-routed (AUD-119).
+    /// Guards Undo so uncommitted drafts whose owning skill would disappear, vacant drafts that
+    /// would collide with a populated slot, or an active Step 2 protected-replace draft are never
+    /// silently dropped or mis-routed (AUD-119 / AUD-125 / AUD-126).
     pub fn guard_undo_for_uncommitted(&mut self, ws: &SheetWorkspace) -> Result<(), String> {
+        self.hold_if_protected_replace_step2("「元に戻す」")?;
         let Some(target_uids) = ws.peek_undo_skill_slot_uids() else {
             return Ok(());
         };
         self.check_uncommitted_against_target_uids(&target_uids, "元に戻す")
     }
 
-    /// Guards Redo so uncommitted drafts whose owning skill would disappear (or vacant drafts that
-    /// would collide with a populated slot) are never silently dropped or mis-routed (AUD-119).
+    /// Guards Redo so uncommitted drafts whose owning skill would disappear, vacant drafts that
+    /// would collide with a populated slot, or an active Step 2 protected-replace draft are never
+    /// silently dropped or mis-routed (AUD-119 / AUD-125 / AUD-126).
     pub fn guard_redo_for_uncommitted(&mut self, ws: &SheetWorkspace) -> Result<(), String> {
+        self.hold_if_protected_replace_step2("「やり直す」")?;
         let Some(target_uids) = ws.peek_redo_skill_slot_uids() else {
             return Ok(());
         };
@@ -402,6 +488,15 @@ impl SkillTabState {
         self.advanced_replace_open = false;
         self.protected_replace = ProtectedReplaceFlow::Idle;
         self.id_repair_consent = IdRepairConsentFlow::Idle;
+    }
+
+    /// Clears transient confirmations EXCEPT an active Step 2 protected-replace draft (AUD-126).
+    fn clear_step1_and_id_repair_confirmations(&mut self) {
+        self.id_repair_consent = IdRepairConsentFlow::Idle;
+        if !self.has_active_protected_replace_step2() {
+            self.advanced_replace_open = false;
+            self.protected_replace = ProtectedReplaceFlow::Idle;
+        }
     }
 
     /// Builds the read-only master list rows using slot position only (never ID or name).
@@ -612,8 +707,14 @@ impl SkillTabState {
             return false;
         }
         if self.selected_slot != Some(slot_index) {
+            if self
+                .hold_if_protected_replace_step2("スキル枠の切替")
+                .is_err()
+            {
+                return false;
+            }
             self.selected_slot = Some(slot_index);
-            self.clear_transient_confirmations();
+            self.clear_step1_and_id_repair_confirmations();
             self.catalog_open = false;
             self.ime_commit_enter_guard = false;
         }
@@ -695,14 +796,30 @@ impl SkillTabState {
             SkillDraftKey::VacantSlot(idx) => idx < total && idx >= skills_len,
         });
 
-        if let ProtectedReplaceFlow::Step1ChooseMode { slot_index }
-        | ProtectedReplaceFlow::Step2FinalConfirm { slot_index, .. } = &self.protected_replace
-            && (*slot_index >= skills_len
-                || ws.skills()[*slot_index].kind != SkillKind::Default
-                || ws.pending_default_skill(*slot_index).is_some())
-        {
-            self.protected_replace = ProtectedReplaceFlow::Idle;
-            self.advanced_replace_open = false;
+        match &mut self.protected_replace {
+            ProtectedReplaceFlow::Idle => {}
+            ProtectedReplaceFlow::Step1ChooseMode { target } => {
+                if !target.matches_current(ws) {
+                    self.protected_replace = ProtectedReplaceFlow::Idle;
+                    self.advanced_replace_open = false;
+                    let _ = self.set_err(
+                        "対象スキルが変更または移動したため、保護済みデフォルト置換の 1 段階目確認を失効しました。",
+                    );
+                }
+            }
+            ProtectedReplaceFlow::Step2FinalConfirm {
+                target,
+                confirmation_invalidated,
+                invalidation_reason,
+                ..
+            } => {
+                if !target.matches_current(ws) && !*confirmation_invalidated {
+                    let msg = "対象スキルが変更・移動または種別変化したため、2 段階確認を失効しました。入力内容は保持しています。確認のうえ「キャンセル」してからやり直してください。";
+                    *confirmation_invalidated = true;
+                    *invalidation_reason = Some(msg.to_owned());
+                    self.last_feedback = Some((msg.to_owned(), true));
+                }
+            }
         }
 
         // Invalidate ID repair consent if the target UID moved/changed/disappeared or its draft
@@ -946,15 +1063,13 @@ impl SkillTabState {
         if ws.is_ime_composing() {
             return Err(self.set_err("日本語 IME 変換中のため高度な操作を開閉できません。"));
         }
+        if self.advanced_replace_open {
+            self.hold_if_protected_replace_step2("「高度な操作」の閉鎖")?;
+        }
         let Some(slot_index) = self.selected_slot else {
             return Err(self.set_err("スキル枠が選択されていません。"));
         };
-        let is_saved_default = ws
-            .skills()
-            .get(slot_index)
-            .is_some_and(|s| s.kind == SkillKind::Default)
-            && ws.pending_default_skill(slot_index).is_none();
-        if !is_saved_default {
+        if ProtectedReplaceTarget::capture(ws, slot_index).is_none() {
             return Err(
                 self.set_err("2 段階確認置換は保護済みの既保存デフォルトスキルのみ対象です。")
             );
@@ -976,18 +1091,14 @@ impl SkillTabState {
         if !self.advanced_replace_open {
             return Err(self.set_err("先に「高度な操作」を展開してください。"));
         }
+        self.hold_if_protected_replace_step2("置換確認の再開")?;
         let Some(slot_index) = self.selected_slot else {
             return Err(self.set_err("スキル枠が選択されていません。"));
         };
-        let is_saved_default = ws
-            .skills()
-            .get(slot_index)
-            .is_some_and(|s| s.kind == SkillKind::Default)
-            && ws.pending_default_skill(slot_index).is_none();
-        if !is_saved_default {
+        let Some(target) = ProtectedReplaceTarget::capture(ws, slot_index) else {
             return Err(self.set_err("対象は保護済みの既保存デフォルトスキルではありません。"));
-        }
-        self.protected_replace = ProtectedReplaceFlow::Step1ChooseMode { slot_index };
+        };
+        self.protected_replace = ProtectedReplaceFlow::Step1ChooseMode { target };
         Ok(())
     }
 
@@ -999,36 +1110,44 @@ impl SkillTabState {
         if ws.is_ime_composing() {
             return Err(self.set_err("日本語 IME 変換中のため 2 段階目確認へ進めません。"));
         }
-        let ProtectedReplaceFlow::Step1ChooseMode { slot_index } = self.protected_replace else {
+        if let Some(reason) = ws.skills_readonly_reason() {
+            return Err(self.set_err(reason));
+        }
+        let ProtectedReplaceFlow::Step1ChooseMode { target } = self.protected_replace.clone()
+        else {
             return Err(self.set_err("1 段階目の確認が完了していません。"));
         };
-        if self.selected_slot != Some(slot_index) {
+        if self.selected_slot != Some(target.slot_index) {
             self.protected_replace = ProtectedReplaceFlow::Idle;
+            self.advanced_replace_open = false;
             return Err(self.set_err("選択枠が切り替わったため置換確認を中止しました。"));
         }
-        let Some(snap) = ws.skills().get(slot_index) else {
+        if !target.matches_current(ws) {
             self.protected_replace = ProtectedReplaceFlow::Idle;
-            return Err(self.set_err("対象枠が見つかりません。"));
-        };
-        if snap.kind != SkillKind::Default || ws.pending_default_skill(slot_index).is_some() {
-            self.protected_replace = ProtectedReplaceFlow::Idle;
-            return Err(self.set_err("対象は保護済みの既保存デフォルトスキルではありません。"));
+            self.advanced_replace_open = false;
+            return Err(self.set_err(
+                "対象スキルが変更・移動または種別変化したため、1 段階目確認を失効しました。やり直してください。",
+            ));
         }
-        let (draft_name, draft_description) = match mode {
+        let (initial_name, initial_description) = match mode {
             ProtectedReplaceMode::Blank => (String::new(), String::new()),
             ProtectedReplaceMode::InheritNameAndDescription => (
-                snap.name.clone().unwrap_or_default(),
-                snap.description.clone().unwrap_or_default(),
+                target.name.clone().unwrap_or_default(),
+                target.description.clone().unwrap_or_default(),
             ),
         };
         self.protected_replace = ProtectedReplaceFlow::Step2FinalConfirm {
-            slot_index,
+            target,
             mode,
-            draft_name: draft_name.clone(),
-            draft_description: draft_description.clone(),
+            initial_name: initial_name.clone(),
+            initial_description: initial_description.clone(),
+            draft_name: initial_name.clone(),
+            draft_description: initial_description.clone(),
             first_confirmed: true,
+            confirmation_invalidated: false,
+            invalidation_reason: None,
         };
-        Ok((draft_name, draft_description))
+        Ok((initial_name, initial_description))
     }
 
     pub fn update_protected_replace_draft(
@@ -1039,6 +1158,7 @@ impl SkillTabState {
         if let ProtectedReplaceFlow::Step2FinalConfirm {
             draft_name,
             draft_description,
+            confirmation_invalidated: false,
             ..
         } = &mut self.protected_replace
         {
@@ -1056,21 +1176,46 @@ impl SkillTabState {
                 "日本語 IME 変換中のため置換を確定できません。変換を確定または取り消してください。",
             ));
         }
+        if let Some(reason) = ws.skills_readonly_reason() {
+            return Err(self.set_err(reason));
+        }
         let ProtectedReplaceFlow::Step2FinalConfirm {
-            slot_index,
+            target,
             draft_name,
             draft_description,
             first_confirmed,
+            confirmation_invalidated,
+            invalidation_reason,
             ..
         } = self.protected_replace.clone()
         else {
             return Err(self.set_err("2 段階確認が完了していません。"));
         };
-        if !first_confirmed || self.selected_slot != Some(slot_index) {
+        if !first_confirmed {
             self.protected_replace = ProtectedReplaceFlow::Idle;
-            return Err(self.set_err("1 段階確認および選択枠の一致が必要です。"));
+            return Err(self.set_err("1 段階確認が完了していません。"));
         }
-        let old_key = Self::draft_key_for_slot(ws, slot_index);
+        if confirmation_invalidated
+            || self.selected_slot != Some(target.slot_index)
+            || !target.matches_current(ws)
+        {
+            let msg = invalidation_reason.unwrap_or_else(|| {
+                "対象スキルが変更・移動または種別変化したため、2 段階確認を失効しました。入力内容は保持しています。確認のうえ「キャンセル」してからやり直してください。"
+                    .to_owned()
+            });
+            if let ProtectedReplaceFlow::Step2FinalConfirm {
+                confirmation_invalidated: flag,
+                invalidation_reason: reason_slot,
+                ..
+            } = &mut self.protected_replace
+            {
+                *flag = true;
+                *reason_slot = Some(msg.clone());
+            }
+            return Err(self.set_err(msg));
+        }
+        let slot_index = target.slot_index;
+        let old_key = SkillDraftKey::Registered(target.slot_uid);
         ws.replace_default_skill_with_original(
             slot_index,
             draft_name,
@@ -1081,9 +1226,7 @@ impl SkillTabState {
         .map_err(|e| self.set_err(format!("保護済みデフォルトを置換できません: {e}")))?;
         self.protected_replace = ProtectedReplaceFlow::Idle;
         self.advanced_replace_open = false;
-        if let Some(k) = old_key {
-            self.uncommitted_drafts.remove(&k);
-        }
+        self.uncommitted_drafts.remove(&old_key);
         self.set_ok(format!(
             "枠 {} のデフォルトスキルをオリジナルスキルへ置換しました。",
             slot_index + 1
@@ -1102,6 +1245,7 @@ impl SkillTabState {
         if ws.is_ime_composing() {
             return Err(self.set_err("日本語 IME 変換中のためデフォルトスキル検索を開けません。"));
         }
+        self.hold_if_protected_replace_step2("デフォルトスキル検索")?;
         if let Some(reason) = ws.skills_readonly_reason() {
             return Err(self.set_err(reason));
         }
@@ -1240,6 +1384,7 @@ impl SkillTabState {
         if ws.is_ime_composing() {
             return Err(self.set_err("日本語 IME 変換中のためデフォルトスキルを適用できません。"));
         }
+        self.hold_if_protected_replace_step2("デフォルトスキルの仮適用")?;
         if let Some(reason) = ws.skills_readonly_reason() {
             return Err(self.set_err(reason));
         }
@@ -1271,7 +1416,7 @@ impl SkillTabState {
         ws.select_pending_default_skill(slot_index, record)
             .map_err(|e| self.set_err(format!("デフォルトスキルを仮適用できません: {e}")))?;
         self.catalog_open = false;
-        self.clear_transient_confirmations();
+        self.clear_step1_and_id_repair_confirmations();
         self.set_ok(format!(
             "枠 {} に「{name}」を仮適用しました（保存前は名前・説明を編集できます）。",
             slot_index + 1
@@ -1309,6 +1454,7 @@ impl SkillTabState {
         if ws.is_ime_composing() {
             return Err(self.set_err("日本語 IME 変換中のため仮適用を取り消せません。"));
         }
+        self.hold_if_protected_replace_step2("仮適用の取消")?;
         let Some(slot_index) = self.selected_slot else {
             return Err(self.set_err("スキル枠が選択されていません。"));
         };
@@ -1318,7 +1464,7 @@ impl SkillTabState {
         if let Some(k) = draft_key {
             self.uncommitted_drafts.remove(&k);
         }
-        self.clear_transient_confirmations();
+        self.clear_step1_and_id_repair_confirmations();
         self.set_ok(format!(
             "枠 {} の仮適用を取り消し、元の状態へ復元しました。",
             slot_index + 1
@@ -1337,6 +1483,7 @@ impl SkillTabState {
                 "日本語 IME 変換中のためスキルを削除できません。変換を確定または取り消してください。",
             ));
         }
+        self.hold_if_protected_replace_step2("スキル削除")?;
         if let Some(reason) = ws.skills_readonly_reason() {
             return Err(self.set_err(reason));
         }
@@ -1363,9 +1510,8 @@ impl SkillTabState {
         }
         if matches!(
             &self.protected_replace,
-            ProtectedReplaceFlow::Step1ChooseMode { slot_index: ci }
-                | ProtectedReplaceFlow::Step2FinalConfirm { slot_index: ci, .. }
-                if *ci == slot_index
+            ProtectedReplaceFlow::Step1ChooseMode { target }
+                if target.slot_index == slot_index
         ) {
             self.protected_replace = ProtectedReplaceFlow::Idle;
             self.advanced_replace_open = false;
@@ -1388,6 +1534,7 @@ impl SkillTabState {
         if ws.is_ime_composing() {
             return Err(self.set_err("日本語 IME 変換中のため並べ替えできません。"));
         }
+        self.hold_if_protected_replace_step2("並べ替え")?;
         if let Some(reason) = ws.skills_readonly_reason() {
             return Err(self.set_err(reason));
         }
@@ -1404,7 +1551,7 @@ impl SkillTabState {
             .map_err(|e| self.set_err(format!("スキルを並べ替えできません: {e}")))?;
         self.selected_slot = Some(slot_index - 1);
         // Uncommitted drafts follow their owning `slot_uid`; only position-bound confirmations reset.
-        self.clear_transient_confirmations();
+        self.clear_step1_and_id_repair_confirmations();
         self.set_ok(format!(
             "枠 {} を枠 {} へ移動しました。",
             slot_index + 1,
@@ -1417,6 +1564,7 @@ impl SkillTabState {
         if ws.is_ime_composing() {
             return Err(self.set_err("日本語 IME 変換中のため並べ替えできません。"));
         }
+        self.hold_if_protected_replace_step2("並べ替え")?;
         if let Some(reason) = ws.skills_readonly_reason() {
             return Err(self.set_err(reason));
         }
@@ -1433,7 +1581,7 @@ impl SkillTabState {
             .map_err(|e| self.set_err(format!("スキルを並べ替えできません: {e}")))?;
         self.selected_slot = Some(slot_index + 1);
         // Uncommitted drafts follow their owning `slot_uid`; only position-bound confirmations reset.
-        self.clear_transient_confirmations();
+        self.clear_step1_and_id_repair_confirmations();
         self.set_ok(format!(
             "枠 {} を枠 {} へ移動しました。",
             slot_index + 1,
@@ -2335,6 +2483,316 @@ mod tests {
         assert_eq!(
             st2.detail_values(&ws2, 2),
             ("キャンセル後保持".to_owned(), "説明".to_owned())
+        );
+    }
+
+    fn make_two_defaults_html() -> Vec<u8> {
+        let cat = bundled_default_skill_catalog().expect("catalog");
+        let def_a = cat.get_by_id("1").expect("default 1");
+        let def_b = cat.get_by_id("2").expect("default 2");
+        let skills_json = format!(
+            r#"[
+      {{"id":"{}","name":"{}","description":"{}","type":"{}","key":"{}"}},
+      {{"id":"{}","name":"{}","description":"{}","type":"{}","key":"{}"}},
+      {{"id":"sk1","name":"独自技","description":"説明A","type":"","key":""}},
+      {{"id":"","name":"空ID技","description":"要修復","type":"","key":""}}
+    ]"#,
+            def_a.id,
+            def_a.name,
+            def_a.description,
+            def_a.skill_type,
+            def_a.key,
+            def_b.id,
+            def_b.name,
+            def_b.description,
+            def_b.skill_type,
+            def_b.key
+        );
+        let skills_lis = format!(
+            r#"<li data-skill-id="{}" data-skill-name="{}" data-skill-type="{}" data-skill-description="{}">{}</li><li data-skill-id="{}" data-skill-name="{}" data-skill-type="{}" data-skill-description="{}">{}</li><li data-skill-id="sk1" data-skill-name="独自技" data-skill-type="" data-skill-description="説明A">独自技</li><li data-skill-id="" data-skill-name="空ID技" data-skill-type="" data-skill-description="要修復">空ID技</li><li>&nbsp;</li><li>&nbsp;</li>"#,
+            def_a.id,
+            def_a.name,
+            def_a.skill_type,
+            def_a.description,
+            def_a.name,
+            def_b.id,
+            def_b.name,
+            def_b.skill_type,
+            def_b.description,
+            def_b.name
+        );
+        replace_json_and_skills_html(&blank_html("g3c-two-def"), &skills_json, &skills_lis)
+    }
+
+    #[test]
+    fn aud_125_protected_replace_target_uid_and_content_identity_guard() {
+        let orig_bytes = make_two_defaults_html();
+        let orig_sha = Sha256Digest::of(&orig_bytes);
+        let mut ws =
+            SheetWorkspace::open_bytes("two_def.html", orig_bytes.clone(), ProcessSaveGate::new())
+                .unwrap();
+        let mut st = SkillTabState::new().unwrap();
+
+        // Prepare unrelated uncommitted draft on slot 2 (Original sk1).
+        assert!(st.select_slot(2, &ws));
+        st.update_detail_draft(2, "無関係未反映", "無関係説明", &ws);
+
+        // 1. Reorder Default A (id=1) and Default B (id=2) -> B at slot 0, A at slot 1.
+        assert!(st.select_slot(0, &ws));
+        assert!(st.move_selected_skill_down(&mut ws).is_ok()); // A moves 0->1, B moves 1->0
+        assert!(st.select_slot(0, &ws));
+        assert_eq!(ws.skills()[0].id.as_deref(), Some("2"));
+        assert_eq!(ws.skills()[1].id.as_deref(), Some("1"));
+
+        // 2. Step 1 invalidation via Undo: B Step 1 -> Undo moves A back to 0 -> advance MUST fail.
+        assert!(st.toggle_advanced_replace(&ws).unwrap());
+        assert!(st.begin_protected_replace_step1(&ws).is_ok());
+        assert!(ws.undo().unwrap());
+        assert_eq!(ws.skills()[0].id.as_deref(), Some("1"));
+        assert!(
+            st.advance_protected_replace_step2(
+                &ws,
+                ProtectedReplaceMode::InheritNameAndDescription
+            )
+            .is_err()
+        );
+        assert!(matches!(st.protected_replace(), ProtectedReplaceFlow::Idle));
+        assert_eq!(ws.skills()[0].id.as_deref(), Some("1"));
+        assert_eq!(ws.skills()[0].kind, SkillKind::Default);
+
+        // 3. Step 1 invalidation via Redo: A Step 1 -> Redo moves B back to 0 -> reconcile resets.
+        assert!(st.toggle_advanced_replace(&ws).unwrap());
+        assert!(st.begin_protected_replace_step1(&ws).is_ok());
+        assert!(ws.redo().unwrap());
+        assert_eq!(ws.skills()[0].id.as_deref(), Some("2"));
+        st.reconcile_with_workspace(&ws);
+        assert!(matches!(st.protected_replace(), ProtectedReplaceFlow::Idle));
+
+        // 4. Step 2 invalidation via Undo (Inherit mode): draft text MUST survive, confirm MUST fail,
+        // Default A, Session, dirty, Undo/Redo, and unrelated uncommitted draft remain untouched.
+        assert!(st.toggle_advanced_replace(&ws).unwrap());
+        assert!(st.begin_protected_replace_step1(&ws).is_ok());
+        let (_init_n, _init_d) = st
+            .advance_protected_replace_step2(&ws, ProtectedReplaceMode::InheritNameAndDescription)
+            .unwrap();
+        st.update_protected_replace_draft("B置換名", "B置換説明");
+        assert!(ws.undo().unwrap());
+        let gen_after_undo = ws.generation();
+        let dirty_after_undo = ws.dirty();
+        assert_eq!(ws.skills()[0].id.as_deref(), Some("1"));
+        st.reconcile_with_workspace(&ws);
+        assert!(matches!(
+            st.protected_replace(),
+            ProtectedReplaceFlow::Step2FinalConfirm {
+                draft_name,
+                draft_description,
+                confirmation_invalidated: true,
+                invalidation_reason: Some(_),
+                ..
+            } if draft_name == "B置換名" && draft_description == "B置換説明"
+        ));
+        // Draft stays protected against overwrite while invalidated.
+        st.update_protected_replace_draft("上書き不可", "上書き不可");
+        assert_eq!(st.protected_replace_draft(), Some(("B置換名", "B置換説明")));
+        assert!(st.has_gui_uncommitted_changes());
+        let confirm_res = st.confirm_protected_replace_step2(&mut ws);
+        assert!(confirm_res.is_err());
+        assert_eq!(ws.skills()[0].id.as_deref(), Some("1"));
+        assert_eq!(ws.skills()[0].kind, SkillKind::Default);
+        assert_eq!(ws.generation(), gen_after_undo);
+        assert_eq!(ws.dirty(), dirty_after_undo);
+        assert_eq!(
+            st.detail_values(&ws, 2),
+            ("無関係未反映".to_owned(), "無関係説明".to_owned())
+        );
+
+        // Explicit cancel resumes normal state; unrelated draft survives.
+        st.cancel_protected_replace();
+        assert!(matches!(st.protected_replace(), ProtectedReplaceFlow::Idle));
+        assert_eq!(
+            st.detail_values(&ws, 2),
+            ("無関係未反映".to_owned(), "無関係説明".to_owned())
+        );
+
+        // 5. Target kind change / pending化 detection (Blank mode).
+        let cat = bundled_default_skill_catalog().unwrap();
+        let def3 = cat.get_by_id("3").unwrap().clone();
+        if !st.advanced_replace_open() {
+            assert!(st.toggle_advanced_replace(&ws).unwrap());
+        }
+        assert!(st.begin_protected_replace_step1(&ws).is_ok());
+        let _ = st
+            .advance_protected_replace_step2(&ws, ProtectedReplaceMode::Blank)
+            .unwrap();
+        st.update_protected_replace_draft("A置換予定", "説明");
+        ws.select_pending_default_skill(0, def3).unwrap();
+        st.reconcile_with_workspace(&ws);
+        assert!(matches!(
+            st.protected_replace(),
+            ProtectedReplaceFlow::Step2FinalConfirm {
+                confirmation_invalidated: true,
+                ..
+            }
+        ));
+        assert!(st.confirm_protected_replace_step2(&mut ws).is_err());
+        st.cancel_protected_replace();
+        assert!(ws.undo().unwrap()); // reverts pending default back to Default A
+
+        // 6. Target disappearance (replaced directly with Original).
+        if !st.advanced_replace_open() {
+            assert!(st.toggle_advanced_replace(&ws).unwrap());
+        }
+        assert!(st.begin_protected_replace_step1(&ws).is_ok());
+        let _ = st
+            .advance_protected_replace_step2(&ws, ProtectedReplaceMode::Blank)
+            .unwrap();
+        st.update_protected_replace_draft("退避入力", "退避説明");
+        ws.replace_default_skill_with_original(0, "外部置換", "外部", true, true)
+            .unwrap();
+        st.reconcile_with_workspace(&ws);
+        assert!(matches!(
+            st.protected_replace(),
+            ProtectedReplaceFlow::Step2FinalConfirm {
+                confirmation_invalidated: true,
+                draft_name,
+                draft_description,
+                ..
+            } if draft_name == "退避入力" && draft_description == "退避説明"
+        ));
+        assert!(st.confirm_protected_replace_step2(&mut ws).is_err());
+        st.cancel_protected_replace();
+        assert!(ws.undo().unwrap()); // restores Default A
+
+        // 7. Validation failure on confirm (empty name) leaves Session, history, and draft intact.
+        if !st.advanced_replace_open() {
+            assert!(st.toggle_advanced_replace(&ws).unwrap());
+        }
+        assert!(st.begin_protected_replace_step1(&ws).is_ok());
+        let _ = st
+            .advance_protected_replace_step2(&ws, ProtectedReplaceMode::Blank)
+            .unwrap();
+        st.update_protected_replace_draft("", "空名エラー");
+        let gen_before_err = ws.generation();
+        assert!(st.confirm_protected_replace_step2(&mut ws).is_err());
+        assert_eq!(ws.generation(), gen_before_err);
+        assert_eq!(ws.skills()[0].kind, SkillKind::Default);
+        assert_eq!(st.protected_replace_draft(), Some(("", "空名エラー")));
+
+        // 8. Valid same-UID replacement succeeds (Blank on A, Inherit on B) and preserves slot 2 draft.
+        st.update_protected_replace_draft("A正常置換", "A説明");
+        assert!(st.confirm_protected_replace_step2(&mut ws).is_ok());
+        assert_eq!(ws.skills()[0].kind, SkillKind::Original);
+        assert_eq!(ws.skills()[0].name.as_deref(), Some("A正常置換"));
+        assert!(ws.skills()[0].id.as_deref().unwrap().starts_with("sk"));
+        assert_eq!(
+            st.detail_values(&ws, 2),
+            ("無関係未反映".to_owned(), "無関係説明".to_owned())
+        );
+
+        assert!(st.select_slot(1, &ws));
+        assert!(st.toggle_advanced_replace(&ws).unwrap());
+        assert!(st.begin_protected_replace_step1(&ws).is_ok());
+        let (bn, bd) = st
+            .advance_protected_replace_step2(&ws, ProtectedReplaceMode::InheritNameAndDescription)
+            .unwrap();
+        assert!(!bn.is_empty());
+        st.update_protected_replace_draft("B引継置換", bd);
+        assert!(st.confirm_protected_replace_step2(&mut ws).is_ok());
+        assert_eq!(ws.skills()[1].kind, SkillKind::Original);
+        assert_eq!(ws.skills()[1].name.as_deref(), Some("B引継置換"));
+
+        // 9. Existing ID repair consent flow remains non-regressed.
+        assert!(st.select_slot(3, &ws));
+        st.update_detail_draft(3, "修復技", "修復説明", &ws);
+        assert!(!st.apply_selected_detail(&mut ws).unwrap());
+        assert!(st.confirm_id_repair(&mut ws).is_ok());
+        assert_eq!(ws.skills()[3].kind, SkillKind::Original);
+
+        // Source bytes remain untouched.
+        assert_eq!(Sha256Digest::of(&orig_bytes), orig_sha);
+    }
+
+    #[test]
+    fn aud_126_protected_replace_step2_draft_preserved_against_competing_ops() {
+        let mut ws = SheetWorkspace::open_bytes(
+            "two_def.html",
+            make_two_defaults_html(),
+            ProcessSaveGate::new(),
+        )
+        .unwrap();
+        let mut st = SkillTabState::new().unwrap();
+
+        // Prepare unrelated uncommitted draft on slot 2 (Original sk1).
+        assert!(st.select_slot(2, &ws));
+        st.update_detail_draft(2, "通常未反映", "通常説明", &ws);
+
+        // Start protected replace Step 2 on slot 0 (Default A) while Session::dirty() == false!
+        assert!(st.select_slot(0, &ws));
+        assert!(!ws.dirty());
+        assert!(st.toggle_advanced_replace(&ws).unwrap());
+        assert!(st.begin_protected_replace_step1(&ws).is_ok());
+        let _ = st
+            .advance_protected_replace_step2(&ws, ProtectedReplaceMode::Blank)
+            .unwrap();
+        st.update_protected_replace_draft("編集中置換名", "編集中置換説明");
+        assert!(st.has_gui_uncommitted_changes());
+        assert!(
+            st.gui_uncommitted_summary()
+                .unwrap()
+                .contains("保護済みデフォルト置換確認中")
+        );
+
+        // Competing operations MUST hold/reject with Japanese notice and preserve BOTH drafts!
+        assert!(!st.select_slot(1, &ws));
+        assert!(st.last_feedback().unwrap().0.contains("保留"));
+        assert!(st.select_next_slot(&ws).is_none());
+        assert_eq!(st.select_prev_slot(&ws), Some(0)); // already 0, stays on 0 (no-op)
+        assert!(st.move_selected_skill_up(&mut ws).is_err());
+        assert!(st.move_selected_skill_down(&mut ws).is_err());
+        assert!(st.delete_selected_skill(&mut ws).is_err());
+        assert!(st.open_catalog_dialog(&ws).is_err());
+        assert!(st.apply_selected_catalog_to_slot(&mut ws).is_err());
+        assert!(st.toggle_advanced_replace(&ws).is_err());
+        assert!(st.guard_undo_for_uncommitted(&ws).is_err());
+        assert!(st.guard_redo_for_uncommitted(&ws).is_err());
+        assert!(st.begin_protected_replace_step1(&ws).is_err());
+        assert!(st.cancel_pending_selected(&mut ws).is_err());
+
+        // IME composing guard blocks confirm while preserving Step 2 draft.
+        ws.begin_ime_for_target(
+            ImeCompositionSource::MainSkillReplaceName,
+            ImeEditTarget::SkillReplaceName(0),
+            "へんかん",
+        );
+        assert!(st.confirm_protected_replace_step2(&mut ws).is_err());
+        let _ = ws.end_ime_for_source(ImeCompositionSource::MainSkillReplaceName);
+
+        assert!(matches!(
+            st.protected_replace(),
+            ProtectedReplaceFlow::Step2FinalConfirm {
+                draft_name,
+                draft_description,
+                confirmation_invalidated: false,
+                ..
+            } if draft_name == "編集中置換名" && draft_description == "編集中置換説明"
+        ));
+        assert_eq!(
+            st.detail_values(&ws, 2),
+            ("通常未反映".to_owned(), "通常説明".to_owned())
+        );
+
+        // After explicit cancel, competing operations resume normally and unrelated draft survives.
+        st.cancel_protected_replace();
+        assert!(matches!(st.protected_replace(), ProtectedReplaceFlow::Idle));
+        assert!(st.select_slot(1, &ws));
+        assert_eq!(st.selected_slot(), Some(1));
+        assert!(st.guard_undo_for_uncommitted(&ws).is_ok());
+        assert!(st.guard_redo_for_uncommitted(&ws).is_ok());
+        assert!(st.open_catalog_dialog(&ws).is_ok());
+        st.close_catalog_dialog();
+        assert_eq!(
+            st.detail_values(&ws, 2),
+            ("通常未反映".to_owned(), "通常説明".to_owned())
         );
     }
 }

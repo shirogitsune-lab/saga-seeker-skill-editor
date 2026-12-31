@@ -590,8 +590,9 @@ impl MainWindow {
         };
 
         let advanced_open = self.skill_tab.advanced_replace_open();
+        let has_step2 = self.skill_tab.has_active_protected_replace_step2();
         let protected_replace_panel =
-            is_saved_default.then(|| {
+            (is_saved_default || has_step2).then(|| {
                 let flow = self.skill_tab.protected_replace().clone();
                 div()
                     .flex()
@@ -620,7 +621,7 @@ impl MainWindow {
                                 })),
                         ),
                     )
-                    .when(advanced_open, |d| {
+                    .when(advanced_open || has_step2, |d| {
                         match flow {
                     ProtectedReplaceFlow::Idle => d.child(self.wrap_test_skill_btn(
                         "skill-replace-start",
@@ -635,13 +636,21 @@ impl MainWindow {
                                 cx.notify();
                             })),
                     )),
-                    ProtectedReplaceFlow::Step1ChooseMode { .. } => d
+                    ProtectedReplaceFlow::Step1ChooseMode { target } => d
                         .child(
                             div()
                                 .font_bold()
                                 .text_color(pal.status_warning)
                                 .child(Label::new("1 段階目確認: 置換時の初期内容を選択")),
                         )
+                        .child(div().text_sm().text_color(pal.muted).child(Label::new(
+                            format!(
+                                "置換対象: No.{} {} (ID: {})",
+                                target.slot_index + 1,
+                                target.name.as_deref().unwrap_or("（名前なし）"),
+                                target.skill_id.as_deref().unwrap_or("—"),
+                            ),
+                        )))
                         .child(
                             div()
                                 .flex()
@@ -688,28 +697,85 @@ impl MainWindow {
                                     "skill-replace-cancel-1",
                                     Button::new("skill-replace-cancel-1")
                                         .label("キャンセル")
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                        .disabled(composing)
+                                        .on_click(cx.listener(|this, _, window, cx| {
                                             this.skill_tab.cancel_protected_replace();
+                                            this.sync_skill_replace_inputs(
+                                                String::new(),
+                                                String::new(),
+                                                window,
+                                                cx,
+                                            );
                                             cx.notify();
                                         })),
                                 )),
                         ),
-                    ProtectedReplaceFlow::Step2FinalConfirm { .. } => d
+                    ProtectedReplaceFlow::Step2FinalConfirm {
+                        target,
+                        draft_name,
+                        draft_description,
+                        confirmation_invalidated,
+                        invalidation_reason,
+                        ..
+                    } => d
                         .child(div().font_bold().text_color(pal.status_uncertain).child(
                             Label::new(
                                 "2 段階目（最終確認）: 置換後のオリジナルスキル内容を入力して確定",
                             ),
                         ))
+                        .child(div().text_sm().text_color(pal.muted).child(Label::new(
+                            format!(
+                                "置換対象: No.{} {} (ID: {})",
+                                target.slot_index + 1,
+                                target.name.as_deref().unwrap_or("（名前なし）"),
+                                target.skill_id.as_deref().unwrap_or("—"),
+                            ),
+                        )))
+                        .when(confirmation_invalidated, |d| {
+                            d.child(
+                                div()
+                                    .p_2()
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(pal.status_uncertain)
+                                    .text_sm()
+                                    .text_color(pal.status_uncertain)
+                                    .child(Label::new(
+                                        invalidation_reason.unwrap_or_else(|| {
+                                            "対象スキルが変更されたため 2 段階確認を失効しました。入力内容は保持しています。"
+                                                .to_owned()
+                                        }),
+                                    )),
+                            )
+                        })
                         .child(
                             div()
                                 .flex()
                                 .flex_col()
                                 .gap_1()
                                 .child(div().text_sm().child(Label::new("置換後の名前")))
-                                .child(
-                                    Input::new(&self.skill_replace_name_input)
-                                        .aria_label("置換後のスキル名"),
-                                ),
+                                .when(!confirmation_invalidated, |d| {
+                                    d.child(
+                                        Input::new(&self.skill_replace_name_input)
+                                            .aria_label("置換後のスキル名"),
+                                    )
+                                })
+                                .when(confirmation_invalidated, |d| {
+                                    d.child(
+                                        div()
+                                            .p_2()
+                                            .rounded_sm()
+                                            .border_1()
+                                            .border_color(pal.border)
+                                            .bg(pal.card_bg)
+                                            .text_sm()
+                                            .child(Label::new(if draft_name.is_empty() {
+                                                "（空）".to_owned()
+                                            } else {
+                                                draft_name.clone()
+                                            })),
+                                    )
+                                }),
                         )
                         .child(
                             div()
@@ -717,10 +783,28 @@ impl MainWindow {
                                 .flex_col()
                                 .gap_1()
                                 .child(div().text_sm().child(Label::new("置換後の説明")))
-                                .child(focus_safe_textarea(
-                                    &self.skill_replace_desc_area,
-                                    "置換後のスキル説明",
-                                )),
+                                .when(!confirmation_invalidated, |d| {
+                                    d.child(focus_safe_textarea(
+                                        &self.skill_replace_desc_area,
+                                        "置換後のスキル説明",
+                                    ))
+                                })
+                                .when(confirmation_invalidated, |d| {
+                                    d.child(
+                                        div()
+                                            .p_2()
+                                            .rounded_sm()
+                                            .border_1()
+                                            .border_color(pal.border)
+                                            .bg(pal.card_bg)
+                                            .text_sm()
+                                            .child(Label::new(if draft_description.is_empty() {
+                                                "（なし）".to_owned()
+                                            } else {
+                                                draft_description.clone()
+                                            })),
+                                    )
+                                }),
                         )
                         .child(
                             div()
@@ -731,7 +815,7 @@ impl MainWindow {
                                     Button::new("skill-replace-confirm-2")
                                         .primary()
                                         .label("オリジナルへ置換する（最終確定）")
-                                        .disabled(composing)
+                                        .disabled(composing || confirmation_invalidated)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             if let Some(ws) = &this.workspace {
                                                 let n = this
@@ -761,8 +845,15 @@ impl MainWindow {
                                     "skill-replace-cancel-2",
                                     Button::new("skill-replace-cancel-2")
                                         .label("キャンセル")
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                        .disabled(composing)
+                                        .on_click(cx.listener(|this, _, window, cx| {
                                             this.skill_tab.cancel_protected_replace();
+                                            this.sync_skill_replace_inputs(
+                                                String::new(),
+                                                String::new(),
+                                                window,
+                                                cx,
+                                            );
                                             cx.notify();
                                         })),
                                 )),
@@ -770,6 +861,12 @@ impl MainWindow {
                 }
                     })
             });
+
+        let (active_replace_top, idle_replace_bottom) = if advanced_open || has_step2 {
+            (protected_replace_panel, None)
+        } else {
+            (None, protected_replace_panel)
+        };
 
         let right_pane = div()
             .flex_1()
@@ -832,6 +929,7 @@ impl MainWindow {
                     .child(Label::new(reason))
             }))
             .children(pending_bar)
+            .children(active_replace_top)
             .child(
                 div()
                     .flex()
@@ -930,7 +1028,7 @@ impl MainWindow {
                     ),
             )
             .children(id_repair_panel)
-            .children(protected_replace_panel);
+            .children(idle_replace_bottom);
 
         // --- 96-Entry Default Skill Catalog Search Panel (flat direct-child ScrollHandle, AUD-118) ---
         let catalog_panel = self.skill_tab.is_catalog_open().then(|| {
@@ -2706,6 +2804,514 @@ mod tests {
         assert!(
             done.load(Ordering::SeqCst),
             "aud_124 real-window test did not finish"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    fn make_g3c_two_defaults_window_html() -> Vec<u8> {
+        use sheet_core::{
+            DEFAULT_MINIMAL_WEBP_ICON, NewSheetInputs, bundled_default_skill_catalog,
+        };
+        let cat = bundled_default_skill_catalog().unwrap();
+        let def_a = cat.get_by_id("1").unwrap();
+        let def_b = cat.get_by_id("2").unwrap();
+        let base = sheet_app::Session::create_blank_sheet_html(
+            DEFAULT_MINIMAL_WEBP_ICON,
+            &NewSheetInputs {
+                character_id: "g3c-two-def".to_owned(),
+                exported_at: "2026-12-31T00:00:00.0000000Z".to_owned(),
+            },
+        )
+        .unwrap();
+        let s = String::from_utf8(base).unwrap();
+        let skills_json = format!(
+            r#"[{{"id":"{}","name":"{}","description":"{}","type":"{}","key":"{}"}},{{"id":"{}","name":"{}","description":"{}","type":"{}","key":"{}"}},{{"id":"sk1","name":"独自技A","description":"説明A","type":"","key":""}},{{"id":"","name":"要修復技","description":"空ID","type":"","key":""}}]"#,
+            def_a.id,
+            def_a.name,
+            def_a.description,
+            def_a.skill_type,
+            def_a.key,
+            def_b.id,
+            def_b.name,
+            def_b.description,
+            def_b.skill_type,
+            def_b.key
+        );
+        let with_json = s.replace("\"skills\": []", &format!("\"skills\": {skills_json}"));
+        let ul_start = with_json.find("<ul id=\"skills-value\"").unwrap();
+        let ul_open_end = with_json[ul_start..].find('>').unwrap() + ul_start + 1;
+        let ul_end = with_json[ul_open_end..].find("</ul>").unwrap() + ul_open_end;
+        let lis = format!(
+            r#"<li data-skill-id="{}" data-skill-name="{}" data-skill-type="{}" data-skill-description="{}">{}</li><li data-skill-id="{}" data-skill-name="{}" data-skill-type="{}" data-skill-description="{}">{}</li><li data-skill-id="sk1" data-skill-name="独自技A" data-skill-type="" data-skill-description="説明A">独自技A</li><li data-skill-id="" data-skill-name="要修復技" data-skill-type="" data-skill-description="空ID">要修復技</li><li>&nbsp;</li><li>&nbsp;</li>"#,
+            def_a.id,
+            def_a.name,
+            def_a.skill_type,
+            def_a.description,
+            def_a.name,
+            def_b.id,
+            def_b.name,
+            def_b.skill_type,
+            def_b.description,
+            def_b.name
+        );
+        let mut out = String::new();
+        out.push_str(&with_json[..ul_open_end]);
+        out.push_str(&lis);
+        out.push_str(&with_json[ul_end..]);
+        out.into_bytes()
+    }
+
+    #[cfg(windows)]
+    #[::core::prelude::v1::test]
+    fn aud_125_126_real_window_protected_replace_gui_events_and_compare_undo() {
+        if std::env::var_os("SAGA_SEEKER_RUN_REAL_GPUI_WINDOW").is_none() {
+            println!(
+                "[R4-G3C] CI_SKIPPED_REAL_WINDOW: aud_125_126 real GPUI window protected-replace/CompareWindow test not executed (SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1 unset; NOT counted as real-window pass)."
+            );
+            return;
+        }
+        use crate::shell::G1ShellState;
+        use crate::{bind_shell_keys, build_window_options};
+        use sheet_app::{AppSettings, SettingsStore};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let dir =
+            std::env::temp_dir().join(format!("saga-seeker-aud125126-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = SettingsStore::new(dir.join("settings.ini"));
+        let state = G1ShellState::from_settings(AppSettings::default(), false);
+        let done = Arc::new(AtomicBool::new(false));
+        let done_flag = done.clone();
+        let opts = build_window_options(sheet_app::StartupDisplayMode::Windowed);
+
+        gpui_kit::application().run(move |cx| {
+            gpui_kit::init(cx);
+            bind_shell_keys(cx);
+            let task = gpui_kit::open_window(opts, cx, move |window, cx| {
+                cx.new(|cx| {
+                    let mut mw = MainWindow::with_state(state, store, None, None, window, cx);
+                    mw.open_sheet_from_bytes(
+                        "aud125126.html".to_owned(),
+                        make_g3c_two_defaults_window_html(),
+                        window,
+                        cx,
+                    )
+                    .expect("open synthetic sheet");
+                    mw
+                })
+            });
+            cx.spawn(async move |cx| {
+                let (main_win, view) = task.await.expect("open main window");
+                pump_frame(&main_win, cx).await;
+
+                // 1. Alt+3 to Tab 3; click `skill-move-down` to swap Default A (1) and Default B (2) -> B at 0, A at 1.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        send_key_no_simulated_ime(window, "alt-3", cx)
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                let down_b = view
+                    .read_with(cx, |v, _| {
+                        v.test_skill_button_bounds
+                            .borrow()
+                            .get("skill-move-down")
+                            .copied()
+                    })
+                    .expect("skill-move-down bounds");
+                main_win
+                    .update(cx, |_, window, cx| click_bounds(window, down_b, cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                // Navigate up to slot 0 (Default B).
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let fh = view.read(cx).skill_slots_focus.clone();
+                        window.focus(&fh, cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, window, cx| {
+                        send_key_no_simulated_ime(window, "up", cx)
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                view.read_with(cx, |v, cx| {
+                    assert_eq!(v.skill_tab.selected_slot(), Some(0));
+                    assert_eq!(
+                        v.workspace.as_ref().unwrap().read(cx).skills()[0]
+                            .id
+                            .as_deref(),
+                        Some("2")
+                    );
+                });
+
+                // 2. Real clicks: toggle -> start Step 1 -> Inherit -> Step 2 on Default B.
+                let adv_b = view
+                    .read_with(cx, |v, _| {
+                        v.test_skill_button_bounds
+                            .borrow()
+                            .get("skill-advanced-toggle")
+                            .copied()
+                    })
+                    .expect("skill-advanced-toggle bounds");
+                main_win
+                    .update(cx, |_, window, cx| click_bounds(window, adv_b, cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                let start_b = view
+                    .read_with(cx, |v, _| {
+                        v.test_skill_button_bounds
+                            .borrow()
+                            .get("skill-replace-start")
+                            .copied()
+                    })
+                    .expect("skill-replace-start bounds");
+                main_win
+                    .update(cx, |_, window, cx| click_bounds(window, start_b, cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                let inherit_b = view
+                    .read_with(cx, |v, _| {
+                        v.test_skill_button_bounds
+                            .borrow()
+                            .get("skill-replace-mode-inherit")
+                            .copied()
+                    })
+                    .expect("skill-replace-mode-inherit bounds");
+                main_win
+                    .update(cx, |_, window, cx| click_bounds(window, inherit_b, cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+
+                // 3. Edit Step 2 replacement name + simulate IME compose & commit (must NOT confirm or lose text).
+                main_win
+                    .update(cx, |_, window, cx| {
+                        view.update(cx, |v, cx| {
+                            let cur_len = v.skill_replace_name_input.read(cx).value().len();
+                            let fh = v.skill_replace_name_input.read(cx).focus_handle(cx);
+                            window.focus(&fh, cx);
+                            v.skill_replace_name_input.update(cx, |s, cx| {
+                                s.replace_text_in_range(Some(0..cur_len), "実窓置換B", window, cx);
+                            });
+                            v.skill_replace_name_input.update(cx, |s, cx| {
+                                s.replace_and_mark_text_in_range(
+                                    None,
+                                    "へんかん",
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                view.read_with(cx, |v, cx| {
+                    assert!(v.skill_tab.has_active_protected_replace_step2());
+                    assert!(v.skill_replace_name_input.read(cx).is_composing());
+                });
+                main_win
+                    .update(cx, |_, window, cx| {
+                        view.update(cx, |v, cx| {
+                            v.skill_replace_name_input.update(cx, |s, cx| {
+                                s.replace_text_in_range(None, "確定", window, cx);
+                            });
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                assert_eq!(
+                    view.read_with(cx, |v, _| v
+                        .skill_tab
+                        .protected_replace_draft()
+                        .map(|(n, d)| (n.to_owned(), d.to_owned()))),
+                    Some((
+                        "実窓置換B確定".to_owned(),
+                        view.read_with(cx, |v, _| v
+                            .skill_tab
+                            .protected_replace_draft()
+                            .unwrap()
+                            .1
+                            .to_owned())
+                    ))
+                );
+
+                // 4. Competing ops MUST hold while preserving Step 2 draft:
+                // (a) slot down key
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let fh = view.read(cx).skill_slots_focus.clone();
+                        window.focus(&fh, cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, window, cx| {
+                        send_key_no_simulated_ime(window, "down", cx)
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                assert_eq!(
+                    view.read_with(cx, |v, _| v.skill_tab.selected_slot()),
+                    Some(0)
+                );
+                // (b) clicking `skill-advanced-toggle`
+                let adv2_b = view
+                    .read_with(cx, |v, _| {
+                        v.test_skill_button_bounds
+                            .borrow()
+                            .get("skill-advanced-toggle")
+                            .copied()
+                    })
+                    .expect("skill-advanced-toggle bounds");
+                main_win
+                    .update(cx, |_, window, cx| click_bounds(window, adv2_b, cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                assert!(
+                    view.read_with(cx, |v, _| v.skill_tab.has_active_protected_replace_step2())
+                );
+                // (c) Ctrl+Z on MainWindow
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let fh = view.read(cx).focus_handle.clone();
+                        window.focus(&fh, cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, window, cx| {
+                        send_key_no_simulated_ime(window, "ctrl-z", cx)
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                view.read_with(cx, |v, cx| {
+                    assert_eq!(
+                        v.workspace.as_ref().unwrap().read(cx).skills()[0]
+                            .id
+                            .as_deref(),
+                        Some("2"),
+                        "MainWindow Ctrl+Z MUST be held during Step 2"
+                    );
+                });
+                // (d) Live CompareWindow Ctrl+Z MUST ALSO be held!
+                view.update(cx, |v, cx| v.open_compare_window(cx));
+                pump_frame(&main_win, cx).await;
+                pump_frame(&main_win, cx).await;
+                let cmp_handle = view
+                    .read_with(cx, |v, _| v.detached_compare.as_ref().map(|d| d.handle))
+                    .expect("detached compare window opened");
+                cmp_handle
+                    .update(cx, |_, cmp_win, cx| {
+                        send_key_no_simulated_ime(cmp_win, "ctrl-z", cx)
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                view.read_with(cx, |v, cx| {
+                    assert_eq!(
+                        v.workspace.as_ref().unwrap().read(cx).skills()[0]
+                            .id
+                            .as_deref(),
+                        Some("2"),
+                        "CompareWindow Ctrl+Z MUST be held during Step 2"
+                    );
+                    assert!(v.skill_tab.has_active_protected_replace_step2());
+                });
+                // (e) Tab switch Alt+1 -> Alt+3 preserves Step 2 draft.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        send_key_no_simulated_ime(window, "alt-1", cx)
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, window, cx| {
+                        send_key_no_simulated_ime(window, "alt-3", cx)
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                assert_eq!(
+                    view.read_with(cx, |v, _| v
+                        .skill_tab
+                        .protected_replace_draft()
+                        .map(|(n, _)| n.to_owned())),
+                    Some("実窓置換B確定".to_owned())
+                );
+                // (f) close / file-switch / export blocked.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        view.update(cx, |v, cx| {
+                            assert_eq!(
+                                v.evaluate_close_request(cx),
+                                crate::g2_editor::CloseRequestDecision::ConfirmUnsavedDiscard
+                            );
+                            assert!(v.can_save_or_checkpoint_now(cx).is_err());
+                            assert!(
+                                v.open_sheet_from_bytes(
+                                    "other.html".to_owned(),
+                                    make_g3c_two_defaults_window_html(),
+                                    window,
+                                    cx
+                                )
+                                .is_err()
+                            );
+                        });
+                    })
+                    .unwrap();
+
+                // 5. Explicit cancel -> Ctrl+Z succeeds and restores Default A (id=1) to slot 0!
+                let cancel2_b = view
+                    .read_with(cx, |v, _| {
+                        v.test_skill_button_bounds
+                            .borrow()
+                            .get("skill-replace-cancel-2")
+                            .copied()
+                    })
+                    .expect("skill-replace-cancel-2 bounds");
+                main_win
+                    .update(cx, |_, window, cx| click_bounds(window, cancel2_b, cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                assert!(
+                    !view.read_with(cx, |v, _| v.skill_tab.has_active_protected_replace_step2())
+                );
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let fh = view.read(cx).focus_handle.clone();
+                        window.focus(&fh, cx);
+                        send_key_no_simulated_ime(window, "ctrl-z", cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                assert_eq!(
+                    view.read_with(cx, |v, cx| v.workspace.as_ref().unwrap().read(cx).skills()
+                        [0]
+                    .id
+                    .clone()),
+                    Some("1".to_owned())
+                );
+
+                // 6. Step 1 on A (panel remains open after explicit cancel) -> Ctrl+Y (Redo moves B to slot 0) -> Step 1 invalidated!
+                let start3_b = view
+                    .read_with(cx, |v, _| {
+                        v.test_skill_button_bounds
+                            .borrow()
+                            .get("skill-replace-start")
+                            .copied()
+                    })
+                    .expect("skill-replace-start bounds");
+                main_win
+                    .update(cx, |_, window, cx| click_bounds(window, start3_b, cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let fh = view.read(cx).focus_handle.clone();
+                        window.focus(&fh, cx);
+                        send_key_no_simulated_ime(window, "ctrl-y", cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                view.read_with(cx, |v, cx| {
+                    assert_eq!(
+                        v.workspace.as_ref().unwrap().read(cx).skills()[0]
+                            .id
+                            .as_deref(),
+                        Some("2")
+                    );
+                    assert!(matches!(
+                        v.skill_tab.protected_replace(),
+                        ProtectedReplaceFlow::Idle
+                    ));
+                });
+
+                // 7. Complete valid 2-step Blank replacement on B via real clicks -> B becomes Original (skN), A stays Default.
+                let adv4_b = view
+                    .read_with(cx, |v, _| {
+                        v.test_skill_button_bounds
+                            .borrow()
+                            .get("skill-advanced-toggle")
+                            .copied()
+                    })
+                    .expect("skill-advanced-toggle bounds");
+                main_win
+                    .update(cx, |_, window, cx| click_bounds(window, adv4_b, cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                let start4_b = view
+                    .read_with(cx, |v, _| {
+                        v.test_skill_button_bounds
+                            .borrow()
+                            .get("skill-replace-start")
+                            .copied()
+                    })
+                    .expect("skill-replace-start bounds");
+                main_win
+                    .update(cx, |_, window, cx| click_bounds(window, start4_b, cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                let blank_b = view
+                    .read_with(cx, |v, _| {
+                        v.test_skill_button_bounds
+                            .borrow()
+                            .get("skill-replace-mode-blank")
+                            .copied()
+                    })
+                    .expect("skill-replace-mode-blank bounds");
+                main_win
+                    .update(cx, |_, window, cx| click_bounds(window, blank_b, cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, window, cx| {
+                        view.update(cx, |v, cx| {
+                            v.skill_replace_name_input.update(cx, |s, cx| {
+                                s.replace_text_in_range(None, "最終置換B", window, cx);
+                            });
+                            v.skill_replace_desc_area.update(cx, |s, cx| {
+                                s.replace_text_in_range(None, "最終説明B", window, cx);
+                            });
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                let confirm2_b = view
+                    .read_with(cx, |v, _| {
+                        v.test_skill_button_bounds
+                            .borrow()
+                            .get("skill-replace-confirm-2")
+                            .copied()
+                    })
+                    .expect("skill-replace-confirm-2 bounds");
+                main_win
+                    .update(cx, |_, window, cx| click_bounds(window, confirm2_b, cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                view.read_with(cx, |v, cx| {
+                    let skills = v.workspace.as_ref().unwrap().read(cx).skills();
+                    assert_eq!(skills[0].kind, sheet_core::SkillKind::Original);
+                    assert_eq!(skills[0].name.as_deref(), Some("最終置換B"));
+                    assert_eq!(skills[0].description.as_deref(), Some("最終説明B"));
+                    assert!(skills[0].id.as_deref().unwrap().starts_with("sk"));
+                    assert_eq!(skills[1].kind, sheet_core::SkillKind::Default);
+                    assert_eq!(skills[1].id.as_deref(), Some("1"));
+                });
+
+                done_flag.store(true, Ordering::SeqCst);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        assert!(
+            done.load(Ordering::SeqCst),
+            "aud_125_126 real-window test did not finish"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

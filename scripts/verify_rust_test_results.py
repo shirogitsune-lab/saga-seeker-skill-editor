@@ -177,6 +177,8 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "g3b_personalities::tests::aud_117_dnd_occupied_insert_empty_append_and_rejection_contract",
         "g3b_personalities_view::tests::aud_115_keybindings_and_focus_contexts",
         "g3b_personalities_view::tests::aud_116_real_window_gui_event_flow_and_negative_cases",
+        "g3b_personalities_view::tests::aud_118_real_window_catalog_scroll_tracking_and_bounds",
+        "g3b_personalities_view::tests::aud_116_real_window_ime_commit_enter_with_selected_candidate",
     ),
 }
 
@@ -480,6 +482,8 @@ def run_self_test() -> int:
         ("aud_117_dnd_occupied_insert_empty_append_and_rejection_contract", "R4-G3B"),
         ("aud_115_keybindings_and_focus_contexts", "R4-G3B"),
         ("aud_116_real_window_gui_event_flow_and_negative_cases", "R4-G3B"),
+        ("aud_118_real_window_catalog_scroll_tracking_and_bounds", "R4-G3B"),
+        ("aud_116_real_window_ime_commit_enter_with_selected_candidate", "R4-G3B"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -488,7 +492,7 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (67/67 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (69/69 cases passed)")
     return 0
 
 

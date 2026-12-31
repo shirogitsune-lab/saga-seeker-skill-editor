@@ -360,6 +360,18 @@ impl SheetWorkspace {
         self.session.vacant_skill_slot_count()
     }
 
+    pub fn skill_slot_uid(&self, index: usize) -> Option<u64> {
+        self.session.skill_slot_uid(index)
+    }
+
+    pub fn peek_undo_skill_slot_uids(&self) -> Option<Vec<u64>> {
+        self.session.peek_undo_skill_slot_uids()
+    }
+
+    pub fn peek_redo_skill_slot_uids(&self) -> Option<Vec<u64>> {
+        self.session.peek_redo_skill_slot_uids()
+    }
+
     pub fn pending_default_skill(&self, index: usize) -> Option<&DefaultSkillRecord> {
         self.session.pending_default_skill(index)
     }
@@ -984,6 +996,33 @@ impl SheetWorkspace {
                 self.last_error = Some(EditorErrorNotice {
                     section: SectionName::Skills,
                     message: format!("仮適用を取り消せません: {e}"),
+                });
+                Err(e)
+            }
+        }
+    }
+
+    pub fn confirm_pending_default_skill_with_text(
+        &mut self,
+        index: usize,
+        name: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Result<(), AppError> {
+        if self.ime_composing {
+            return Ok(());
+        }
+        match self
+            .session
+            .confirm_pending_default_skill_with_text(index, name, description)
+        {
+            Ok(()) => {
+                self.last_error = None;
+                Ok(())
+            }
+            Err(e) => {
+                self.last_error = Some(EditorErrorNotice {
+                    section: SectionName::Skills,
+                    message: format!("仮適用を確定できません: {e}"),
                 });
                 Err(e)
             }

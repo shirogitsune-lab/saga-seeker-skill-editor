@@ -479,6 +479,27 @@ impl Session {
         &self.current.draft
     }
 
+    /// Returns the ephemeral session-internal `slot_uid` for the skill currently at `index`,
+    /// if present (never serialized to HTML/JSON/`SSSE-DRAFT-2`). Used by GUI uncommitted-draft
+    /// tracking (AUD-119).
+    pub fn skill_slot_uid(&self, index: usize) -> Option<u64> {
+        self.current.skill_meta.get(index).map(|m| m.slot_uid)
+    }
+
+    /// Peeks the ephemeral `slot_uid` list of the next Undo target snapshot without mutating state.
+    pub fn peek_undo_skill_slot_uids(&self) -> Option<Vec<u64>> {
+        self.undo_stack
+            .last()
+            .map(|s| s.skill_meta.iter().map(|m| m.slot_uid).collect())
+    }
+
+    /// Peeks the ephemeral `slot_uid` list of the next Redo target snapshot without mutating state.
+    pub fn peek_redo_skill_slot_uids(&self) -> Option<Vec<u64>> {
+        self.redo_stack
+            .last()
+            .map(|s| s.skill_meta.iter().map(|m| m.slot_uid).collect())
+    }
+
     /// Returns the pending catalog skill record at `index`, if any (R4-G3a / AUD-107).
     pub fn pending_default_skill(&self, index: usize) -> Option<&DefaultSkillRecord> {
         self.current
@@ -1630,6 +1651,61 @@ impl Session {
         next.semantic.skills = next_skills;
         next.skill_meta = next_meta;
         next.draft = next_draft;
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Atomically applies the latest `(name, description)` text AND confirms an unpersisted pending
+    /// catalog choice in a single Undo/generation commit (AUD-121).
+    ///
+    /// - Matching normalized (`\r\n`/`\r` -> `\n`) `(name, description)` confirms the exact default.
+    /// - Diverging text (with non-empty `name`) converts the slot into an `Original` skill using
+    ///   the same `AUD-109` origin rules (`ConfirmedPendingOriginal` / `AddVacantOriginal`).
+    /// - On validation error, `self.current`, `undo_stack`, and `generation` remain unchanged.
+    pub fn confirm_pending_default_skill_with_text(
+        &mut self,
+        index: usize,
+        name: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Result<(), AppError> {
+        let Some(record) = self.pending_default_skill(index).cloned() else {
+            return Err(AppError::Core(CoreError::InvalidEdit(format!(
+                "skill slot {index} does not have an active pending default selection"
+            ))));
+        };
+        let name = name.into();
+        let description = description.into();
+        let baseline = self.verified_baseline.sheet();
+        let matches_catalog = normalize_newlines(&name) == normalize_newlines(&record.name)
+            && normalize_newlines(&description) == normalize_newlines(&record.description);
+
+        let mut next = self.current.clone();
+        if matches_catalog {
+            next.draft
+                .apply_default_skill(baseline, index, record.clone())?;
+            let meta = &mut next.skill_meta[index];
+            meta.op = if meta.source_index.is_some() {
+                SkillOpKind::ApplyDefault
+            } else {
+                SkillOpKind::AddVacantDefault
+            };
+            meta.pending_default = None;
+            meta.pending_prev = None;
+        } else {
+            next.draft
+                .convert_pending_default_to_original(baseline, index, name, description)?;
+            let meta = &mut next.skill_meta[index];
+            meta.op = if meta.source_index.is_some() {
+                SkillOpKind::ConfirmedPendingOriginal
+            } else {
+                SkillOpKind::AddVacantOriginal
+            };
+            meta.pending_default = None;
+            meta.pending_prev = None;
+        }
+        if let Some(slot) = sync_skill_snapshot_from_draft(baseline, &next.draft, index) {
+            next.semantic.skills[index] = slot;
+        }
         self.commit_edit(next);
         Ok(())
     }

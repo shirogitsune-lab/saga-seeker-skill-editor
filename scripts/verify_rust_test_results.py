@@ -189,6 +189,12 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "g3c_skills_view::tests::g3c_06_keybindings_focus_contexts_and_copy_consistency",
         "g3c_skills_view::tests::g3c_07_real_window_tab3_gui_event_flow_and_catalog_scroll_bounds",
         "g3c_skills_view::tests::g3c_08_real_window_tab3_ime_protected_replace_and_id_repair",
+        "g3c_skills::tests::aud_119_uncommitted_drafts_preserved_across_edits_reorder_delete_and_undo",
+        "g3c_skills::tests::aud_120_gui_uncommitted_blocks_close_switch_and_export_distinct_from_session_dirty",
+        "g3c_skills::tests::aud_121_pending_confirm_commits_latest_uncommitted_text_atomically",
+        "g3c_skills::tests::aud_122_id_repair_consent_invalidates_on_change_and_matches_committed_values",
+        "g3c_skills_view::tests::aud_123_real_window_ime_inputs_stay_mounted_across_rerender",
+        "g3c_skills_view::tests::aud_124_real_window_gui_event_buttons_and_true_scroll_negative_control",
     ),
 }
 
@@ -502,6 +508,12 @@ def run_self_test() -> int:
         ("g3c_06_keybindings_focus_contexts_and_copy_consistency", "R4-G3C"),
         ("g3c_07_real_window_tab3_gui_event_flow_and_catalog_scroll_bounds", "R4-G3C"),
         ("g3c_08_real_window_tab3_ime_protected_replace_and_id_repair", "R4-G3C"),
+        ("aud_119_uncommitted_drafts_preserved_across_edits_reorder_delete_and_undo", "R4-G3C"),
+        ("aud_120_gui_uncommitted_blocks_close_switch_and_export_distinct_from_session_dirty", "R4-G3C"),
+        ("aud_121_pending_confirm_commits_latest_uncommitted_text_atomically", "R4-G3C"),
+        ("aud_122_id_repair_consent_invalidates_on_change_and_matches_committed_values", "R4-G3C"),
+        ("aud_123_real_window_ime_inputs_stay_mounted_across_rerender", "R4-G3C"),
+        ("aud_124_real_window_gui_event_buttons_and_true_scroll_negative_control", "R4-G3C"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -510,7 +522,7 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (77/77 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (83/83 cases passed)")
     return 0
 
 

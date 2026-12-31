@@ -211,19 +211,26 @@ fn sync_gpui_theme(theme: ThemeMode, window: Option<&mut Window>, cx: &mut App) 
 fn shared_undo_input(
     field: &Entity<InputState>,
     workspace: Option<Entity<SheetWorkspace>>,
+    main_window: Option<WeakEntity<MainWindow>>,
     aria: &'static str,
 ) -> impl IntoElement {
     let undo_field = field.clone();
     let redo_field = field.clone();
     let undo_ws = workspace.clone();
     let redo_ws = workspace;
+    let undo_mw = main_window.clone();
+    let redo_mw = main_window;
     div()
         .capture_action(move |_: &InputUndo, _, cx| {
             cx.stop_propagation();
             if undo_field.read(cx).is_composing() {
                 return;
             }
-            if let Some(ws) = &undo_ws {
+            if let Some(mw) = &undo_mw {
+                let _ = mw.update(cx, |this, cx| {
+                    let _ = this.try_undo(cx);
+                });
+            } else if let Some(ws) = &undo_ws {
                 ws.update(cx, |w, cx| {
                     let _ = w.undo();
                     cx.notify();
@@ -235,7 +242,11 @@ fn shared_undo_input(
             if redo_field.read(cx).is_composing() {
                 return;
             }
-            if let Some(ws) = &redo_ws {
+            if let Some(mw) = &redo_mw {
+                let _ = mw.update(cx, |this, cx| {
+                    let _ = this.try_redo(cx);
+                });
+            } else if let Some(ws) = &redo_ws {
                 ws.update(cx, |w, cx| {
                     let _ = w.redo();
                     cx.notify();
@@ -253,6 +264,7 @@ fn shared_undo_input(
 fn ime_safe_textarea(
     field: &Entity<TextareaState>,
     workspace: Option<Entity<SheetWorkspace>>,
+    main_window: Option<WeakEntity<MainWindow>>,
     detached_token: Option<u64>,
     aria: &'static str,
 ) -> impl IntoElement {
@@ -262,6 +274,8 @@ fn ime_safe_textarea(
     let redo_field = field.clone();
     let undo_ws = workspace.clone();
     let redo_ws = workspace;
+    let undo_mw = main_window.clone();
+    let redo_mw = main_window;
     div()
         .capture_action(move |_: &IndentInline, window, cx| {
             cx.stop_propagation();
@@ -280,7 +294,14 @@ fn ime_safe_textarea(
             if undo_field.read(cx).is_composing() {
                 return;
             }
-            if let Some(ws) = &undo_ws {
+            if let Some(mw) = &undo_mw {
+                let _ = mw.update(cx, |this, cx| {
+                    let _ = match detached_token {
+                        Some(tok) => this.try_undo_for_detached_token(tok, cx),
+                        None => this.try_undo(cx),
+                    };
+                });
+            } else if let Some(ws) = &undo_ws {
                 ws.update(cx, |w, cx| {
                     let _ = match detached_token {
                         Some(tok) => w.undo_for_detached_token(tok),
@@ -295,7 +316,14 @@ fn ime_safe_textarea(
             if redo_field.read(cx).is_composing() {
                 return;
             }
-            if let Some(ws) = &redo_ws {
+            if let Some(mw) = &redo_mw {
+                let _ = mw.update(cx, |this, cx| {
+                    let _ = match detached_token {
+                        Some(tok) => this.try_redo_for_detached_token(tok, cx),
+                        None => this.try_redo(cx),
+                    };
+                });
+            } else if let Some(ws) = &redo_ws {
                 ws.update(cx, |w, cx| {
                     let _ = match detached_token {
                         Some(tok) => w.redo_for_detached_token(tok),
@@ -323,6 +351,7 @@ struct DetachedCompareHandle {
 /// (ADR 0016: unified Session, draft, and Undo/Redo history).
 struct CompareWindow {
     workspace: Entity<SheetWorkspace>,
+    main_window: WeakEntity<MainWindow>,
     token: u64,
     theme: ThemeMode,
     left_area: Entity<TextareaState>,
@@ -337,6 +366,7 @@ struct CompareWindow {
 impl CompareWindow {
     fn new(
         workspace: Entity<SheetWorkspace>,
+        main_window: WeakEntity<MainWindow>,
         token: u64,
         theme: ThemeMode,
         window: &mut Window,
@@ -348,6 +378,7 @@ impl CompareWindow {
 
         let mut this = Self {
             workspace: workspace.clone(),
+            main_window,
             token,
             theme,
             left_area: left_area.clone(),
@@ -547,17 +578,15 @@ impl Render for CompareWindow {
             .key_context("G1Shell")
             .on_action(cx.listener(|this, _: &UndoEdit, _, cx| {
                 if !this.is_any_composing(cx) {
-                    this.workspace.update(cx, |ws, cx| {
-                        let _ = ws.undo_for_detached_token(this.token);
-                        cx.notify();
+                    let _ = this.main_window.update(cx, |mw, cx| {
+                        let _ = mw.try_undo_for_detached_token(this.token, cx);
                     });
                 }
             }))
             .on_action(cx.listener(|this, _: &RedoEdit, _, cx| {
                 if !this.is_any_composing(cx) {
-                    this.workspace.update(cx, |ws, cx| {
-                        let _ = ws.redo_for_detached_token(this.token);
-                        cx.notify();
+                    let _ = this.main_window.update(cx, |mw, cx| {
+                        let _ = mw.try_redo_for_detached_token(this.token, cx);
                     });
                 }
             }))
@@ -594,9 +623,9 @@ impl Render for CompareWindow {
                                     .label("元に戻す")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if !this.is_any_composing(cx) {
-                                            this.workspace.update(cx, |ws, cx| {
-                                                let _ = ws.undo_for_detached_token(this.token);
-                                                cx.notify();
+                                            let _ = this.main_window.update(cx, |mw, cx| {
+                                                let _ =
+                                                    mw.try_undo_for_detached_token(this.token, cx);
                                             });
                                         }
                                     })),
@@ -604,9 +633,8 @@ impl Render for CompareWindow {
                             .child(Button::new("cmp-redo").label("やり直す").on_click(
                                 cx.listener(|this, _, _, cx| {
                                     if !this.is_any_composing(cx) {
-                                        this.workspace.update(cx, |ws, cx| {
-                                            let _ = ws.redo_for_detached_token(this.token);
-                                            cx.notify();
+                                        let _ = this.main_window.update(cx, |mw, cx| {
+                                            let _ = mw.try_redo_for_detached_token(this.token, cx);
                                         });
                                     }
                                 }),
@@ -641,6 +669,7 @@ impl Render for CompareWindow {
                                 d.child(ime_safe_textarea(
                                     &self.left_area,
                                     ws_handle.clone(),
+                                    Some(self.main_window.clone()),
                                     Some(self.token),
                                     "比較左ペイン",
                                 ))
@@ -668,6 +697,7 @@ impl Render for CompareWindow {
                                 d.child(ime_safe_textarea(
                                     &self.right_area,
                                     ws_handle,
+                                    Some(self.main_window.clone()),
                                     Some(self.token),
                                     "比較右ペイン",
                                 ))
@@ -705,7 +735,6 @@ pub struct MainWindow {
     web_download_notice: Option<String>,
     workspace: Option<Entity<SheetWorkspace>>,
     workspace_sub: Option<Subscription>,
-    last_synced_skill_gen: Option<sheet_app::SessionGeneration>,
     detached_compare: Option<DetachedCompareHandle>,
     detached_compare_mirror: Rc<std::cell::RefCell<Option<(u64, WindowId, AnyWindowHandle)>>>,
     close_guard: MainCloseGuardState,
@@ -737,6 +766,9 @@ pub struct MainWindow {
     skill_catalog_scroll: ScrollHandle,
     #[cfg(test)]
     test_disable_skill_catalog_scroll_follow: bool,
+    #[cfg(test)]
+    test_skill_button_bounds:
+        Rc<std::cell::RefCell<std::collections::BTreeMap<&'static str, Bounds<Pixels>>>>,
     ime_name_target: Option<ImeEditTarget>,
     ime_name_reading_target: Option<ImeEditTarget>,
     ime_profile_target: Option<ImeEditTarget>,
@@ -812,7 +844,6 @@ impl MainWindow {
             web_download_notice: None,
             workspace: None,
             workspace_sub: None,
-            last_synced_skill_gen: None,
             detached_compare: None,
             detached_compare_mirror: Rc::new(std::cell::RefCell::new(None)),
             close_guard: MainCloseGuardState::new(),
@@ -844,6 +875,10 @@ impl MainWindow {
             skill_catalog_scroll,
             #[cfg(test)]
             test_disable_skill_catalog_scroll_follow: false,
+            #[cfg(test)]
+            test_skill_button_bounds: Rc::new(std::cell::RefCell::new(
+                std::collections::BTreeMap::new(),
+            )),
             ime_name_target: None,
             ime_name_reading_target: None,
             ime_profile_target: None,
@@ -1577,7 +1612,6 @@ impl MainWindow {
         self.close_detached_compare_window(cx);
         self.close_guard.reset();
         self.workspace_sub = None;
-        self.last_synced_skill_gen = None;
         self.ime_name_target = None;
         self.ime_name_reading_target = None;
         self.ime_profile_target = None;
@@ -1604,8 +1638,7 @@ impl MainWindow {
         self.skill_replace_desc_area
             .update(cx, |s, cx| s.set_value("", window, cx));
         self.syncing_inputs = false;
-        self.skill_tab.reconcile_with_workspace(ws.read(cx), true);
-        self.last_synced_skill_gen = Some(ws.read(cx).generation());
+        self.skill_tab.reconcile_with_workspace(ws.read(cx));
         let ws_sub = cx.observe_in(&ws, window, |this, _, window, cx| {
             this.sync_inputs_from_workspace(window, cx);
             cx.notify();
@@ -1617,6 +1650,159 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// Returns `true` when either `Session::dirty()` OR GUI-only Tab 3 uncommitted state exists
+    /// (AUD-120). Strictly separates the two states while protecting both against silent loss.
+    pub(crate) fn has_any_unsaved_or_uncommitted(&self, cx: &App) -> bool {
+        self.workspace.as_ref().is_some_and(|w| w.read(cx).dirty())
+            || self.skill_tab.has_gui_uncommitted_changes()
+    }
+
+    fn unsaved_or_uncommitted_block_message(&self, cx: &App, action: &str) -> String {
+        let ws_dirty = self.workspace.as_ref().is_some_and(|w| w.read(cx).dirty());
+        let gui_summary = self.skill_tab.gui_uncommitted_summary();
+        match (ws_dirty, gui_summary) {
+            (true, Some(summary)) => format!(
+                "未保存の変更と未反映入力（{summary}）があるため{action}できません。先に反映・破棄してください（破棄確認は R4-G5 で接続予定）。"
+            ),
+            (false, Some(summary)) => format!(
+                "未反映入力（{summary}）があるため{action}できません。先に「変更を反映」または「未反映を破棄」してください。"
+            ),
+            (true, None) => {
+                format!("未保存の変更があるため{action}できません（破棄確認は R4-G5 で接続予定）。")
+            }
+            (false, None) => format!("{action}できません。"),
+        }
+    }
+
+    /// Guard for save, recovery checkpoint, or Web export (AUD-120): rejects when IME is composing
+    /// or GUI-only Tab 3 uncommitted inputs / pending confirmations remain unresolved.
+    pub(crate) fn can_save_or_checkpoint_now(&self, cx: &App) -> Result<(), String> {
+        if self.is_any_input_composing(cx) {
+            return Err(
+                "日本語 IME 変換中のため出力・保存できません。変換を確定または取り消してください。"
+                    .to_owned(),
+            );
+        }
+        if let Some(summary) = self.skill_tab.gui_uncommitted_summary() {
+            return Err(format!(
+                "未反映入力（{summary}）が残っているため出力・保存を保留しました。先に反映または「未反映を破棄」してください。"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Runs Undo guarded by `SkillTabState::guard_undo_for_uncommitted` (AUD-119).
+    pub(crate) fn try_undo(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.is_any_input_composing(cx) {
+            return false;
+        }
+        let Some(ws) = &self.workspace else {
+            return false;
+        };
+        if let Err(msg) = self.skill_tab.guard_undo_for_uncommitted(ws.read(cx)) {
+            self.open_error = Some(msg);
+            cx.notify();
+            return false;
+        }
+        let res = ws.update(cx, |w, cx| {
+            let r = w.undo();
+            cx.notify();
+            r
+        });
+        if res.is_ok() && self.open_error.is_some() {
+            self.open_error = None;
+        }
+        cx.notify();
+        res.unwrap_or(false)
+    }
+
+    /// Runs Redo guarded by `SkillTabState::guard_redo_for_uncommitted` (AUD-119).
+    pub(crate) fn try_redo(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.is_any_input_composing(cx) {
+            return false;
+        }
+        let Some(ws) = &self.workspace else {
+            return false;
+        };
+        if let Err(msg) = self.skill_tab.guard_redo_for_uncommitted(ws.read(cx)) {
+            self.open_error = Some(msg);
+            cx.notify();
+            return false;
+        }
+        let res = ws.update(cx, |w, cx| {
+            let r = w.redo();
+            cx.notify();
+            r
+        });
+        if res.is_ok() && self.open_error.is_some() {
+            self.open_error = None;
+        }
+        cx.notify();
+        res.unwrap_or(false)
+    }
+
+    pub(crate) fn try_undo_for_detached_token(
+        &mut self,
+        token: u64,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.is_any_input_composing(cx) {
+            return false;
+        }
+        let Some(ws) = &self.workspace else {
+            return false;
+        };
+        if !ws.read(cx).is_current_detached_token(token) {
+            return false;
+        }
+        if let Err(msg) = self.skill_tab.guard_undo_for_uncommitted(ws.read(cx)) {
+            self.open_error = Some(msg);
+            cx.notify();
+            return false;
+        }
+        let res = ws.update(cx, |w, cx| {
+            let r = w.undo_for_detached_token(token);
+            cx.notify();
+            r
+        });
+        if res.is_ok() && self.open_error.is_some() {
+            self.open_error = None;
+        }
+        cx.notify();
+        res.unwrap_or(false)
+    }
+
+    pub(crate) fn try_redo_for_detached_token(
+        &mut self,
+        token: u64,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.is_any_input_composing(cx) {
+            return false;
+        }
+        let Some(ws) = &self.workspace else {
+            return false;
+        };
+        if !ws.read(cx).is_current_detached_token(token) {
+            return false;
+        }
+        if let Err(msg) = self.skill_tab.guard_redo_for_uncommitted(ws.read(cx)) {
+            self.open_error = Some(msg);
+            cx.notify();
+            return false;
+        }
+        let res = ws.update(cx, |w, cx| {
+            let r = w.redo_for_detached_token(token);
+            cx.notify();
+            r
+        });
+        if res.is_ok() && self.open_error.is_some() {
+            self.open_error = None;
+        }
+        cx.notify();
+        res.unwrap_or(false)
+    }
+
     /// Opens the OS file dialog (Desktop) or browser `<input type="file">` (Web) (AUD-91 / Plan 1).
     fn request_open_html(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_any_input_composing(cx) {
@@ -1625,11 +1811,9 @@ impl MainWindow {
             cx.notify();
             return;
         }
-        if self.workspace.as_ref().is_some_and(|w| w.read(cx).dirty()) {
-            self.open_error = Some(
-                "未保存の変更があるため別のシートを開けません（破棄確認は R4-G5 で接続予定）。"
-                    .to_owned(),
-            );
+        if self.has_any_unsaved_or_uncommitted(cx) {
+            self.open_error =
+                Some(self.unsaved_or_uncommitted_block_message(cx, "別のシートを開く"));
             cx.notify();
             return;
         }
@@ -1678,10 +1862,8 @@ impl MainWindow {
             cx.notify();
             return Err(msg);
         }
-        if self.workspace.as_ref().is_some_and(|w| w.read(cx).dirty()) {
-            let msg =
-                "未保存の変更があるため別のシートを開けません（破棄確認は R4-G5 で接続予定）。"
-                    .to_owned();
+        if self.has_any_unsaved_or_uncommitted(cx) {
+            let msg = self.unsaved_or_uncommitted_block_message(cx, "別のシートを開く");
             self.open_error = Some(msg.clone());
             cx.notify();
             return Err(msg);
@@ -1704,6 +1886,7 @@ impl MainWindow {
 
     /// Renders the current draft to HTML bytes and triggers browser download on Web.
     pub fn trigger_web_download(&mut self, cx: &mut Context<Self>) -> Result<Vec<u8>, String> {
+        self.can_save_or_checkpoint_now(cx)?;
         let Some(ws) = &self.workspace else {
             return Err("シートが読み込まれていません。".to_owned());
         };
@@ -1785,10 +1968,8 @@ impl MainWindow {
             cx.notify();
             return Err(msg);
         }
-        if self.workspace.as_ref().is_some_and(|w| w.read(cx).dirty()) {
-            let msg =
-                "未保存の変更があるため別のシートを開けません（破棄確認は R4-G5 で接続予定）。"
-                    .to_owned();
+        if self.has_any_unsaved_or_uncommitted(cx) {
+            let msg = self.unsaved_or_uncommitted_block_message(cx, "別のシートを開く");
             self.open_error = Some(msg.clone());
             cx.notify();
             return Err(msg);
@@ -1877,13 +2058,14 @@ impl MainWindow {
 
     fn evaluate_close_request(&self, cx: &App) -> CloseRequestDecision {
         let composing = self.is_any_input_composing(cx);
-        let dirty = self.workspace.as_ref().is_some_and(|w| w.read(cx).dirty());
-        self.close_guard.evaluate(composing, dirty)
+        let dirty_or_uncommitted = self.has_any_unsaved_or_uncommitted(cx);
+        self.close_guard.evaluate(composing, dirty_or_uncommitted)
     }
 
-    /// Handles OS close button (`X` / `WM_CLOSE`), `Alt+F4`, and quit requests (AUD-95).
+    /// Handles OS close button (`X` / `WM_CLOSE`), `Alt+F4`, and quit requests (AUD-95 / AUD-120).
     /// Blocks closing while IME is composing (without implicitly committing or discarding preedit),
-    /// and shows a non-re-entrant discard confirmation when unsaved edits exist.
+    /// and shows a non-re-entrant discard confirmation when unsaved edits OR GUI-only uncommitted
+    /// Tab 3 inputs/confirmations exist.
     fn handle_os_close_request(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.web_bridge.is_some() || cfg!(target_family = "wasm") {
             return true;
@@ -1907,12 +2089,31 @@ impl MainWindow {
                 if !self.close_guard.begin_unsaved_confirm() {
                     return false;
                 }
+                let ws_dirty = self.workspace.as_ref().is_some_and(|w| w.read(cx).dirty());
+                let gui_summary = self.skill_tab.gui_uncommitted_summary();
+                let (title, detail) = match (ws_dirty, gui_summary) {
+                    (true, Some(summary)) => (
+                        "未保存の変更と未反映入力があります".to_owned(),
+                        format!(
+                            "このまま閉じると未保存の変更および未反映入力（{summary}）は失われます（保存機能は R4-G5 で接続予定）。"
+                        ),
+                    ),
+                    (false, Some(summary)) => (
+                        "未反映のスキル入力があります".to_owned(),
+                        format!(
+                            "Session は未変更ですが、未反映入力（{summary}）が存在します。このまま閉じると失われます。"
+                        ),
+                    ),
+                    _ => (
+                        "未保存の変更があります".to_owned(),
+                        "このまま閉じると未保存の変更は失われます（保存機能は R4-G5 で接続予定）。"
+                            .to_owned(),
+                    ),
+                };
                 let rx = window.prompt(
                     PromptLevel::Warning,
-                    "未保存の変更があります",
-                    Some(
-                        "このまま閉じると未保存の変更は失われます（保存機能は R4-G5 で接続予定）。",
-                    ),
+                    &title,
+                    Some(&detail),
                     &["キャンセル", "破棄して閉じる"],
                     cx,
                 );
@@ -1937,6 +2138,7 @@ impl MainWindow {
     ) -> bool {
         let composing = self.is_any_input_composing(cx);
         if self.close_guard.resolve_unsaved_confirm(discard, composing) {
+            self.skill_tab.discard_all_uncommitted_drafts();
             self.close_detached_compare_window(cx);
             window.remove_window();
             true
@@ -2004,11 +2206,7 @@ impl MainWindow {
         };
         let p_len = ws.read(cx).personalities().len();
         self.personality_tab.reconcile_selected_slot(p_len);
-        let cur_gen = ws.read(cx).generation();
-        let clear_uncommitted = self.last_synced_skill_gen != Some(cur_gen);
-        self.last_synced_skill_gen = Some(cur_gen);
-        self.skill_tab
-            .reconcile_with_workspace(ws.read(cx), clear_uncommitted);
+        self.skill_tab.reconcile_with_workspace(ws.read(cx));
         let (name_val, reading_val, prof_val, cmp_val) = {
             let w = ws.read(cx);
             (
@@ -2116,8 +2314,9 @@ impl MainWindow {
             ..Default::default()
         };
         let ws_for_finish = ws.clone();
+        let mw_weak = cx.weak_entity();
         let task = gpui_kit::open_window(opts, cx, move |window, cx| {
-            cx.new(|cx| CompareWindow::new(ws, token, theme, window, cx))
+            cx.new(|cx| CompareWindow::new(ws, mw_weak, token, theme, window, cx))
         });
         cx.spawn(async move |view, cx| match task.await {
             Ok((cmp_handle, cmp_entity)) => {
@@ -2195,6 +2394,7 @@ impl MainWindow {
         let detach_disabled = w.is_detached_open_or_opening() || w.is_ime_composing();
         let personalities_summary = format_personality_summary(w.personalities());
         let ws_handle = Some(ws.clone());
+        let mw_handle = Some(cx.weak_entity());
 
         let mut accordion_bar = div().flex().flex_wrap().gap_1();
         for field in ProfileField::ALL {
@@ -2243,6 +2443,7 @@ impl MainWindow {
                             d.child(ime_safe_textarea(
                                 &self.compare_area,
                                 ws_handle.clone(),
+                                mw_handle.clone(),
                                 None,
                                 "比較ペイン",
                             ))
@@ -2292,6 +2493,7 @@ impl MainWindow {
                                 d.child(shared_undo_input(
                                     &self.name_input,
                                     ws_handle.clone(),
+                                    mw_handle.clone(),
                                     "名前",
                                 ))
                             })
@@ -2301,28 +2503,14 @@ impl MainWindow {
                         Button::new("g2-undo")
                             .label("元に戻す (Ctrl+Z)")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if !this.is_any_input_composing(cx)
-                                    && let Some(ws) = &this.workspace
-                                {
-                                    ws.update(cx, |w, cx| {
-                                        let _ = w.undo();
-                                        cx.notify();
-                                    });
-                                }
+                                let _ = this.try_undo(cx);
                             })),
                     )
                     .child(
                         Button::new("g2-redo")
                             .label("やり直す (Ctrl+Y)")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if !this.is_any_input_composing(cx)
-                                    && let Some(ws) = &this.workspace
-                                {
-                                    ws.update(cx, |w, cx| {
-                                        let _ = w.redo();
-                                        cx.notify();
-                                    });
-                                }
+                                let _ = this.try_redo(cx);
                             })),
                     )
                     .child(
@@ -2354,6 +2542,7 @@ impl MainWindow {
                                 d.child(shared_undo_input(
                                     &self.name_reading_input,
                                     ws_handle.clone(),
+                                    mw_handle.clone(),
                                     "読み仮名（任意）",
                                 ))
                             })
@@ -2380,6 +2569,7 @@ impl MainWindow {
                         d.child(ime_safe_textarea(
                             &self.profile_area,
                             ws_handle,
+                            mw_handle,
                             None,
                             "プロフィール本文",
                         ))
@@ -2459,6 +2649,7 @@ impl Render for MainWindow {
         let pal = ThemePalette::for_theme(settings.theme);
         let hc = pal.high_contrast;
         let ws_dirty = self.workspace.as_ref().is_some_and(|w| w.read(cx).dirty());
+        let gui_uncommitted_summary = self.skill_tab.gui_uncommitted_summary();
         let ws_read_only = self.workspace.as_ref().is_some_and(|w| {
             w.read(cx)
                 .session()
@@ -2554,7 +2745,20 @@ impl Render for MainWindow {
                                     .text_sm()
                                     .text_color(status_color)
                                     .child(Label::new(tone.badge_text())),
-                            ),
+                            )
+                            .when_some(gui_uncommitted_summary.clone(), |d, _| {
+                                d.child(
+                                    div()
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded_sm()
+                                        .border_1()
+                                        .border_color(pal.status_warning)
+                                        .text_sm()
+                                        .text_color(pal.status_warning)
+                                        .child(Label::new("[未反映あり]")),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -2796,6 +3000,15 @@ impl Render for MainWindow {
                             .text_color(status_color)
                             .child(Label::new(tone.badge_text())),
                     )
+                    .when_some(gui_uncommitted_summary, |d, summary| {
+                        d.child(
+                            div()
+                                .text_sm()
+                                .font_bold()
+                                .text_color(pal.status_warning)
+                                .child(Label::new(format!("[未反映あり: {summary}]"))),
+                        )
+                    })
                     .child(
                         div()
                             .text_sm()
@@ -2884,24 +3097,10 @@ impl Render for MainWindow {
                 }
             }))
             .on_action(cx.listener(|this, _: &UndoEdit, _, cx| {
-                if !this.is_any_input_composing(cx)
-                    && let Some(ws) = &this.workspace
-                {
-                    ws.update(cx, |w, cx| {
-                        let _ = w.undo();
-                        cx.notify();
-                    });
-                }
+                let _ = this.try_undo(cx);
             }))
             .on_action(cx.listener(|this, _: &RedoEdit, _, cx| {
-                if !this.is_any_input_composing(cx)
-                    && let Some(ws) = &this.workspace
-                {
-                    ws.update(cx, |w, cx| {
-                        let _ = w.redo();
-                        cx.notify();
-                    });
-                }
+                let _ = this.try_redo(cx);
             }))
             .on_action(cx.listener(|this, _: &MovePersonalityUp, window, cx| {
                 if this.is_any_input_composing(cx) {

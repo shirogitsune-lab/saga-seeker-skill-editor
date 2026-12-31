@@ -20,6 +20,18 @@ use crate::g2_editor::SheetWorkspace;
 /// Canonical skill type filters for the bundled 96-entry default skill catalog.
 pub const DEFAULT_SKILL_TYPES: [&str; 3] = ["肉体", "精神", "社会"];
 
+/// Key identifying the owner of a GUI-only uncommitted skill detail buffer (AUD-119).
+///
+/// Registered skills are keyed by the ephemeral session-internal `slot_uid` so reorders,
+/// other-section edits, and unrelated deletions never drop or mis-route uncommitted edits.
+/// Trailing vacant slots (not yet registered in `Session`) are keyed by slot index.
+/// Neither key is ever serialized to HTML, JSON, or `SSSE-DRAFT-2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SkillDraftKey {
+    Registered(u64),
+    VacantSlot(usize),
+}
+
 /// Per-slot uncommitted detail buffer held purely in the GUI so switching slots preserves
 /// unsaved edits on their owning slot without leaking across slots or touching `Session`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -106,13 +118,14 @@ pub enum ProtectedReplaceFlow {
     },
 }
 
-/// Explicit consent state for repairing an `OriginalNeedsIdRepair` skill's ID on edit.
+/// Explicit consent state for repairing an `OriginalNeedsIdRepair` skill's ID on edit (AUD-122).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum IdRepairConsentFlow {
     #[default]
     Idle,
     AwaitingConsent {
         slot_index: usize,
+        slot_uid: u64,
         draft_name: String,
         draft_description: String,
         reason: String,
@@ -123,7 +136,7 @@ pub enum IdRepairConsentFlow {
 pub struct SkillTabState {
     catalog: DefaultSkillCatalog,
     selected_slot: Option<usize>,
-    uncommitted_drafts: BTreeMap<usize, SkillDetailDraft>,
+    uncommitted_drafts: BTreeMap<SkillDraftKey, SkillDetailDraft>,
     catalog_open: bool,
     catalog_query: String,
     catalog_type_filter: Option<&'static str>,
@@ -210,8 +223,150 @@ impl SkillTabState {
             .map(|(msg, is_err)| (msg.as_str(), *is_err))
     }
 
-    pub fn uncommitted_draft(&self, slot_index: usize) -> Option<&SkillDetailDraft> {
-        self.uncommitted_drafts.get(&slot_index)
+    pub fn draft_key_for_slot(ws: &SheetWorkspace, slot_index: usize) -> Option<SkillDraftKey> {
+        if slot_index >= ws.total_skill_slot_count() {
+            return None;
+        }
+        if let Some(uid) = ws.skill_slot_uid(slot_index) {
+            Some(SkillDraftKey::Registered(uid))
+        } else {
+            Some(SkillDraftKey::VacantSlot(slot_index))
+        }
+    }
+
+    pub fn uncommitted_draft(
+        &self,
+        ws: &SheetWorkspace,
+        slot_index: usize,
+    ) -> Option<&SkillDetailDraft> {
+        let key = Self::draft_key_for_slot(ws, slot_index)?;
+        self.uncommitted_drafts.get(&key)
+    }
+
+    pub fn uncommitted_draft_count(&self) -> usize {
+        self.uncommitted_drafts.len()
+    }
+
+    pub fn has_uncommitted_drafts(&self) -> bool {
+        !self.uncommitted_drafts.is_empty()
+    }
+
+    pub fn has_in_progress_confirmation(&self) -> bool {
+        !matches!(self.id_repair_consent, IdRepairConsentFlow::Idle)
+            || !matches!(self.protected_replace, ProtectedReplaceFlow::Idle)
+    }
+
+    /// Returns `true` when GUI-only Tab 3 state (uncommitted detail buffers or an in-progress
+    /// confirmation/replacement dialog) would be lost on window close, sheet switch, or export
+    /// (AUD-120). Strictly distinct from `Session::dirty()`.
+    pub fn has_gui_uncommitted_changes(&self) -> bool {
+        self.has_uncommitted_drafts() || self.has_in_progress_confirmation()
+    }
+
+    pub fn gui_uncommitted_summary(&self) -> Option<String> {
+        if !self.has_gui_uncommitted_changes() {
+            return None;
+        }
+        let mut parts: Vec<String> = Vec::new();
+        if !self.uncommitted_drafts.is_empty() {
+            parts.push(format!(
+                "スキル未反映入力 {} 件",
+                self.uncommitted_drafts.len()
+            ));
+        }
+        if matches!(
+            self.id_repair_consent,
+            IdRepairConsentFlow::AwaitingConsent { .. }
+        ) {
+            parts.push("ID 修復同意確認中".to_owned());
+        }
+        if matches!(
+            self.protected_replace,
+            ProtectedReplaceFlow::Step1ChooseMode { .. }
+                | ProtectedReplaceFlow::Step2FinalConfirm { .. }
+        ) {
+            parts.push("保護済みデフォルト置換確認中".to_owned());
+        }
+        Some(parts.join("・"))
+    }
+
+    /// Explicitly discards the uncommitted draft of ONLY the currently selected slot (AUD-119).
+    pub fn discard_selected_uncommitted_draft(&mut self, ws: &SheetWorkspace) -> bool {
+        let Some(slot_index) = self.selected_slot else {
+            return false;
+        };
+        let Some(key) = Self::draft_key_for_slot(ws, slot_index) else {
+            return false;
+        };
+        let removed = self.uncommitted_drafts.remove(&key).is_some();
+        if matches!(
+            &self.id_repair_consent,
+            IdRepairConsentFlow::AwaitingConsent {
+                slot_index: ci,
+                ..
+            } if *ci == slot_index
+        ) {
+            self.id_repair_consent = IdRepairConsentFlow::Idle;
+        }
+        if removed {
+            self.set_ok(format!(
+                "枠 {} の未反映入力を破棄しました。",
+                slot_index + 1
+            ));
+        }
+        removed
+    }
+
+    /// Explicitly discards all GUI-only uncommitted drafts and transient confirmations (e.g., only
+    /// after explicit user discard confirmation on close).
+    pub fn discard_all_uncommitted_drafts(&mut self) {
+        self.uncommitted_drafts.clear();
+        self.clear_transient_confirmations();
+    }
+
+    /// Guards Undo so uncommitted drafts whose owning skill would disappear (or vacant drafts that
+    /// would collide with a populated slot) are never silently dropped or mis-routed (AUD-119).
+    pub fn guard_undo_for_uncommitted(&mut self, ws: &SheetWorkspace) -> Result<(), String> {
+        let Some(target_uids) = ws.peek_undo_skill_slot_uids() else {
+            return Ok(());
+        };
+        self.check_uncommitted_against_target_uids(&target_uids, "元に戻す")
+    }
+
+    /// Guards Redo so uncommitted drafts whose owning skill would disappear (or vacant drafts that
+    /// would collide with a populated slot) are never silently dropped or mis-routed (AUD-119).
+    pub fn guard_redo_for_uncommitted(&mut self, ws: &SheetWorkspace) -> Result<(), String> {
+        let Some(target_uids) = ws.peek_redo_skill_slot_uids() else {
+            return Ok(());
+        };
+        self.check_uncommitted_against_target_uids(&target_uids, "やり直す")
+    }
+
+    fn check_uncommitted_against_target_uids(
+        &mut self,
+        target_uids: &[u64],
+        action_label: &str,
+    ) -> Result<(), String> {
+        for key in self.uncommitted_drafts.keys() {
+            match *key {
+                SkillDraftKey::Registered(uid) => {
+                    if !target_uids.contains(&uid) {
+                        return Err(self.set_err(format!(
+                            "未反映入力のあるスキルが「{action_label}」で消失するため保留しました。先に反映または「未反映を破棄」してください。"
+                        )));
+                    }
+                }
+                SkillDraftKey::VacantSlot(idx) => {
+                    if idx < target_uids.len() {
+                        return Err(self.set_err(format!(
+                            "未使用枠 {} の未反映入力が「{action_label}」後の登録枠と競合するため保留しました。先に反映または「未反映を破棄」してください。",
+                            idx + 1
+                        )));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn mark_ime_commit_enter_guard(&mut self) {
@@ -259,7 +414,7 @@ impl SkillTabState {
 
         let mut rows = Vec::with_capacity(total);
         for slot_index in 0..total {
-            let has_uncommitted_draft = self.uncommitted_drafts.contains_key(&slot_index);
+            let has_uncommitted_draft = self.uncommitted_draft(ws, slot_index).is_some();
             if let Some(snap) = skills.get(slot_index) {
                 let pending = ws.pending_default_skill(slot_index);
                 let category = match (pending, snap.kind) {
@@ -351,8 +506,10 @@ impl SkillTabState {
 
     /// Returns the effective `(name, description)` displayed in the right-hand detail editor
     /// for `slot_index` (uncommitted buffer if present, otherwise current `Session` value).
+    /// Structurally read-only slots (e.g., saved `Default` / `Unknown`) still return their real
+    /// text so users can inspect it (AUD-123).
     pub fn detail_values(&self, ws: &SheetWorkspace, slot_index: usize) -> (String, String) {
-        if let Some(d) = self.uncommitted_drafts.get(&slot_index) {
+        if let Some(d) = self.uncommitted_draft(ws, slot_index) {
             return (d.name.clone(), d.description.clone());
         }
         if let Some(snap) = ws.skills().get(slot_index) {
@@ -369,17 +526,16 @@ impl SkillTabState {
         }
     }
 
-    /// Explains why the currently selected slot cannot be directly edited, if applicable.
-    pub fn detail_readonly_reason(
+    /// Explains why `slot_index` is **structurally** read-only independent of transient IME state.
+    /// The view mounts `Input`/`Textarea` whenever this returns `None`, so IME composition never
+    /// unmounts the focused input widget during re-render (AUD-123).
+    pub fn detail_structural_readonly_reason(
         &self,
         ws: &SheetWorkspace,
         slot_index: usize,
     ) -> Option<&'static str> {
         if let Some(reason) = ws.skills_readonly_reason() {
             return Some(reason);
-        }
-        if ws.is_ime_composing() {
-            return Some("日本語 IME 変換中のため変更を反映できません。");
         }
         if let Some(snap) = ws.skills().get(slot_index) {
             if ws.pending_default_skill(slot_index).is_some() {
@@ -403,7 +559,30 @@ impl SkillTabState {
         }
     }
 
-    /// Returns `true` when the selected slot accepts direct text edits in the detail pane.
+    /// Explains why the currently selected slot cannot be applied right now (structural reason OR
+    /// active IME composition).
+    pub fn detail_readonly_reason(
+        &self,
+        ws: &SheetWorkspace,
+        slot_index: usize,
+    ) -> Option<&'static str> {
+        if let Some(reason) = self.detail_structural_readonly_reason(ws, slot_index) {
+            return Some(reason);
+        }
+        if ws.is_ime_composing() {
+            return Some("日本語 IME 変換中のため変更を反映できません。");
+        }
+        None
+    }
+
+    /// Returns `true` when the detail `Input`/`Textarea` widgets MUST be mounted (independent of
+    /// transient IME composition, AUD-123).
+    pub fn can_mount_detail_inputs(&self, ws: &SheetWorkspace, slot_index: usize) -> bool {
+        self.detail_structural_readonly_reason(ws, slot_index)
+            .is_none()
+    }
+
+    /// Returns `true` when applying detail changes is currently allowed (structural AND not IME).
     pub fn can_edit_detail(&self, ws: &SheetWorkspace, slot_index: usize) -> bool {
         self.detail_readonly_reason(ws, slot_index).is_none()
     }
@@ -481,9 +660,11 @@ impl SkillTabState {
         }
     }
 
-    /// Reconciles UI selection and transient flows after Undo/Redo/delete/reorder/recovery.
-    pub fn reconcile_with_workspace(&mut self, ws: &SheetWorkspace, clear_uncommitted: bool) {
+    /// Reconciles UI selection and transient confirmation flows with `ws` WITHOUT ever clearing
+    /// unrelated uncommitted detail buffers (AUD-119 / AUD-122).
+    pub fn reconcile_with_workspace(&mut self, ws: &SheetWorkspace) {
         let total = ws.total_skill_slot_count();
+        let skills_len = ws.skills().len();
         if total == 0 {
             self.selected_slot = None;
         } else if let Some(sel) = self.selected_slot {
@@ -493,32 +674,61 @@ impl SkillTabState {
         } else {
             self.selected_slot = Some(0);
         }
-        if clear_uncommitted {
-            self.uncommitted_drafts.clear();
-            self.clear_transient_confirmations();
-        } else {
-            let valid_len = total;
-            self.uncommitted_drafts.retain(|&idx, _| idx < valid_len);
-            if let ProtectedReplaceFlow::Step1ChooseMode { slot_index }
-            | ProtectedReplaceFlow::Step2FinalConfirm { slot_index, .. } =
-                &self.protected_replace
-                && (*slot_index >= ws.skills().len()
-                    || ws.skills()[*slot_index].kind != SkillKind::Default
-                    || ws.pending_default_skill(*slot_index).is_some())
-            {
-                self.protected_replace = ProtectedReplaceFlow::Idle;
-                self.advanced_replace_open = false;
-            }
-            if let IdRepairConsentFlow::AwaitingConsent { slot_index, .. } = &self.id_repair_consent
-                && (*slot_index >= ws.skills().len()
-                    || ws.skills()[*slot_index].kind != SkillKind::OriginalNeedsIdRepair)
-            {
+
+        // Prune ONLY vacant-slot entries that are out-of-range, or entries whose content now
+        // exactly matches the owning `Session` skill (never drop unrelated uncommitted drafts!).
+        self.uncommitted_drafts.retain(|key, draft| match *key {
+            SkillDraftKey::Registered(uid) => (0..skills_len).any(|i| {
+                ws.skill_slot_uid(i) == Some(uid) && {
+                    let snap = &ws.skills()[i];
+                    let (bn, bd) = if snap.kind == SkillKind::EmptySlot {
+                        ("", "")
+                    } else {
+                        (
+                            snap.name.as_deref().unwrap_or(""),
+                            snap.description.as_deref().unwrap_or(""),
+                        )
+                    };
+                    draft.name != bn || draft.description != bd
+                }
+            }),
+            SkillDraftKey::VacantSlot(idx) => idx < total && idx >= skills_len,
+        });
+
+        if let ProtectedReplaceFlow::Step1ChooseMode { slot_index }
+        | ProtectedReplaceFlow::Step2FinalConfirm { slot_index, .. } = &self.protected_replace
+            && (*slot_index >= skills_len
+                || ws.skills()[*slot_index].kind != SkillKind::Default
+                || ws.pending_default_skill(*slot_index).is_some())
+        {
+            self.protected_replace = ProtectedReplaceFlow::Idle;
+            self.advanced_replace_open = false;
+        }
+
+        // Invalidate ID repair consent if the target UID moved/changed/disappeared or its draft
+        // no longer matches the consented `(draft_name, draft_description)` (AUD-122).
+        if let IdRepairConsentFlow::AwaitingConsent {
+            slot_index,
+            slot_uid,
+            draft_name,
+            draft_description,
+            ..
+        } = &self.id_repair_consent
+        {
+            let still_valid = *slot_index < skills_len
+                && ws.skill_slot_uid(*slot_index) == Some(*slot_uid)
+                && ws.skills()[*slot_index].kind == SkillKind::OriginalNeedsIdRepair
+                && self.detail_values(ws, *slot_index)
+                    == (draft_name.clone(), draft_description.clone());
+            if !still_valid {
                 self.id_repair_consent = IdRepairConsentFlow::Idle;
             }
         }
     }
 
-    /// Updates ONLY the uncommitted detail buffer for `slot_index` (never touches `Session`).
+    /// Updates ONLY the uncommitted detail buffer for `slot_index` keyed by `SkillDraftKey`
+    /// (never touches `Session`). Invalidates any active ID-repair consent on that slot when its
+    /// content changes so stale text can never be confirmed (AUD-119 / AUD-122).
     pub fn update_detail_draft(
         &mut self,
         slot_index: usize,
@@ -526,9 +736,9 @@ impl SkillTabState {
         description: impl Into<String>,
         ws: &SheetWorkspace,
     ) {
-        if slot_index >= ws.total_skill_slot_count() {
+        let Some(key) = Self::draft_key_for_slot(ws, slot_index) else {
             return;
-        }
+        };
         let name = name.into();
         let description = description.into();
         let base_vals = if let Some(snap) = ws.skills().get(slot_index) {
@@ -544,10 +754,31 @@ impl SkillTabState {
             (String::new(), String::new())
         };
         if name == base_vals.0 && description == base_vals.1 {
-            self.uncommitted_drafts.remove(&slot_index);
+            self.uncommitted_drafts.remove(&key);
         } else {
-            self.uncommitted_drafts
-                .insert(slot_index, SkillDetailDraft { name, description });
+            self.uncommitted_drafts.insert(
+                key,
+                SkillDetailDraft {
+                    name: name.clone(),
+                    description: description.clone(),
+                },
+            );
+        }
+
+        // AUD-122: invalidate pending ID-repair consent if the target slot's text changed.
+        if let IdRepairConsentFlow::AwaitingConsent {
+            slot_uid,
+            draft_name,
+            draft_description,
+            ..
+        } = &self.id_repair_consent
+            && ws.skill_slot_uid(slot_index) == Some(*slot_uid)
+            && (*draft_name != name || *draft_description != description)
+        {
+            self.id_repair_consent = IdRepairConsentFlow::Idle;
+            let _ = self.set_err(
+                "入力内容が変更されたため ID 修復同意を失効しました。最新内容で「変更を反映」から再確認してください。",
+            );
         }
     }
 
@@ -571,12 +802,15 @@ impl SkillTabState {
             ));
         }
         let (name, description) = self.detail_values(ws, slot_index);
+        let draft_key = Self::draft_key_for_slot(ws, slot_index);
 
         if let Some(snap) = ws.skills().get(slot_index).cloned() {
             if ws.pending_default_skill(slot_index).is_some() {
                 ws.edit_pending_default_skill(slot_index, name, description)
                     .map_err(|e| self.set_err(format!("仮適用スキルを更新できません: {e}")))?;
-                self.uncommitted_drafts.remove(&slot_index);
+                if let Some(k) = draft_key {
+                    self.uncommitted_drafts.remove(&k);
+                }
                 self.set_ok(format!(
                     "枠 {} の仮適用スキルを更新しました。",
                     slot_index + 1
@@ -593,6 +827,9 @@ impl SkillTabState {
                     return Err(self.set_err("形式不明（Unknown）のスキルは編集できません。"));
                 }
                 SkillKind::OriginalNeedsIdRepair => {
+                    let Some(slot_uid) = ws.skill_slot_uid(slot_index) else {
+                        return Err(self.set_err("対象スキルの内部識別子を取得できませんでした。"));
+                    };
                     let reason = if snap.id.as_deref().is_none_or(str::is_empty) {
                         "このスキルは空 ID のため、編集するには新しい skN への ID 修復同意が必要です。"
                     } else {
@@ -600,6 +837,7 @@ impl SkillTabState {
                     };
                     self.id_repair_consent = IdRepairConsentFlow::AwaitingConsent {
                         slot_index,
+                        slot_uid,
                         draft_name: name,
                         draft_description: description,
                         reason: reason.to_owned(),
@@ -612,7 +850,9 @@ impl SkillTabState {
                 SkillKind::Original => {
                     ws.edit_original_skill(slot_index, name, description, false)
                         .map_err(|e| self.set_err(format!("スキルを更新できません: {e}")))?;
-                    self.uncommitted_drafts.remove(&slot_index);
+                    if let Some(k) = draft_key {
+                        self.uncommitted_drafts.remove(&k);
+                    }
                     self.set_ok(format!(
                         "枠 {} のオリジナルスキルを更新しました。",
                         slot_index + 1
@@ -622,7 +862,9 @@ impl SkillTabState {
                 SkillKind::EmptySlot => {
                     ws.edit_empty_skill(slot_index, name, description)
                         .map_err(|e| self.set_err(format!("空スロットへ登録できません: {e}")))?;
-                    self.uncommitted_drafts.remove(&slot_index);
+                    if let Some(k) = draft_key {
+                        self.uncommitted_drafts.remove(&k);
+                    }
                     self.set_ok(format!(
                         "枠 {} の空スロットへオリジナルスキルを登録しました。",
                         slot_index + 1
@@ -634,7 +876,9 @@ impl SkillTabState {
 
         ws.add_vacant_original_skill(slot_index, name, description)
             .map_err(|e| self.set_err(format!("未使用枠へ追加できません: {e}")))?;
-        self.uncommitted_drafts.remove(&slot_index);
+        if let Some(k) = draft_key {
+            self.uncommitted_drafts.remove(&k);
+        }
         self.set_ok(format!(
             "枠 {} の未使用枠へオリジナルスキルを追加しました。",
             slot_index + 1
@@ -642,7 +886,7 @@ impl SkillTabState {
         Ok(true)
     }
 
-    // --- ID Repair Consent Flow ---
+    // --- ID Repair Consent Flow (AUD-122) ---
 
     pub fn confirm_id_repair(&mut self, ws: &mut SheetWorkspace) -> Result<(), String> {
         if ws.is_ime_composing() {
@@ -652,25 +896,38 @@ impl SkillTabState {
         }
         let IdRepairConsentFlow::AwaitingConsent {
             slot_index,
+            slot_uid,
             draft_name,
             draft_description,
             ..
-        } = self.id_repair_consent.clone()
+        } = std::mem::take(&mut self.id_repair_consent)
         else {
             return Err(self.set_err("ID 修復の確認待ち状態ではありません。"));
         };
-        if ws
-            .skills()
-            .get(slot_index)
-            .is_none_or(|s| s.kind != SkillKind::OriginalNeedsIdRepair)
+        if self.selected_slot != Some(slot_index) {
+            return Err(self.set_err(
+                "選択枠が切り替わったため ID 修復同意を失効しました。再度確認してください。",
+            ));
+        }
+        if ws.skill_slot_uid(slot_index) != Some(slot_uid)
+            || ws
+                .skills()
+                .get(slot_index)
+                .is_none_or(|s| s.kind != SkillKind::OriginalNeedsIdRepair)
         {
-            self.id_repair_consent = IdRepairConsentFlow::Idle;
-            return Err(self.set_err("対象スキルが要 ID 修復状態ではありません。"));
+            return Err(self
+                .set_err("対象スキルの位置または種別が変わったため ID 修復同意を失効しました。"));
+        }
+        let current_vals = self.detail_values(ws, slot_index);
+        if current_vals != (draft_name.clone(), draft_description.clone()) {
+            return Err(self.set_err(
+                "同意画面の表示後に入力内容が変更されたため ID 修復同意を失効しました。最新内容で再確認してください。",
+            ));
         }
         ws.edit_original_skill(slot_index, draft_name, draft_description, true)
             .map_err(|e| self.set_err(format!("ID 修復と更新に失敗しました: {e}")))?;
-        self.id_repair_consent = IdRepairConsentFlow::Idle;
-        self.uncommitted_drafts.remove(&slot_index);
+        self.uncommitted_drafts
+            .remove(&SkillDraftKey::Registered(slot_uid));
         self.set_ok(format!(
             "枠 {} の ID を修復してオリジナルスキルを更新しました。",
             slot_index + 1
@@ -813,6 +1070,7 @@ impl SkillTabState {
             self.protected_replace = ProtectedReplaceFlow::Idle;
             return Err(self.set_err("1 段階確認および選択枠の一致が必要です。"));
         }
+        let old_key = Self::draft_key_for_slot(ws, slot_index);
         ws.replace_default_skill_with_original(
             slot_index,
             draft_name,
@@ -823,7 +1081,9 @@ impl SkillTabState {
         .map_err(|e| self.set_err(format!("保護済みデフォルトを置換できません: {e}")))?;
         self.protected_replace = ProtectedReplaceFlow::Idle;
         self.advanced_replace_open = false;
-        self.uncommitted_drafts.remove(&slot_index);
+        if let Some(k) = old_key {
+            self.uncommitted_drafts.remove(&k);
+        }
         self.set_ok(format!(
             "枠 {} のデフォルトスキルをオリジナルスキルへ置換しました。",
             slot_index + 1
@@ -986,6 +1246,11 @@ impl SkillTabState {
         let Some(slot_index) = self.selected_slot else {
             return Err(self.set_err("適用先のスキル枠を選択してください。"));
         };
+        if self.uncommitted_draft(ws, slot_index).is_some() {
+            return Err(self.set_err(
+                "この枠には未反映入力があります。別のデフォルトスキルを仮適用する前に反映または「未反映を破棄」してください。",
+            ));
+        }
         let Some(id) = self.selected_catalog_id.clone() else {
             return Err(self.set_err("デフォルトスキル候補が選択されていません。"));
         };
@@ -1006,7 +1271,6 @@ impl SkillTabState {
         ws.select_pending_default_skill(slot_index, record)
             .map_err(|e| self.set_err(format!("デフォルトスキルを仮適用できません: {e}")))?;
         self.catalog_open = false;
-        self.uncommitted_drafts.remove(&slot_index);
         self.clear_transient_confirmations();
         self.set_ok(format!(
             "枠 {} に「{name}」を仮適用しました（保存前は名前・説明を編集できます）。",
@@ -1015,6 +1279,9 @@ impl SkillTabState {
         Ok(())
     }
 
+    /// Confirms the selected pending default skill INCLUDING any latest uncommitted detail edits
+    /// in one atomic commit (AUD-121). On validation error, uncommitted input and pending state
+    /// remain intact.
     pub fn confirm_pending_selected(&mut self, ws: &mut SheetWorkspace) -> Result<(), String> {
         if ws.is_ime_composing() {
             return Err(self.set_err("日本語 IME 変換中のため仮適用を確定できません。"));
@@ -1022,9 +1289,18 @@ impl SkillTabState {
         let Some(slot_index) = self.selected_slot else {
             return Err(self.set_err("スキル枠が選択されていません。"));
         };
-        ws.confirm_pending_default_skill(slot_index)
-            .map_err(|e| self.set_err(format!("仮適用を確定できません: {e}")))?;
-        self.uncommitted_drafts.remove(&slot_index);
+        let draft_key = Self::draft_key_for_slot(ws, slot_index);
+        let pending_draft = self.uncommitted_draft(ws, slot_index).cloned();
+        if let Some(d) = pending_draft {
+            ws.confirm_pending_default_skill_with_text(slot_index, d.name, d.description)
+                .map_err(|e| self.set_err(format!("仮適用を確定できません: {e}")))?;
+        } else {
+            ws.confirm_pending_default_skill(slot_index)
+                .map_err(|e| self.set_err(format!("仮適用を確定できません: {e}")))?;
+        }
+        if let Some(k) = draft_key {
+            self.uncommitted_drafts.remove(&k);
+        }
         self.set_ok(format!("枠 {} の仮適用を確定しました。", slot_index + 1));
         Ok(())
     }
@@ -1036,9 +1312,12 @@ impl SkillTabState {
         let Some(slot_index) = self.selected_slot else {
             return Err(self.set_err("スキル枠が選択されていません。"));
         };
+        let draft_key = Self::draft_key_for_slot(ws, slot_index);
         ws.cancel_pending_default_skill(slot_index)
             .map_err(|e| self.set_err(format!("仮適用を取り消せません: {e}")))?;
-        self.uncommitted_drafts.remove(&slot_index);
+        if let Some(k) = draft_key {
+            self.uncommitted_drafts.remove(&k);
+        }
         self.clear_transient_confirmations();
         self.set_ok(format!(
             "枠 {} の仮適用を取り消し、元の状態へ復元しました。",
@@ -1047,10 +1326,11 @@ impl SkillTabState {
         Ok(())
     }
 
-    // --- Delete & Reorder ---
+    // --- Delete & Reorder (AUD-119: never drop unrelated uncommitted drafts) ---
 
     /// Deletes the selected skill slot (middle -> explicit `EmptySlot`, tail -> vacant slot).
-    /// Never compacts remaining skill slots.
+    /// Never compacts remaining skill slots and never drops uncommitted edits of other slots.
+    /// If the targeted slot itself has an uncommitted edit, deletion is held until resolved.
     pub fn delete_selected_skill(&mut self, ws: &mut SheetWorkspace) -> Result<(), String> {
         if ws.is_ime_composing() {
             return Err(self.set_err(
@@ -1066,11 +1346,30 @@ impl SkillTabState {
         if slot_index >= ws.skills().len() {
             return Err(self.set_err("未使用枠は削除できません。"));
         }
+        if self.uncommitted_draft(ws, slot_index).is_some() {
+            return Err(self.set_err(format!(
+                "枠 {} には未反映入力があるため削除を保留しました。先に反映または「未反映を破棄」してください。",
+                slot_index + 1
+            )));
+        }
         let was_tail = slot_index + 1 == ws.skills().len();
         ws.delete_skill(slot_index)
             .map_err(|e| self.set_err(format!("スキルを削除できません: {e}")))?;
-        self.uncommitted_drafts.clear();
-        self.clear_transient_confirmations();
+        if matches!(
+            &self.id_repair_consent,
+            IdRepairConsentFlow::AwaitingConsent { slot_index: ci, .. } if *ci == slot_index
+        ) {
+            self.id_repair_consent = IdRepairConsentFlow::Idle;
+        }
+        if matches!(
+            &self.protected_replace,
+            ProtectedReplaceFlow::Step1ChooseMode { slot_index: ci }
+                | ProtectedReplaceFlow::Step2FinalConfirm { slot_index: ci, .. }
+                if *ci == slot_index
+        ) {
+            self.protected_replace = ProtectedReplaceFlow::Idle;
+            self.advanced_replace_open = false;
+        }
         if was_tail {
             self.set_ok(format!(
                 "末尾枠 {} を削除し、未使用枠へ戻しました。",
@@ -1104,7 +1403,7 @@ impl SkillTabState {
         ws.reorder_skills(perm)
             .map_err(|e| self.set_err(format!("スキルを並べ替えできません: {e}")))?;
         self.selected_slot = Some(slot_index - 1);
-        self.uncommitted_drafts.clear();
+        // Uncommitted drafts follow their owning `slot_uid`; only position-bound confirmations reset.
         self.clear_transient_confirmations();
         self.set_ok(format!(
             "枠 {} を枠 {} へ移動しました。",
@@ -1133,7 +1432,7 @@ impl SkillTabState {
         ws.reorder_skills(perm)
             .map_err(|e| self.set_err(format!("スキルを並べ替えできません: {e}")))?;
         self.selected_slot = Some(slot_index + 1);
-        self.uncommitted_drafts.clear();
+        // Uncommitted drafts follow their owning `slot_uid`; only position-bound confirmations reset.
         self.clear_transient_confirmations();
         self.set_ok(format!(
             "枠 {} を枠 {} へ移動しました。",
@@ -1721,5 +2020,321 @@ mod tests {
         fn undo_blocked_check(&self, ws: &mut SheetWorkspace) -> bool {
             ws.undo().unwrap_or(false)
         }
+    }
+
+    #[test]
+    fn aud_119_uncommitted_drafts_preserved_across_edits_reorder_delete_and_undo() {
+        let mut ws = SheetWorkspace::open_bytes(
+            "rich.html",
+            make_default_rich_html(),
+            ProcessSaveGate::new(),
+        )
+        .unwrap();
+        let mut st = SkillTabState::new().unwrap();
+
+        // 1. Uncommitted draft on slot 1 survives unrelated edits (name, status, personality).
+        assert!(st.select_slot(1, &ws));
+        st.update_detail_draft(1, "未反映A", "説明A", &ws);
+        ws.edit_name("基本情報変更").unwrap();
+        ws.edit_status_rank(sheet_core::StatusField::ALL[0], sheet_core::StatusRank::A)
+            .unwrap();
+        let pcat = bundled_personality_catalog().unwrap();
+        ws.set_personalities(vec![pcat.all()[0].clone()]).unwrap();
+        st.reconcile_with_workspace(&ws);
+        assert_eq!(
+            st.detail_values(&ws, 1),
+            ("未反映A".to_owned(), "説明A".to_owned())
+        );
+
+        // 2. Uncommitted draft on slot 1 survives editing & committing another skill (slot 3).
+        assert!(st.select_slot(3, &ws));
+        st.update_detail_draft(3, "別スキルB", "説明B", &ws);
+        assert!(st.apply_selected_detail(&mut ws).unwrap());
+        st.reconcile_with_workspace(&ws);
+        assert_eq!(
+            st.detail_values(&ws, 1),
+            ("未反映A".to_owned(), "説明A".to_owned())
+        );
+        assert!(st.uncommitted_draft(&ws, 3).is_none());
+
+        // 3. Uncommitted draft follows its owning `slot_uid` across reorder (1 -> 0).
+        assert!(st.select_slot(1, &ws));
+        assert!(st.move_selected_skill_up(&mut ws).is_ok());
+        assert_eq!(st.selected_slot(), Some(0));
+        st.reconcile_with_workspace(&ws);
+        assert_eq!(
+            st.detail_values(&ws, 0),
+            ("未反映A".to_owned(), "説明A".to_owned())
+        );
+        assert!(st.uncommitted_draft(&ws, 1).is_none());
+
+        // 4. Deleting OTHER skill (tail slot 3) preserves slot 0 uncommitted draft.
+        assert!(st.select_slot(3, &ws));
+        assert!(st.delete_selected_skill(&mut ws).is_ok());
+        st.reconcile_with_workspace(&ws);
+        assert_eq!(
+            st.detail_values(&ws, 0),
+            ("未反映A".to_owned(), "説明A".to_owned())
+        );
+
+        // 5. Deleting the slot WITH an uncommitted draft is held until resolved.
+        assert!(st.select_slot(0, &ws));
+        assert!(st.delete_selected_skill(&mut ws).is_err());
+        assert_eq!(
+            st.detail_values(&ws, 0),
+            ("未反映A".to_owned(), "説明A".to_owned())
+        );
+
+        // 6. Multiple uncommitted drafts: applying one clears ONLY that one.
+        assert!(st.select_slot(2, &ws));
+        st.update_detail_draft(2, "未反映C", "説明C", &ws);
+        assert_eq!(st.uncommitted_draft_count(), 2);
+        assert!(st.select_slot(0, &ws));
+        assert!(st.apply_selected_detail(&mut ws).unwrap());
+        st.reconcile_with_workspace(&ws);
+        assert_eq!(st.uncommitted_draft_count(), 1);
+        assert_eq!(
+            st.detail_values(&ws, 2),
+            ("未反映C".to_owned(), "説明C".to_owned())
+        );
+
+        // 7. Undo/Redo guard allows Undo when owning UID survives, blocks when it would vanish.
+        assert!(st.guard_undo_for_uncommitted(&ws).is_ok());
+        assert!(ws.undo().unwrap()); // undoes apply of slot 0; slot 2 UID still present
+        st.reconcile_with_workspace(&ws);
+        assert_eq!(
+            st.detail_values(&ws, 2),
+            ("未反映C".to_owned(), "説明C".to_owned())
+        );
+
+        // Add vacant slot 3 -> draft on slot 3 -> Undo would remove slot 3's UID -> MUST hold!
+        assert!(st.select_slot(3, &ws));
+        st.update_detail_draft(3, "新規D", "説明D", &ws);
+        assert!(st.apply_selected_detail(&mut ws).unwrap());
+        st.update_detail_draft(3, "新規D未反映", "説明D2", &ws);
+        assert!(st.guard_undo_for_uncommitted(&ws).is_err());
+        assert!(st.discard_selected_uncommitted_draft(&ws));
+        assert!(st.guard_undo_for_uncommitted(&ws).is_ok());
+    }
+
+    #[test]
+    fn aud_120_gui_uncommitted_blocks_close_switch_and_export_distinct_from_session_dirty() {
+        let ws = SheetWorkspace::open_bytes(
+            "rich.html",
+            make_default_rich_html(),
+            ProcessSaveGate::new(),
+        )
+        .unwrap();
+        let mut st = SkillTabState::new().unwrap();
+
+        // Clean initial state.
+        assert!(!ws.dirty());
+        assert!(!st.has_gui_uncommitted_changes());
+        assert!(st.gui_uncommitted_summary().is_none());
+
+        // Name-only uncommitted edit: Session::dirty() stays false, GUI flag is true!
+        assert!(st.select_slot(1, &ws));
+        st.update_detail_draft(1, "名前のみ未反映", "説明A", &ws);
+        assert!(!ws.dirty());
+        assert!(st.has_gui_uncommitted_changes());
+        assert!(st.gui_uncommitted_summary().unwrap().contains("1 件"));
+
+        // Clear name-only edit -> clean again.
+        assert!(st.discard_selected_uncommitted_draft(&ws));
+        assert!(!st.has_gui_uncommitted_changes());
+
+        // Description-only uncommitted edit.
+        st.update_detail_draft(1, "独自技", "説明のみ変更", &ws);
+        assert!(!ws.dirty());
+        assert!(st.has_gui_uncommitted_changes());
+        assert!(st.discard_selected_uncommitted_draft(&ws));
+
+        // ID repair consent in progress (with draft matching).
+        assert!(st.select_slot(2, &ws));
+        st.update_detail_draft(2, "修復待ち", "説明", &ws);
+        let mut ws_mut = ws;
+        assert!(!st.apply_selected_detail(&mut ws_mut).unwrap());
+        assert!(!ws_mut.dirty());
+        assert!(st.has_in_progress_confirmation());
+        assert!(st.has_gui_uncommitted_changes());
+        assert!(
+            st.gui_uncommitted_summary()
+                .unwrap()
+                .contains("ID 修復同意確認中")
+        );
+        st.cancel_id_repair();
+        assert!(st.discard_selected_uncommitted_draft(&ws_mut));
+        assert!(!st.has_gui_uncommitted_changes());
+
+        // Protected default replacement in progress.
+        assert!(st.select_slot(0, &ws_mut));
+        assert!(st.toggle_advanced_replace(&ws_mut).unwrap());
+        assert!(st.begin_protected_replace_step1(&ws_mut).is_ok());
+        assert!(!ws_mut.dirty());
+        assert!(st.has_in_progress_confirmation());
+        assert!(
+            st.gui_uncommitted_summary()
+                .unwrap()
+                .contains("保護済みデフォルト置換確認中")
+        );
+        st.cancel_protected_replace();
+        assert!(!st.has_gui_uncommitted_changes());
+    }
+
+    #[test]
+    fn aud_121_pending_confirm_commits_latest_uncommitted_text_atomically() {
+        let dir = temp_dir("aud-121");
+        let ops = WindowsSaveOps;
+        let mut ws = SheetWorkspace::open_bytes(
+            "rich.html",
+            make_default_rich_html(),
+            ProcessSaveGate::new(),
+        )
+        .unwrap();
+        let mut st = SkillTabState::new().unwrap();
+
+        // 1. Apply pending default on slot 4, edit name WITHOUT clicking apply, then confirm directly.
+        assert!(st.select_slot(4, &ws));
+        assert!(st.open_catalog_dialog(&ws).is_ok());
+        assert!(st.select_catalog_id("2"));
+        assert!(st.apply_selected_catalog_to_slot(&mut ws).is_ok());
+        let def2 = st.catalog().get_by_id("2").unwrap().clone();
+        let gen_before_confirm = ws.generation();
+        st.update_detail_draft(4, "仮適用最新編集", "最新説明", &ws);
+        assert!(st.confirm_pending_selected(&mut ws).is_ok());
+        assert_eq!(ws.skills()[4].name.as_deref(), Some("仮適用最新編集"));
+        assert_eq!(ws.skills()[4].description.as_deref(), Some("最新説明"));
+        assert_eq!(ws.skills()[4].kind, SkillKind::Original);
+        assert!(ws.pending_default_skill(4).is_none());
+        assert!(st.uncommitted_draft(&ws, 4).is_none());
+        // Single atomic generation bump!
+        assert_eq!(ws.generation().get(), gen_before_confirm.get() + 1);
+
+        // Undo reverts to pending state, Redo restores confirmed Original, recovery round-trips.
+        assert!(ws.undo().unwrap());
+        assert!(ws.pending_default_skill(4).is_some());
+        assert!(ws.redo().unwrap());
+        assert_eq!(ws.skills()[4].name.as_deref(), Some("仮適用最新編集"));
+        let mut store = RecoveryStore::open(dir.join("recovery")).unwrap();
+        let cp = ws.save_recovery_checkpoint(&mut store).unwrap();
+        let mut rec_ws = SheetWorkspace::open_bytes(
+            "rich.html",
+            make_default_rich_html(),
+            ProcessSaveGate::new(),
+        )
+        .unwrap();
+        rec_ws.apply_recovered_checkpoint(&cp).unwrap();
+        assert_eq!(
+            rec_ws.render_draft_bytes().unwrap(),
+            ws.render_draft_bytes().unwrap()
+        );
+
+        // 2. CRLF-normalized matching catalog text confirms as Default!
+        assert!(st.select_slot(5, &ws));
+        assert!(st.open_catalog_dialog(&ws).is_ok());
+        assert!(st.select_catalog_id("3"));
+        assert!(st.apply_selected_catalog_to_slot(&mut ws).is_ok());
+        let def3 = st.catalog().get_by_id("3").unwrap().clone();
+        st.update_detail_draft(5, &def3.name, def3.description.replace('\n', "\r\n"), &ws);
+        assert!(st.confirm_pending_selected(&mut ws).is_ok());
+        assert_eq!(ws.skills()[5].kind, SkillKind::Default);
+        assert_eq!(ws.skills()[5].id.as_deref(), Some(def3.id.as_str()));
+
+        // 3. Invalid empty name on confirm keeps pending state AND uncommitted draft intact.
+        assert!(st.select_slot(1, &ws));
+        assert!(st.open_catalog_dialog(&ws).is_ok());
+        assert!(st.select_catalog_id("4"));
+        assert!(st.apply_selected_catalog_to_slot(&mut ws).is_ok());
+        st.update_detail_draft(1, "", "空名テスト", &ws);
+        let gen_before_fail = ws.generation();
+        assert!(st.confirm_pending_selected(&mut ws).is_err());
+        assert!(ws.pending_default_skill(1).is_some());
+        assert!(st.uncommitted_draft(&ws, 1).is_some());
+        assert_eq!(ws.generation(), gen_before_fail);
+
+        // Re-selecting another catalog item on a slot with uncommitted draft is held.
+        assert!(st.open_catalog_dialog(&ws).is_ok());
+        assert!(st.select_catalog_id("5"));
+        assert!(st.apply_selected_catalog_to_slot(&mut ws).is_err());
+        let _ = (def2, ops);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn aud_122_id_repair_consent_invalidates_on_change_and_matches_committed_values() {
+        let mut ws = SheetWorkspace::open_bytes(
+            "rich.html",
+            make_default_rich_html(),
+            ProcessSaveGate::new(),
+        )
+        .unwrap();
+        let mut st = SkillTabState::new().unwrap();
+
+        // 1. Name change A -> open consent -> change B -> consent invalidated, confirm MUST reject!
+        assert!(st.select_slot(2, &ws));
+        st.update_detail_draft(2, "変更A", "説明A", &ws);
+        assert!(!st.apply_selected_detail(&mut ws).unwrap());
+        assert!(matches!(
+            st.id_repair_consent(),
+            IdRepairConsentFlow::AwaitingConsent { slot_index: 2, .. }
+        ));
+        st.update_detail_draft(2, "変更B", "説明A", &ws);
+        assert!(matches!(st.id_repair_consent(), IdRepairConsentFlow::Idle));
+        assert!(st.confirm_id_repair(&mut ws).is_err());
+        assert_eq!(ws.skills()[2].kind, SkillKind::OriginalNeedsIdRepair);
+        assert_eq!(ws.skills()[2].name.as_deref(), Some("空ID技"));
+
+        // 2. Description-only change invalidates consent.
+        assert!(!st.apply_selected_detail(&mut ws).unwrap());
+        st.update_detail_draft(2, "変更B", "説明Bのみ変更", &ws);
+        assert!(matches!(st.id_repair_consent(), IdRepairConsentFlow::Idle));
+        assert!(st.confirm_id_repair(&mut ws).is_err());
+
+        // 3. Reorder invalidates consent.
+        assert!(!st.apply_selected_detail(&mut ws).unwrap());
+        assert!(st.move_selected_skill_up(&mut ws).is_ok());
+        assert!(matches!(st.id_repair_consent(), IdRepairConsentFlow::Idle));
+        assert!(st.confirm_id_repair(&mut ws).is_err());
+
+        // 4. Slot switch invalidates consent.
+        assert_eq!(st.selected_slot(), Some(1));
+        assert!(!st.apply_selected_detail(&mut ws).unwrap());
+        assert!(st.select_slot(0, &ws));
+        assert!(matches!(st.id_repair_consent(), IdRepairConsentFlow::Idle));
+
+        // 5. Undo invalidates consent.
+        assert!(st.select_slot(1, &ws));
+        assert!(!st.apply_selected_detail(&mut ws).unwrap());
+        assert!(ws.undo().unwrap());
+        st.reconcile_with_workspace(&ws);
+        assert!(matches!(st.id_repair_consent(), IdRepairConsentFlow::Idle));
+
+        // 6. Confirm with exact unchanged draft succeeds ONCE; second rapid click fails!
+        assert!(st.select_slot(2, &ws));
+        st.update_detail_draft(2, "確定技", "確定説明", &ws);
+        assert!(!st.apply_selected_detail(&mut ws).unwrap());
+        assert!(st.confirm_id_repair(&mut ws).is_ok());
+        assert_eq!(ws.skills()[2].kind, SkillKind::Original);
+        assert_eq!(ws.skills()[2].name.as_deref(), Some("確定技"));
+        assert_eq!(ws.skills()[2].description.as_deref(), Some("確定説明"));
+        assert!(st.confirm_id_repair(&mut ws).is_err());
+
+        // 7. Cancel keeps uncommitted draft intact without repairing ID.
+        let mut ws2 = SheetWorkspace::open_bytes(
+            "rich.html",
+            make_default_rich_html(),
+            ProcessSaveGate::new(),
+        )
+        .unwrap();
+        let mut st2 = SkillTabState::new().unwrap();
+        assert!(st2.select_slot(2, &ws2));
+        st2.update_detail_draft(2, "キャンセル後保持", "説明", &ws2);
+        assert!(!st2.apply_selected_detail(&mut ws2).unwrap());
+        st2.cancel_id_repair();
+        assert_eq!(ws2.skills()[2].kind, SkillKind::OriginalNeedsIdRepair);
+        assert_eq!(
+            st2.detail_values(&ws2, 2),
+            ("キャンセル後保持".to_owned(), "説明".to_owned())
+        );
     }
 }

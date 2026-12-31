@@ -51,6 +51,26 @@ fn focus_safe_textarea(field: &Entity<TextareaState>, aria: &'static str) -> imp
 }
 
 impl MainWindow {
+    fn wrap_test_skill_btn(&self, id: &'static str, child: impl IntoElement) -> AnyElement {
+        #[cfg(test)]
+        {
+            let map = self.test_skill_button_bounds.clone();
+            div()
+                .on_children_prepainted(move |bounds, _, _| {
+                    if let Some(b) = bounds.first().copied() {
+                        map.borrow_mut().insert(id, b);
+                    }
+                })
+                .child(child)
+                .into_any_element()
+        }
+        #[cfg(not(test))]
+        {
+            let _ = id;
+            child.into_any_element()
+        }
+    }
+
     pub(crate) fn sync_skill_detail_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ws) = &self.workspace else {
             return;
@@ -117,6 +137,9 @@ impl MainWindow {
                 .child(Label::new(TabId::Skills.skeleton_summary()));
         };
 
+        #[cfg(test)]
+        self.test_skill_button_bounds.borrow_mut().clear();
+
         let hc = pal.high_contrast;
         let composing = self.is_any_input_composing(cx);
         let slots_focused = self.skill_slots_focus.is_focused(window);
@@ -127,10 +150,21 @@ impl MainWindow {
         let rows = self.skill_tab.row_summaries(w);
         let selected_slot = self.skill_tab.selected_slot();
         let selected_row = selected_slot.and_then(|s| rows.get(s).cloned());
+        let selected_detail_values = selected_slot
+            .map(|s| self.skill_tab.detail_values(w, s))
+            .unwrap_or_default();
         let selected_readonly_reason =
             selected_slot.and_then(|s| self.skill_tab.detail_readonly_reason(w, s));
-        let can_edit_detail =
+        // AUD-123: Mount Input/Textarea based on structural editability ONLY so transient IME
+        // composition never unmounts the focused input widget during re-render.
+        let can_mount_detail =
+            selected_slot.is_some_and(|s| self.skill_tab.can_mount_detail_inputs(w, s));
+        let can_apply_detail =
             !composing && selected_slot.is_some_and(|s| self.skill_tab.can_edit_detail(w, s));
+        let can_discard_draft = !composing
+            && selected_row
+                .as_ref()
+                .is_some_and(|r| r.has_uncommitted_draft);
         let can_open_catalog =
             !composing && selected_slot.is_some_and(|s| self.skill_tab.can_open_catalog_for(w, s));
         let has_pending = selected_slot.is_some_and(|s| w.pending_default_skill(s).is_some());
@@ -356,49 +390,60 @@ impl MainWindow {
                             .flex_wrap()
                             .gap_1()
                             .child(
-                                Button::new("skill-move-up")
-                                    .label("上へ (Alt+Up)")
-                                    .disabled(!can_move_up)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        if let Some(ws) = &this.workspace {
-                                            ws.update(cx, |w, cx| {
-                                                let _ = this.skill_tab.move_selected_skill_up(w);
-                                                cx.notify();
-                                            });
-                                            this.sync_skill_detail_inputs(window, cx);
-                                        }
-                                        cx.notify();
-                                    })),
+                                self.wrap_test_skill_btn(
+                                    "skill-move-up",
+                                    Button::new("skill-move-up")
+                                        .label("上へ (Alt+Up)")
+                                        .disabled(!can_move_up)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            if let Some(ws) = &this.workspace {
+                                                ws.update(cx, |w, cx| {
+                                                    let _ =
+                                                        this.skill_tab.move_selected_skill_up(w);
+                                                    cx.notify();
+                                                });
+                                                this.sync_skill_detail_inputs(window, cx);
+                                            }
+                                            cx.notify();
+                                        })),
+                                ),
                             )
                             .child(
-                                Button::new("skill-move-down")
-                                    .label("下へ (Alt+Down)")
-                                    .disabled(!can_move_down)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        if let Some(ws) = &this.workspace {
-                                            ws.update(cx, |w, cx| {
-                                                let _ = this.skill_tab.move_selected_skill_down(w);
-                                                cx.notify();
-                                            });
-                                            this.sync_skill_detail_inputs(window, cx);
-                                        }
-                                        cx.notify();
-                                    })),
+                                self.wrap_test_skill_btn(
+                                    "skill-move-down",
+                                    Button::new("skill-move-down")
+                                        .label("下へ (Alt+Down)")
+                                        .disabled(!can_move_down)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            if let Some(ws) = &this.workspace {
+                                                ws.update(cx, |w, cx| {
+                                                    let _ =
+                                                        this.skill_tab.move_selected_skill_down(w);
+                                                    cx.notify();
+                                                });
+                                                this.sync_skill_detail_inputs(window, cx);
+                                            }
+                                            cx.notify();
+                                        })),
+                                ),
                             )
                             .child(
-                                Button::new("skill-delete")
-                                    .label("削除 (Delete)")
-                                    .disabled(!can_delete)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        if let Some(ws) = &this.workspace {
-                                            ws.update(cx, |w, cx| {
-                                                let _ = this.skill_tab.delete_selected_skill(w);
-                                                cx.notify();
-                                            });
-                                            this.sync_skill_detail_inputs(window, cx);
-                                        }
-                                        cx.notify();
-                                    })),
+                                self.wrap_test_skill_btn(
+                                    "skill-delete",
+                                    Button::new("skill-delete")
+                                        .label("削除 (Delete)")
+                                        .disabled(!can_delete)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            if let Some(ws) = &this.workspace {
+                                                ws.update(cx, |w, cx| {
+                                                    let _ = this.skill_tab.delete_selected_skill(w);
+                                                    cx.notify();
+                                                });
+                                                this.sync_skill_detail_inputs(window, cx);
+                                            }
+                                            cx.notify();
+                                        })),
+                                ),
                             ),
                     ),
             )
@@ -425,41 +470,52 @@ impl MainWindow {
                         .flex()
                         .gap_1()
                         .child(
-                            Button::new("skill-pending-confirm")
-                                .label("仮適用を確定")
-                                .disabled(composing)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if let Some(ws) = &this.workspace {
-                                        ws.update(cx, |w, cx| {
-                                            let _ = this.skill_tab.confirm_pending_selected(w);
-                                            cx.notify();
-                                        });
-                                        this.sync_skill_detail_inputs(window, cx);
-                                    }
-                                    cx.notify();
-                                })),
+                            self.wrap_test_skill_btn(
+                                "skill-pending-confirm",
+                                Button::new("skill-pending-confirm")
+                                    .label("仮適用を確定")
+                                    .disabled(composing)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if let Some(ws) = &this.workspace {
+                                            ws.update(cx, |w, cx| {
+                                                let _ = this.skill_tab.confirm_pending_selected(w);
+                                                cx.notify();
+                                            });
+                                            this.sync_skill_detail_inputs(window, cx);
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
                         )
                         .child(
-                            Button::new("skill-pending-cancel")
-                                .label("仮適用を取り消す")
-                                .disabled(composing)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if let Some(ws) = &this.workspace {
-                                        ws.update(cx, |w, cx| {
-                                            let _ = this.skill_tab.cancel_pending_selected(w);
-                                            cx.notify();
-                                        });
-                                        this.sync_skill_detail_inputs(window, cx);
-                                    }
-                                    cx.notify();
-                                })),
+                            self.wrap_test_skill_btn(
+                                "skill-pending-cancel",
+                                Button::new("skill-pending-cancel")
+                                    .label("仮適用を取り消す")
+                                    .disabled(composing)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if let Some(ws) = &this.workspace {
+                                            ws.update(cx, |w, cx| {
+                                                let _ = this.skill_tab.cancel_pending_selected(w);
+                                                cx.notify();
+                                            });
+                                            this.sync_skill_detail_inputs(window, cx);
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
                         ),
                 )
         });
 
         let id_repair_panel = match self.skill_tab.id_repair_consent() {
             IdRepairConsentFlow::Idle => None,
-            IdRepairConsentFlow::AwaitingConsent { reason, .. } => Some(
+            IdRepairConsentFlow::AwaitingConsent {
+                reason,
+                draft_name,
+                draft_description,
+                ..
+            } => Some(
                 div()
                     .flex()
                     .flex_col()
@@ -476,14 +532,35 @@ impl MainWindow {
                             .child(Label::new("[要ID修復] ID 修復の確認")),
                     )
                     .child(div().text_sm().child(Label::new(reason.clone())))
+                    .child(
+                        div().text_sm().child(Label::new(format!(
+                            "反映対象の名前: {}",
+                            if draft_name.is_empty() {
+                                "（空）"
+                            } else {
+                                draft_name.as_str()
+                            }
+                        ))),
+                    )
+                    .child(
+                        div().text_sm().child(Label::new(format!(
+                            "反映対象の説明: {}",
+                            if draft_description.is_empty() {
+                                "（なし）"
+                            } else {
+                                draft_description.as_str()
+                            }
+                        ))),
+                    )
                     .child(div().text_sm().text_color(pal.muted).child(Label::new(
-                        "※ 保存後の ID 修復は「元に戻す」で取り消せません（ADR 0003 / AUD-72）。",
+                        "※ 保存後の ID 修復は「元に戻す」で取り消せません（ADR 0003 / AUD-72）。入力内容を変更すると同意は失効します。",
                     )))
                     .child(
                         div()
                             .flex()
                             .gap_2()
-                            .child(
+                            .child(self.wrap_test_skill_btn(
+                                "skill-id-repair-confirm",
                                 Button::new("skill-id-repair-confirm")
                                     .primary()
                                     .label("ID 修復に同意して反映")
@@ -498,48 +575,55 @@ impl MainWindow {
                                         }
                                         cx.notify();
                                     })),
-                            )
-                            .child(
+                            ))
+                            .child(self.wrap_test_skill_btn(
+                                "skill-id-repair-cancel",
                                 Button::new("skill-id-repair-cancel")
                                     .label("キャンセル")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.skill_tab.cancel_id_repair();
                                         cx.notify();
                                     })),
-                            ),
+                            )),
                     ),
             ),
         };
 
         let advanced_open = self.skill_tab.advanced_replace_open();
-        let protected_replace_panel = is_saved_default.then(|| {
-            let flow = self.skill_tab.protected_replace().clone();
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p_2()
-                .rounded_md()
-                .border_1()
-                .border_color(pal.status_warning)
-                .bg(pal.inner_bg)
-                .child(
-                    Button::new("skill-advanced-toggle")
-                        .label(if advanced_open {
-                            "高度な操作（保護済みデフォルトの置換）を閉じる"
-                        } else {
-                            "高度な操作（保護済みデフォルトの置換）を開く"
-                        })
-                        .disabled(composing)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(ws) = &this.workspace {
-                                let _ = this.skill_tab.toggle_advanced_replace(ws.read(cx));
-                            }
-                            cx.notify();
-                        })),
-                )
-                .when(advanced_open, |d| match flow {
-                    ProtectedReplaceFlow::Idle => d.child(
+        let protected_replace_panel =
+            is_saved_default.then(|| {
+                let flow = self.skill_tab.protected_replace().clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(pal.status_warning)
+                    .bg(pal.inner_bg)
+                    .child(
+                        self.wrap_test_skill_btn(
+                            "skill-advanced-toggle",
+                            Button::new("skill-advanced-toggle")
+                                .label(if advanced_open {
+                                    "高度な操作（保護済みデフォルトの置換）を閉じる"
+                                } else {
+                                    "高度な操作（保護済みデフォルトの置換）を開く"
+                                })
+                                .disabled(composing)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(ws) = &this.workspace {
+                                        let _ = this.skill_tab.toggle_advanced_replace(ws.read(cx));
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .when(advanced_open, |d| {
+                        match flow {
+                    ProtectedReplaceFlow::Idle => d.child(self.wrap_test_skill_btn(
+                        "skill-replace-start",
                         Button::new("skill-replace-start")
                             .label("オリジナルスキルへ置換…（1 段階目確認へ）")
                             .disabled(composing)
@@ -550,7 +634,7 @@ impl MainWindow {
                                 }
                                 cx.notify();
                             })),
-                    ),
+                    )),
                     ProtectedReplaceFlow::Step1ChooseMode { .. } => d
                         .child(
                             div()
@@ -563,7 +647,8 @@ impl MainWindow {
                                 .flex()
                                 .flex_wrap()
                                 .gap_2()
-                                .child(
+                                .child(self.wrap_test_skill_btn(
+                                    "skill-replace-mode-blank",
                                     Button::new("skill-replace-mode-blank")
                                         .label("空欄から作成（2 段階目へ）")
                                         .disabled(composing)
@@ -579,8 +664,9 @@ impl MainWindow {
                                             }
                                             cx.notify();
                                         })),
-                                )
-                                .child(
+                                ))
+                                .child(self.wrap_test_skill_btn(
+                                    "skill-replace-mode-inherit",
                                     Button::new("skill-replace-mode-inherit")
                                         .label("名前・説明を引き継ぐ（2 段階目へ）")
                                         .disabled(composing)
@@ -597,15 +683,16 @@ impl MainWindow {
                                             }
                                             cx.notify();
                                         })),
-                                )
-                                .child(
+                                ))
+                                .child(self.wrap_test_skill_btn(
+                                    "skill-replace-cancel-1",
                                     Button::new("skill-replace-cancel-1")
                                         .label("キャンセル")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.skill_tab.cancel_protected_replace();
                                             cx.notify();
                                         })),
-                                ),
+                                )),
                         ),
                     ProtectedReplaceFlow::Step2FinalConfirm { .. } => d
                         .child(div().font_bold().text_color(pal.status_uncertain).child(
@@ -639,7 +726,8 @@ impl MainWindow {
                             div()
                                 .flex()
                                 .gap_2()
-                                .child(
+                                .child(self.wrap_test_skill_btn(
+                                    "skill-replace-confirm-2",
                                     Button::new("skill-replace-confirm-2")
                                         .primary()
                                         .label("オリジナルへ置換する（最終確定）")
@@ -668,18 +756,20 @@ impl MainWindow {
                                             }
                                             cx.notify();
                                         })),
-                                )
-                                .child(
+                                ))
+                                .child(self.wrap_test_skill_btn(
+                                    "skill-replace-cancel-2",
                                     Button::new("skill-replace-cancel-2")
                                         .label("キャンセル")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.skill_tab.cancel_protected_replace();
                                             cx.notify();
                                         })),
-                                ),
+                                )),
                         ),
-                })
-        });
+                }
+                    })
+            });
 
         let right_pane = div()
             .flex_1()
@@ -711,19 +801,24 @@ impl MainWindow {
                         )),
                     )
                     .child(
-                        Button::new("skill-open-catalog")
-                            .label("デフォルト検索 (Ctrl+F)")
-                            .disabled(!can_open_catalog)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(ws) = &this.workspace
-                                    && this.skill_tab.open_catalog_dialog(ws.read(cx)).is_ok()
-                                {
-                                    let fh =
-                                        this.skill_catalog_search_input.read(cx).focus_handle(cx);
-                                    window.focus(&fh, cx);
-                                }
-                                cx.notify();
-                            })),
+                        self.wrap_test_skill_btn(
+                            "skill-open-catalog",
+                            Button::new("skill-open-catalog")
+                                .label("デフォルト検索 (Ctrl+F)")
+                                .disabled(!can_open_catalog)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if let Some(ws) = &this.workspace
+                                        && this.skill_tab.open_catalog_dialog(ws.read(cx)).is_ok()
+                                    {
+                                        let fh = this
+                                            .skill_catalog_search_input
+                                            .read(cx)
+                                            .focus_handle(cx);
+                                        window.focus(&fh, cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
                     ),
             )
             .children(selected_readonly_reason.map(|reason| {
@@ -743,10 +838,10 @@ impl MainWindow {
                     .flex_col()
                     .gap_1()
                     .child(div().text_sm().font_bold().child(Label::new("スキル名")))
-                    .when(can_edit_detail, |d| {
+                    .when(can_mount_detail, |d| {
                         d.child(Input::new(&self.skill_name_input).aria_label("スキル名"))
                     })
-                    .when(!can_edit_detail, |d| {
+                    .when(!can_mount_detail, |d| {
                         d.child(
                             div()
                                 .p_2()
@@ -755,12 +850,14 @@ impl MainWindow {
                                 .border_color(pal.border)
                                 .bg(pal.inner_bg)
                                 .text_sm()
-                                .child(Label::new(
+                                .child(Label::new(if !selected_detail_values.0.is_empty() {
+                                    selected_detail_values.0.clone()
+                                } else {
                                     selected_row
                                         .as_ref()
                                         .map(|r| r.name_display.clone())
-                                        .unwrap_or_default(),
-                                )),
+                                        .unwrap_or_default()
+                                })),
                         )
                     }),
             )
@@ -770,10 +867,10 @@ impl MainWindow {
                     .flex_col()
                     .gap_1()
                     .child(div().text_sm().font_bold().child(Label::new("説明")))
-                    .when(can_edit_detail, |d| {
+                    .when(can_mount_detail, |d| {
                         d.child(focus_safe_textarea(&self.skill_desc_area, "スキル説明"))
                     })
-                    .when(!can_edit_detail, |d| {
+                    .when(!can_mount_detail, |d| {
                         d.child(
                             div()
                                 .p_2()
@@ -782,27 +879,55 @@ impl MainWindow {
                                 .border_color(pal.border)
                                 .bg(pal.inner_bg)
                                 .text_sm()
-                                .child(Label::new("（この枠の説明は現在直接編集できません）")),
+                                .child(Label::new(if !selected_detail_values.1.is_empty() {
+                                    selected_detail_values.1.clone()
+                                } else {
+                                    "（なし）".to_owned()
+                                })),
                         )
                     }),
             )
             .child(
-                div().flex().flex_wrap().gap_2().child(
-                    Button::new("skill-apply-detail")
-                        .primary()
-                        .label("変更を反映")
-                        .disabled(!can_edit_detail)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if let Some(ws) = &this.workspace {
-                                ws.update(cx, |w, cx| {
-                                    let _ = this.skill_tab.apply_selected_detail(w);
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        self.wrap_test_skill_btn(
+                            "skill-apply-detail",
+                            Button::new("skill-apply-detail")
+                                .primary()
+                                .label("変更を反映")
+                                .disabled(!can_apply_detail)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if let Some(ws) = &this.workspace {
+                                        ws.update(cx, |w, cx| {
+                                            let _ = this.skill_tab.apply_selected_detail(w);
+                                            cx.notify();
+                                        });
+                                        this.sync_skill_detail_inputs(window, cx);
+                                    }
                                     cx.notify();
-                                });
-                                this.sync_skill_detail_inputs(window, cx);
-                            }
-                            cx.notify();
-                        })),
-                ),
+                                })),
+                        ),
+                    )
+                    .child(
+                        self.wrap_test_skill_btn(
+                            "skill-discard-draft",
+                            Button::new("skill-discard-draft")
+                                .label("未反映を破棄")
+                                .disabled(!can_discard_draft)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if let Some(ws) = &this.workspace {
+                                        let _ = this
+                                            .skill_tab
+                                            .discard_selected_uncommitted_draft(ws.read(cx));
+                                        this.sync_skill_detail_inputs(window, cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                    ),
             )
             .children(id_repair_panel)
             .children(protected_replace_panel);
@@ -1057,35 +1182,44 @@ impl MainWindow {
                                 .flex()
                                 .gap_1()
                                 .child(
-                                    Button::new("skill-catalog-apply")
-                                        .primary()
-                                        .label("仮適用する (Enter)")
-                                        .disabled(
-                                            composing
-                                                || self.skill_tab.selected_catalog_id().is_none(),
-                                        )
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            if let Some(ws) = &this.workspace {
-                                                ws.update(cx, |w, cx| {
-                                                    let _ = this
+                                    self.wrap_test_skill_btn(
+                                        "skill-catalog-apply",
+                                        Button::new("skill-catalog-apply")
+                                            .primary()
+                                            .label("仮適用する (Enter)")
+                                            .disabled(
+                                                composing
+                                                    || self
                                                         .skill_tab
-                                                        .apply_selected_catalog_to_slot(w);
-                                                    cx.notify();
-                                                });
-                                                this.sync_skill_detail_inputs(window, cx);
-                                            }
-                                            cx.notify();
-                                        })),
+                                                        .selected_catalog_id()
+                                                        .is_none(),
+                                            )
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                if let Some(ws) = &this.workspace {
+                                                    ws.update(cx, |w, cx| {
+                                                        let _ = this
+                                                            .skill_tab
+                                                            .apply_selected_catalog_to_slot(w);
+                                                        cx.notify();
+                                                    });
+                                                    this.sync_skill_detail_inputs(window, cx);
+                                                }
+                                                cx.notify();
+                                            })),
+                                    ),
                                 )
                                 .child(
-                                    Button::new("skill-catalog-close")
-                                        .label("閉じる (Esc)")
-                                        .disabled(composing)
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.skill_tab.close_catalog_dialog();
-                                            window.focus(&this.skill_slots_focus, cx);
-                                            cx.notify();
-                                        })),
+                                    self.wrap_test_skill_btn(
+                                        "skill-catalog-close",
+                                        Button::new("skill-catalog-close")
+                                            .label("閉じる (Esc)")
+                                            .disabled(composing)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.skill_tab.close_catalog_dialog();
+                                                window.focus(&this.skill_slots_focus, cx);
+                                                cx.notify();
+                                            })),
+                                    ),
                                 ),
                         ),
                 )
@@ -1098,20 +1232,23 @@ impl MainWindow {
                         .child(search_box)
                         .child(type_bar)
                         .child(
-                            Button::new("skill-catalog-clear")
-                                .label("絞り込み解除")
-                                .disabled(composing)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    let _ = this.skill_tab.clear_catalog_filters_guarded(
-                                        this.is_any_input_composing(cx),
-                                    );
-                                    this.syncing_inputs = true;
-                                    this.skill_catalog_search_input
-                                        .update(cx, |s, cx| s.set_value("", window, cx));
-                                    this.syncing_inputs = false;
-                                    this.skill_catalog_scroll.set_offset(point(px(0.), px(0.)));
-                                    cx.notify();
-                                })),
+                            self.wrap_test_skill_btn(
+                                "skill-catalog-clear",
+                                Button::new("skill-catalog-clear")
+                                    .label("絞り込み解除")
+                                    .disabled(composing)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let _ = this.skill_tab.clear_catalog_filters_guarded(
+                                            this.is_any_input_composing(cx),
+                                        );
+                                        this.syncing_inputs = true;
+                                        this.skill_catalog_search_input
+                                            .update(cx, |s, cx| s.set_value("", window, cx));
+                                        this.syncing_inputs = false;
+                                        this.skill_catalog_scroll.set_offset(point(px(0.), px(0.)));
+                                        cx.notify();
+                                    })),
+                            ),
                         ),
                 )
                 .child(catalog_list)
@@ -1389,22 +1526,52 @@ mod tests {
                     .expect("row 15 visible");
                 assert!(off_15.y < px(0.));
 
-                // Scroll-disable negative control: disable follow and confirm out-of-view fails.
-                view.update(cx, |v, _| {
-                    v.test_disable_skill_catalog_scroll_follow = true;
+                // True scroll-disable negative control (AUD-124): reset to top, disable follow,
+                // then dispatch 15 real `down` keys and confirm visibility check fails.
+                view.update(cx, |v, cx| {
+                    v.skill_tab.select_catalog_id("1");
                     v.skill_catalog_scroll.set_offset(point(px(0.), px(0.)));
+                    v.test_disable_skill_catalog_scroll_follow = true;
+                    cx.notify();
                 });
                 pump_frame(&main_win, cx).await;
+                for _ in 0..15 {
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            send_key_no_simulated_ime(window, "down", cx)
+                        })
+                        .unwrap();
+                }
+                pump_frame(&main_win, cx).await;
                 let neg_err = view.read_with(cx, |v, _| {
+                    assert_eq!(v.skill_tab.selected_catalog_filtered_index(), Some(15));
                     check_row_visible(&v.skill_catalog_scroll, 15, "neg-disabled-ix15")
                 });
                 assert!(
                     neg_err.is_err(),
-                    "disabled scroll follow must fail visibility check"
+                    "disabled scroll follow must fail visibility check after real key navigation"
                 );
-                view.update(cx, |v, _| {
-                    v.test_disable_skill_catalog_scroll_follow = false
+                // Re-enable scroll follow, reset to top, dispatch the exact same 15 `down` keys -> passes.
+                view.update(cx, |v, cx| {
+                    v.test_disable_skill_catalog_scroll_follow = false;
+                    v.skill_tab.select_catalog_id("1");
+                    v.skill_catalog_scroll.set_offset(point(px(0.), px(0.)));
+                    cx.notify();
                 });
+                pump_frame(&main_win, cx).await;
+                for _ in 0..15 {
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            send_key_no_simulated_ime(window, "down", cx)
+                        })
+                        .unwrap();
+                }
+                pump_frame(&main_win, cx).await;
+                view.read_with(cx, |v, _| {
+                    assert_eq!(v.skill_tab.selected_catalog_filtered_index(), Some(15));
+                    check_row_visible(&v.skill_catalog_scroll, 15, "reenabled-ix15")
+                })
+                .expect("re-enabled scroll follow must make row 15 visible");
 
                 // Re-enable and go to end (ix=95).
                 for _ in 0..96 {
@@ -1924,6 +2091,621 @@ mod tests {
         assert!(
             done.load(Ordering::SeqCst),
             "g3c_08 real-window test did not finish"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    fn click_bounds(window: &mut Window, bounds: Bounds<Pixels>, cx: &mut App) {
+        let pos = bounds.center();
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: pos,
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: pos,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: pos,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+    }
+
+    #[cfg(windows)]
+    #[::core::prelude::v1::test]
+    fn aud_123_real_window_ime_inputs_stay_mounted_across_rerender() {
+        if std::env::var_os("SAGA_SEEKER_RUN_REAL_GPUI_WINDOW").is_none() {
+            println!(
+                "[R4-G3C] CI_SKIPPED_REAL_WINDOW: aud_123 real GPUI window IME-mount test not executed (SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1 unset; NOT counted as real-window pass)."
+            );
+            return;
+        }
+        use crate::shell::G1ShellState;
+        use crate::{bind_shell_keys, build_window_options};
+        use sheet_app::{AppSettings, SettingsStore};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let dir = std::env::temp_dir().join(format!("saga-seeker-aud123-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = SettingsStore::new(dir.join("settings.ini"));
+        let state = G1ShellState::from_settings(AppSettings::default(), false);
+        let done = Arc::new(AtomicBool::new(false));
+        let done_flag = done.clone();
+        let opts = build_window_options(sheet_app::StartupDisplayMode::Windowed);
+
+        gpui_kit::application().run(move |cx| {
+            gpui_kit::init(cx);
+            bind_shell_keys(cx);
+            let task = gpui_kit::open_window(opts, cx, move |window, cx| {
+                cx.new(|cx| {
+                    let mut mw = MainWindow::with_state(state, store, None, None, window, cx);
+                    mw.open_sheet_from_bytes(
+                        "aud123.html".to_owned(),
+                        make_g3c_window_html(),
+                        window,
+                        cx,
+                    )
+                    .expect("open synthetic sheet");
+                    mw
+                })
+            });
+            cx.spawn(async move |cx| {
+                let (main_win, view) = task.await.expect("open main window");
+                pump_frame(&main_win, cx).await;
+
+                main_win
+                    .update(cx, |_, window, cx| {
+                        send_key_no_simulated_ime(window, "alt-3", cx)
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+
+                // 1. Structurally read-only saved Default slot exposes real name & description.
+                let def_vals = view.read_with(cx, |v, cx| {
+                    v.skill_tab
+                        .detail_values(v.workspace.as_ref().unwrap().read(cx), 0)
+                });
+                assert!(!def_vals.0.is_empty());
+                assert!(!def_vals.1.is_empty());
+                assert!(!view.read_with(cx, |v, cx| {
+                    v.skill_tab
+                        .can_mount_detail_inputs(v.workspace.as_ref().unwrap().read(cx), 0)
+                }));
+
+                // 2. Editable Original slot (slot 1): skill_name_input stays mounted, focused,
+                // composing, and preserves preedit across re-renders triggered by begin_ime!
+                main_win
+                    .update(cx, |_, window, cx| {
+                        view.update(cx, |v, cx| {
+                            let ws = v.workspace.as_ref().unwrap().read(cx);
+                            assert!(v.skill_tab.select_slot(1, ws));
+                            v.sync_skill_detail_inputs(window, cx);
+                            let fh = v.skill_name_input.read(cx).focus_handle(cx);
+                            window.focus(&fh, cx);
+                            v.skill_name_input.update(cx, |s, cx| {
+                                s.replace_and_mark_text_in_range(
+                                    None,
+                                    "へんかんちゅう",
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            });
+                            cx.notify();
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, window, cx| {
+                        view.read_with(cx, |v, cx| {
+                            let ws = v.workspace.as_ref().unwrap().read(cx);
+                            assert!(ws.is_ime_composing(), "workspace IME lock active");
+                            assert!(
+                                v.skill_tab.can_mount_detail_inputs(ws, 1),
+                                "AUD-123: detail inputs MUST remain mounted during IME"
+                            );
+                            assert!(v.skill_name_input.read(cx).is_composing());
+                            assert!(
+                                v.skill_name_input
+                                    .read(cx)
+                                    .value()
+                                    .contains("へんかんちゅう")
+                            );
+                            assert!(
+                                v.skill_name_input
+                                    .read(cx)
+                                    .focus_handle(cx)
+                                    .is_focused(window),
+                                "skill_name_input MUST retain focus across re-render"
+                            );
+                        });
+                        view.update(cx, |v, cx| {
+                            v.skill_name_input
+                                .update(cx, |s, cx| s.unmark_text(window, cx));
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+
+                // 3. Same check for skill_desc_area (Textarea).
+                main_win
+                    .update(cx, |_, window, cx| {
+                        view.update(cx, |v, cx| {
+                            let fh = v.skill_desc_area.read(cx).focus_handle(cx);
+                            window.focus(&fh, cx);
+                            v.skill_desc_area.update(cx, |s, cx| {
+                                s.replace_and_mark_text_in_range(
+                                    None,
+                                    "せつめいへんかん",
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            });
+                            cx.notify();
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, window, cx| {
+                        view.read_with(cx, |v, cx| {
+                            assert!(v.skill_desc_area.read(cx).is_composing());
+                            assert!(
+                                v.skill_desc_area
+                                    .read(cx)
+                                    .value()
+                                    .contains("せつめいへんかん")
+                            );
+                            assert!(
+                                v.skill_desc_area
+                                    .read(cx)
+                                    .focus_handle(cx)
+                                    .is_focused(window),
+                                "skill_desc_area MUST retain focus across re-render"
+                            );
+                        });
+                        view.update(cx, |v, cx| {
+                            v.skill_desc_area
+                                .update(cx, |s, cx| s.unmark_text(window, cx));
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+
+                // 4. Protected replace Step 2 inputs stay mounted during IME.
+                view.update(cx, |v, cx| {
+                    let ws = v.workspace.as_ref().unwrap().read(cx);
+                    assert!(v.skill_tab.select_slot(0, ws));
+                    assert!(v.skill_tab.toggle_advanced_replace(ws).unwrap());
+                    assert!(v.skill_tab.begin_protected_replace_step1(ws).is_ok());
+                    let _ = v
+                        .skill_tab
+                        .advance_protected_replace_step2(ws, ProtectedReplaceMode::Blank)
+                        .unwrap();
+                    cx.notify();
+                });
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, window, cx| {
+                        view.update(cx, |v, cx| {
+                            let fh = v.skill_replace_name_input.read(cx).focus_handle(cx);
+                            window.focus(&fh, cx);
+                            v.skill_replace_name_input.update(cx, |s, cx| {
+                                s.replace_and_mark_text_in_range(
+                                    None,
+                                    "ちかんめい",
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            });
+                            cx.notify();
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, window, cx| {
+                        view.read_with(cx, |v, cx| {
+                            assert!(v.skill_replace_name_input.read(cx).is_composing());
+                            assert!(
+                                v.skill_replace_name_input
+                                    .read(cx)
+                                    .focus_handle(cx)
+                                    .is_focused(window)
+                            );
+                        });
+                        view.update(cx, |v, cx| {
+                            v.skill_replace_name_input
+                                .update(cx, |s, cx| s.unmark_text(window, cx));
+                        });
+                    })
+                    .unwrap();
+
+                done_flag.store(true, Ordering::SeqCst);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        assert!(
+            done.load(Ordering::SeqCst),
+            "aud_123 real-window test did not finish"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[::core::prelude::v1::test]
+    fn aud_124_real_window_gui_event_buttons_and_true_scroll_negative_control() {
+        if std::env::var_os("SAGA_SEEKER_RUN_REAL_GPUI_WINDOW").is_none() {
+            println!(
+                "[R4-G3C] CI_SKIPPED_REAL_WINDOW: aud_124 real GPUI window GUI-event button/scroll test not executed (SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1 unset; NOT counted as real-window pass)."
+            );
+            return;
+        }
+        use crate::shell::G1ShellState;
+        use crate::{bind_shell_keys, build_window_options};
+        use sheet_app::{AppSettings, SettingsStore};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let dir = std::env::temp_dir().join(format!("saga-seeker-aud124-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = SettingsStore::new(dir.join("settings.ini"));
+        let state = G1ShellState::from_settings(AppSettings::default(), false);
+        let done = Arc::new(AtomicBool::new(false));
+        let done_flag = done.clone();
+        let opts = build_window_options(sheet_app::StartupDisplayMode::Windowed);
+
+        gpui_kit::application().run(move |cx| {
+            gpui_kit::init(cx);
+            bind_shell_keys(cx);
+            let task = gpui_kit::open_window(opts, cx, move |window, cx| {
+                cx.new(|cx| {
+                    let mut mw = MainWindow::with_state(state, store, None, None, window, cx);
+                    mw.open_sheet_from_bytes(
+                        "aud124.html".to_owned(),
+                        make_g3c_window_html(),
+                        window,
+                        cx,
+                    )
+                    .expect("open synthetic sheet");
+                    mw
+                })
+            });
+            cx.spawn(async move |cx| {
+                let (main_win, view) = task.await.expect("open main window");
+                pump_frame(&main_win, cx).await;
+
+                // 1. Alt+3 to Tab 3, focus slots, navigate down to Original slot 1 and verify
+                // AUD-120 blocks close/switch/export when ONLY GUI uncommitted state exists.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        send_key_no_simulated_ime(window, "alt-3", cx)
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let fh = view.read(cx).skill_slots_focus.clone();
+                        window.focus(&fh, cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, window, cx| {
+                        send_key_no_simulated_ime(window, "down", cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                assert_eq!(
+                    view.read_with(cx, |v, _| v.skill_tab.selected_slot()),
+                    Some(1)
+                );
+                // Type uncommitted edit while Session::dirty() == false.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        view.update(cx, |v, cx| {
+                            v.skill_name_input.update(cx, |s, cx| {
+                                s.replace_text_in_range(None, "仮入力X", window, cx);
+                            });
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, window, cx| {
+                        view.update(cx, |v, cx| {
+                            assert!(!v.workspace.as_ref().unwrap().read(cx).dirty());
+                            assert!(v.skill_tab.has_gui_uncommitted_changes());
+                            assert_eq!(
+                                v.evaluate_close_request(cx),
+                                crate::g2_editor::CloseRequestDecision::ConfirmUnsavedDiscard
+                            );
+                            assert!(v.can_save_or_checkpoint_now(cx).is_err());
+                            assert!(
+                                v.open_sheet_from_bytes(
+                                    "other.html".to_owned(),
+                                    make_g3c_window_html(),
+                                    window,
+                                    cx
+                                )
+                                .is_err()
+                            );
+                        });
+                    })
+                    .unwrap();
+                // Discard via real click on `skill-discard-draft`.
+                let discard0_b = view
+                    .read_with(cx, |v, _| {
+                        v.test_skill_button_bounds
+                            .borrow()
+                            .get("skill-discard-draft")
+                            .copied()
+                    })
+                    .expect("skill-discard-draft bounds captured");
+                main_win
+                    .update(cx, |_, window, cx| click_bounds(window, discard0_b, cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                view.read_with(cx, |v, cx| {
+                    assert!(!v.skill_tab.has_gui_uncommitted_changes());
+                    assert_eq!(
+                        v.evaluate_close_request(cx),
+                        crate::g2_editor::CloseRequestDecision::AllowClose
+                    );
+                });
+
+                // Navigate down 2 more times to vacant slot 3.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let fh = view.read(cx).skill_slots_focus.clone();
+                        window.focus(&fh, cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                for _ in 0..2 {
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            send_key_no_simulated_ime(window, "down", cx)
+                        })
+                        .unwrap();
+                }
+                pump_frame(&main_win, cx).await;
+                assert_eq!(
+                    view.read_with(cx, |v, _| v.skill_tab.selected_slot()),
+                    Some(3)
+                );
+
+                // 2. Click `skill-open-catalog` via real MouseDown/MouseUp on captured bounds.
+                let open_b = view
+                    .read_with(cx, |v, _| {
+                        v.test_skill_button_bounds
+                            .borrow()
+                            .get("skill-open-catalog")
+                            .copied()
+                    })
+                    .expect("skill-open-catalog bounds captured");
+                main_win
+                    .update(cx, |_, window, cx| click_bounds(window, open_b, cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                assert!(view.read_with(cx, |v, _| v.skill_tab.is_catalog_open()));
+
+                // 3. True scroll-disable negative control: down 16 keys with follow off -> NOT visible.
+                view.update(cx, |v, cx| {
+                    v.test_disable_skill_catalog_scroll_follow = true;
+                    v.skill_catalog_scroll.set_offset(point(px(0.), px(0.)));
+                    cx.notify();
+                });
+                pump_frame(&main_win, cx).await;
+                for _ in 0..16 {
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            send_key_no_simulated_ime(window, "down", cx)
+                        })
+                        .unwrap();
+                }
+                pump_frame(&main_win, cx).await;
+                let neg = view.read_with(cx, |v, _| {
+                    assert_eq!(v.skill_tab.selected_catalog_filtered_index(), Some(15));
+                    check_row_visible(&v.skill_catalog_scroll, 15, "aud124-neg-ix15")
+                });
+                assert!(neg.is_err(), "disabled follow must fail visibility check");
+
+                // 4. Re-enable follow, click `skill-catalog-clear`, navigate back to top via 15 `up`
+                // keys, then 15 `down` keys -> row 15 MUST be visible.
+                view.update(cx, |v, _| {
+                    v.test_disable_skill_catalog_scroll_follow = false;
+                });
+                let clear_b = view
+                    .read_with(cx, |v, _| {
+                        v.test_skill_button_bounds
+                            .borrow()
+                            .get("skill-catalog-clear")
+                            .copied()
+                    })
+                    .expect("skill-catalog-clear bounds captured");
+                main_win
+                    .update(cx, |_, window, cx| click_bounds(window, clear_b, cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let fh = view
+                            .read(cx)
+                            .skill_catalog_search_input
+                            .read(cx)
+                            .focus_handle(cx);
+                        window.focus(&fh, cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                for _ in 0..15 {
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            send_key_no_simulated_ime(window, "up", cx)
+                        })
+                        .unwrap();
+                }
+                pump_frame(&main_win, cx).await;
+                assert_eq!(
+                    view.read_with(cx, |v, _| v.skill_tab.selected_catalog_filtered_index()),
+                    Some(0)
+                );
+                for _ in 0..15 {
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            send_key_no_simulated_ime(window, "down", cx)
+                        })
+                        .unwrap();
+                }
+                pump_frame(&main_win, cx).await;
+                view.read_with(cx, |v, _| {
+                    assert_eq!(v.skill_tab.selected_catalog_filtered_index(), Some(15));
+                    check_row_visible(&v.skill_catalog_scroll, 15, "aud124-ok-ix15")
+                })
+                .expect("re-enabled follow must make row 15 visible");
+
+                // 5. Click `skill-catalog-apply` button to apply pending default skill.
+                let apply_cat_b = view
+                    .read_with(cx, |v, _| {
+                        v.test_skill_button_bounds
+                            .borrow()
+                            .get("skill-catalog-apply")
+                            .copied()
+                    })
+                    .expect("skill-catalog-apply bounds captured");
+                main_win
+                    .update(cx, |_, window, cx| click_bounds(window, apply_cat_b, cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                assert_eq!(
+                    view.read_with(cx, |v, cx| v
+                        .workspace
+                        .as_ref()
+                        .unwrap()
+                        .read(cx)
+                        .skills()
+                        .len()),
+                    4
+                );
+
+                // 6. Type uncommitted edit into `skill_name_input`, then click `skill-pending-confirm`
+                // WITHOUT clicking `skill-apply-detail` -> AUD-121 commits latest text!
+                main_win
+                    .update(cx, |_, window, cx| {
+                        view.update(cx, |v, cx| {
+                            let cur_len = v.skill_name_input.read(cx).value().len();
+                            let range = Some(0..cur_len);
+                            v.skill_name_input.update(cx, |s, cx| {
+                                s.replace_text_in_range(range, "クリック確定最新名", window, cx);
+                            });
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                let confirm_pending_b = view
+                    .read_with(cx, |v, _| {
+                        v.test_skill_button_bounds
+                            .borrow()
+                            .get("skill-pending-confirm")
+                            .copied()
+                    })
+                    .expect("skill-pending-confirm bounds captured");
+                main_win
+                    .update(cx, |_, window, cx| {
+                        click_bounds(window, confirm_pending_b, cx)
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                view.read_with(cx, |v, cx| {
+                    let s = &v.workspace.as_ref().unwrap().read(cx).skills()[3];
+                    assert_eq!(s.name.as_deref(), Some("クリック確定最新名"));
+                    assert_eq!(s.kind, sheet_core::SkillKind::Original);
+                });
+
+                // 7. Click `skill-move-up` button moves slot 3 -> 2.
+                let up_b = view
+                    .read_with(cx, |v, _| {
+                        v.test_skill_button_bounds
+                            .borrow()
+                            .get("skill-move-up")
+                            .copied()
+                    })
+                    .expect("skill-move-up bounds captured");
+                main_win
+                    .update(cx, |_, window, cx| click_bounds(window, up_b, cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                assert_eq!(
+                    view.read_with(cx, |v, _| v.skill_tab.selected_slot()),
+                    Some(2)
+                );
+
+                // 8. Uncommitted edit blocks close -> discard via `skill-discard-draft` button.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        view.update(cx, |v, cx| {
+                            let cur_len = v.skill_name_input.read(cx).value().len();
+                            let range = Some(0..cur_len);
+                            v.skill_name_input.update(cx, |s, cx| {
+                                s.replace_text_in_range(range, "破棄前テキスト", window, cx);
+                            });
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                assert!(view.read_with(cx, |v, _| v.skill_tab.has_gui_uncommitted_changes()));
+                let discard_b = view
+                    .read_with(cx, |v, _| {
+                        v.test_skill_button_bounds
+                            .borrow()
+                            .get("skill-discard-draft")
+                            .copied()
+                    })
+                    .expect("skill-discard-draft bounds captured");
+                main_win
+                    .update(cx, |_, window, cx| click_bounds(window, discard_b, cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                assert!(!view.read_with(cx, |v, _| v.skill_tab.has_gui_uncommitted_changes()));
+
+                done_flag.store(true, Ordering::SeqCst);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        assert!(
+            done.load(Ordering::SeqCst),
+            "aud_124 real-window test did not finish"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

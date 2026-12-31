@@ -180,6 +180,16 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "g3b_personalities_view::tests::aud_118_real_window_catalog_scroll_tracking_and_bounds",
         "g3b_personalities_view::tests::aud_116_real_window_ime_commit_enter_with_selected_candidate",
     ),
+    "R4-G3C": (
+        "g3c_skills::tests::g3c_01_master_list_detail_edit_vacant_multi_add_and_uncommitted_isolation",
+        "g3c_skills::tests::g3c_02_catalog_search_filter_pending_lifecycle_and_generation_invariance",
+        "g3c_skills::tests::g3c_03_protected_default_two_step_replace_and_id_repair_consent_and_aud72",
+        "g3c_skills::tests::g3c_04_delete_middle_tail_reorder_readonly_and_composite_recovery",
+        "g3c_skills::tests::g3c_05_ime_guards_across_skill_inputs_catalog_and_confirm_flows",
+        "g3c_skills_view::tests::g3c_06_keybindings_focus_contexts_and_copy_consistency",
+        "g3c_skills_view::tests::g3c_07_real_window_tab3_gui_event_flow_and_catalog_scroll_bounds",
+        "g3c_skills_view::tests::g3c_08_real_window_tab3_ime_protected_replace_and_id_repair",
+    ),
 }
 
 S1_GROUPS = ("S1-01", "S1-02", "S1-03", "S1-04", "S1-05", "S1-06", "S1-07")
@@ -202,7 +212,7 @@ S2_GROUPS = (
 S3_GROUPS = ("S3-01", "S3-03", "S3-04", "S3-05", "S3-06", "S3-07", "S3-08", "S3-09")
 S4_GROUPS = ("S4-01", "S4-02", "S4-03", "S4-04", "S4-05")
 S5_GROUPS = ("S5-01", "S5-02", "S5-03")
-R4_GROUPS = ("R4-INIT", "R4-G1", "R4-G2", "V3-NR", "R4-G3-INIT", "R4-G3A", "R4-G3B")
+R4_GROUPS = ("R4-INIT", "R4-G1", "R4-G2", "V3-NR", "R4-G3-INIT", "R4-G3A", "R4-G3B", "R4-G3C")
 
 REQUIRED_COMPILE_FAIL_DOCTESTS = 3
 DOCTEST_COMPILE_FAIL_RE = re.compile(
@@ -484,6 +494,14 @@ def run_self_test() -> int:
         ("aud_116_real_window_gui_event_flow_and_negative_cases", "R4-G3B"),
         ("aud_118_real_window_catalog_scroll_tracking_and_bounds", "R4-G3B"),
         ("aud_116_real_window_ime_commit_enter_with_selected_candidate", "R4-G3B"),
+        ("g3c_01_master_list_detail_edit_vacant_multi_add_and_uncommitted_isolation", "R4-G3C"),
+        ("g3c_02_catalog_search_filter_pending_lifecycle_and_generation_invariance", "R4-G3C"),
+        ("g3c_03_protected_default_two_step_replace_and_id_repair_consent_and_aud72", "R4-G3C"),
+        ("g3c_04_delete_middle_tail_reorder_readonly_and_composite_recovery", "R4-G3C"),
+        ("g3c_05_ime_guards_across_skill_inputs_catalog_and_confirm_flows", "R4-G3C"),
+        ("g3c_06_keybindings_focus_contexts_and_copy_consistency", "R4-G3C"),
+        ("g3c_07_real_window_tab3_gui_event_flow_and_catalog_scroll_bounds", "R4-G3C"),
+        ("g3c_08_real_window_tab3_ime_protected_replace_and_id_repair", "R4-G3C"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -492,7 +510,7 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (69/69 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (77/77 cases passed)")
     return 0
 
 

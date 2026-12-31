@@ -366,12 +366,14 @@ impl PersonalityTabState {
 
     /// Adds a catalog keyword by ID to the next contiguous slot.
     pub fn add_keyword_by_id(&mut self, ws: &mut SheetWorkspace, id: i64) -> Result<(), String> {
+        self.ime_commit_enter_guard = false;
         let len = ws.personalities().len();
         self.insert_keyword_at(ws, id, len)
     }
 
     /// Adds the currently selected catalog entry (used by the `追加` button and non-IME `Enter`).
     pub fn add_selected_catalog_keyword(&mut self, ws: &mut SheetWorkspace) -> Result<(), String> {
+        self.ime_commit_enter_guard = false;
         if ws.is_ime_composing() {
             return Err(self.set_err(
                 "日本語 IME 変換中のため追加できません。変換を確定または取り消してください。",

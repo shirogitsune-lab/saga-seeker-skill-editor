@@ -704,9 +704,9 @@ pub struct MainWindow {
     #[cfg(test)]
     test_personality_slot_bounds: Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
     #[cfg(test)]
-    test_personality_catalog_bounds: Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
-    #[cfg(test)]
     test_personality_root_bounds: Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
+    #[cfg(test)]
+    test_disable_catalog_scroll_follow: bool,
     ime_name_target: Option<ImeEditTarget>,
     ime_name_reading_target: Option<ImeEditTarget>,
     ime_profile_target: Option<ImeEditTarget>,
@@ -782,9 +782,9 @@ impl MainWindow {
             #[cfg(test)]
             test_personality_slot_bounds: Rc::new(std::cell::RefCell::new(Vec::new())),
             #[cfg(test)]
-            test_personality_catalog_bounds: Rc::new(std::cell::RefCell::new(Vec::new())),
-            #[cfg(test)]
             test_personality_root_bounds: Rc::new(std::cell::RefCell::new(None)),
+            #[cfg(test)]
+            test_disable_catalog_scroll_follow: false,
             ime_name_target: None,
             ime_name_reading_target: None,
             ime_profile_target: None,
@@ -1067,7 +1067,9 @@ impl MainWindow {
                 match ev {
                     InputEvent::Change => {
                         let val = input.read(cx).value().to_string();
-                        this.personality_tab.set_query(val.clone());
+                        if val != this.personality_tab.query() {
+                            this.personality_tab.set_query(val.clone());
+                        }
                         if let Some(locked_target) = this.ime_personality_search_target.take() {
                             // Suppress the IME-confirm Enter from simultaneously adding a keyword (AUD-115).
                             this.personality_tab.mark_ime_commit_enter_guard();

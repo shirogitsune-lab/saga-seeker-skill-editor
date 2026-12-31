@@ -9,7 +9,7 @@
 > - **R4-G3a（`AUD-106`〜`AUD-114` 編集基盤・Session コマンド・Undo/Redo・復旧）**: **正式合格済み（基点 `139885d`、PR 検証用 SHA `87ba4069`、CI #55/#56/#118 成功、Rust 112/112＝必須 109＋doctest 3、R4-G3a 必須 16、自己試験 58/58、変異 4/4 killed、`AUD-113`/`114` 欠落検出 4/4）**。
 > - **R4-G3b（Tab 4 性格キーワード GUI）**: **正式合格済み（基点 `52126450e30dedf9d1081e5a6ff202de423abb7c`、PR 検証用 SHA `4ed63d93a37428f7e3e1bac9f342c16ac231157e`、CI #61 `52878659727`［Wasm 約 `5m27s`］ / #62 `52878665517`［Wasm 約 `6m07s`］ / #121 `52878665527` 成功、Rust 123/123＝必須 120＋doctest 3、`R4-G3B` 11/11、自己試験 69/69、変異 4/4 killed、新規 2 試験欠落検出 4/4）。`AUD-115`・`AUD-116`・`AUD-117`・`AUD-118` 正式合格**（物理日本語 IME・OS ポインター DnD・代表 4 条件実機目視は `未判定` 維持）。前回履歴 `fae1e40`（117/117・`DOC-01`/`493aabb` 合格）・`466f4f2`（121/121）。
 > - **`PERF-CI-01`**: **目標達成・完了維持**（`139885d`: push #55 `7m02s`/PR #56 `5m38s` → `493aabb` 未命中後 → `466f4f2`: push #59 約 `4m56s`/PR #60 約 `6m33s` → **`5212645`: push #61 約 `5m27s` / PR #62 約 `6m07s` で両キャッシュ命中**。恒久的な速度保証ではない）。
-> - **R4-G3c（Tab 3 スキル GUI）**: **ローカル実装・検証完了（`4f74f3f`・`63c95b5`・`00b884b`: Rust 131/131＝必須 128＋doctest 3、`R4-G3C` 8/8、自己試験 77/77、`nextest` 128/128、実窓 7 試験、変異 4/4 killed、`wasm32`・`cargo audit` 0/5・`cargo deny`・Wasm 監査スクリプト合格）— push 後 CI・GPT 独立監査待ち（正式合格ではない）**。
+> - **R4-G3c（Tab 3 スキル GUI）**: **部分合格（基点 `f0d04e39a58992d11f64693b779ab2cb14930c6b`、PR 検証用 SHA `3a346bbe2982d65e92ab46b8a393e7f8b044b20a`、CI #63 `52884601445`［Wasm 約 `5m52s`］ / #64 `52884606767`［Wasm 約 `4m19s`］ / #122 `52884606803` 成功、Rust 131/131＝必須 128＋doctest 3、`R4-G3C` 8/8、自己試験 77/77、変異 4/4 killed、新規 8 試験欠落検出 16/16）。`AUD-119`〜`124` 新規登録・対応着手**（`R4-G3d` 移行保留）。
 > - **R4-G3d（統合・回帰）・Web 本格実装・公開方針（案 A / 案 B）・リポジトリ改名・GitHub Pages 有効化**: **未承認・保留**。
 
 ---
@@ -47,11 +47,11 @@
 
 > **見積もり訂正（2026-12-29、`AUD-106`・`AUD-107` 対応）**: 旧版では `sheet-core` を「原則追加不要」と記載していたが、`CharacterSheetDraft` が既存 `Original`/`OriginalNeedsIdRepair` 編集と固定長並替に限定され、`Session` の復旧・`rebuild_draft` も固定長・`edit_original_skill()` 前提だったことが `c385f9e` 独立監査で判明した。**R4-G3a 初回実装（`9ec34eb` 時点履歴: 105/105・必須 102［`R4-G3A` 9 件］・自己試験 51/51）、`AUD-108`〜`112` 再監査対応（`da900cb` 時点履歴: 110/110・必須 107［`R4-G3A` 14 件］・自己試験 56/56）、および `AUD-113`・`114` 修正（基点 `139885d`: 112/112・必須 109［`R4-G3A` 16 件］・自己試験 58/58）**を経て、`AUD-106`〜`AUD-114` 全件および `R4-G3a` が **正式合格** した（2026-12-30）。この基盤拡張により G3 の実質工数は旧見積もり（GUI 接続中心）比で **約 +2.0〜3.5 人日**（基盤拡張・13 経路復旧往復・境界否定試験・必須試験登録分）増加したが、G3b/G3c の GUI 実装側では編集意味論を再実装せずに済む。
 
-| 層 | 既存／R4-G3a・G3b 実装済み | R4-G3c〜d で追加が必要（未実装・未承認） |
+| 層 | 既存／R4-G3a・G3b・G3c 実装済み | R4-G3d で実施予定（未実装・未承認） |
 |---|---|---|
 | `sheet-core` | `bundled_default_skill_catalog()`（96 件）、`bundled_personality_catalog()`（150 件）、`classify_skill`、`next_unused_sk_id`、**R4-G3a (`69f3962`, `AUD-106`)**: `SkillDraftItem` 可変長スキル Draft（デフォルト適用・オリジナル編集・空枠編集・末尾未使用枠追加・連続追加・中間削除 `__ce2_empty_slot__`・末尾削除 `<li>&nbsp;</li>`・可変長並替・保護 2 段階置換・pending 変換・ID 修復同意）、`set_personalities`、全 9 区画読取専用診断 | 原則追加不要（`G3b`/`G3c` での軽微な照会補助のみ確認） |
 | `sheet-app` | `Session::skills()`・`personalities()`・`set_personalities()`、**R4-G3a (`7f46cf1`, `AUD-107`)**: 全スキル編集コマンド（`apply_default_skill` / `select_pending_default_skill` / `edit_pending_default_skill` / `cancel_pending_default_skill` / `confirm_pending_default_skill` / `replace_default_skill_with_original` / `edit_empty_skill` / `add_vacant_original_skill` / `add_vacant_default_skill` / `delete_skill` / `reorder_skills` / `edit_original_skill`）、`Session` 側 pending 状態管理、可変長 Undo/Redo・保存後 `rebuild_draft`（`AUD-72`/`73` 保護維持）、後方互換 `SSSE-DRAFT-2` 任意キー拡張と 13 経路復旧往復 | 原則追加不要（GUI 接続時にエラー文言や表示補助が必要になった範囲のみ） |
-| `sheet-desktop` | `MainWindow`・`CompareWindow`・`SheetWorkspace`・`ThemePalette`・`MainCloseGuardState`・`ime_safe_textarea`・`shared_undo_input`・`ImeEditTarget`（`AUD-93`〜`95` 基盤）。なお `QuitApp` アクションハンドラは `request_close_or_quit` へ接続済みだが、独立した終了メニュー／ショートカットは**未接続**。**R4-G3b (`bf9b143` + `8214b67` + `7421865`)**: Tab 4 性格キーワード画面実装済み（`g3b_personalities.rs`・`g3b_personalities_view.rs`、150 件フィルタ・検索・6 枠・Windows DnD＋必須代替［`Enter`・上下ボタン・`Alt+Up/Down`・`Delete`］・参照名/件数同期・IME 保護）。基点 `466f4f2` 再監査で `AUD-117` 正式合格、`AUD-115`（スクロール追従除く）合格、`AUD-116` 概ね合格。残件 `AUD-118`（`catalog_list` 直下フラット化・実表示境界検証）・`AUD-116`（選択済み候補 IME 確定 `Enter`・重複 `Change` ガード）はローカル修正・検証済み（push 後 CI・独立再監査待ち） | **G3c**: Tab 3 スキル画面（一覧・詳細・96 件検索ダイアログ・未使用枠・中間/末尾削除・ID 修復同意と `AUD-72` Undo 不可案内・2 段階保護置換・IME 保護） |
+| `sheet-desktop` | `MainWindow`・`CompareWindow`・`SheetWorkspace`・`ThemePalette`・`MainCloseGuardState`・`ime_safe_textarea`・`shared_undo_input`・`ImeEditTarget`（`AUD-93`〜`95` 基盤）。なお `QuitApp` アクションハンドラは `request_close_or_quit` へ接続済みだが、独立した終了メニュー／ショートカットは**未接続**。**R4-G3b（正式合格 `5212645`）**: Tab 4 性格キーワード画面（`g3b_personalities.rs`・`g3b_personalities_view.rs`、`AUD-115`〜`118` 正式合格）。**R4-G3c（部分合格 `f0d04e3`）**: Tab 3 スキル画面（`g3c_skills.rs`・`g3c_skills_view.rs`、一覧・詳細・96 件検索ダイアログ・未使用枠・中間/末尾削除・ID 修復同意と `AUD-72` Undo 不可案内・2 段階保護置換・IME 保護）。残件 `AUD-119`〜`124` を修正中 | **G3d**: 統合・回帰・互換性検証（未着手・未承認） |
 
 ---
 
@@ -88,12 +88,12 @@
    - **完了条件**: `AUD-106`〜`AUD-114`、`R4-G3A` 必須試験 16 件および `verify_rust_test_results.py` 欠落検出自己試験 58/58 が通過し、独立監査合格すること。
    - **現在状態**: **正式合格済み（2026-12-30、基点 `139885d`）**。
 2. **R4-G3b（Tab 4 性格キーワード）**: **正式合格済み（2026-12-31、基点 `5212645`、`AUD-115`〜`118` 全件正式合格）**。
-3. **R4-G3c（Tab 3 スキル）**: 一覧・詳細・96 件検索ダイアログ・未使用枠・中間/末尾削除・ギャップ抑止・ID 修復同意と `AUD-72` Undo 不可案内・2 段階保護置換・IME 保護。**完了条件**: `T-G3-01`/`02`/`04`/`05`/`06`/`07`/`08`/`09` のうち Tab 3 範囲通過＋`verify_rust_test_results.py` 登録＋独立監査。**現在状態**: **ローカル実装・検証完了（`4f74f3f`・`63c95b5`・`00b884b`、push 後 CI・GPT 独立監査待ち、正式合格ではない）**。
+3. **R4-G3c（Tab 3 スキル）**: 一覧・詳細・96 件検索ダイアログ・未使用枠・中間/末尾削除・ギャップ抑止・ID 修復同意と `AUD-72` Undo 不可案内・2 段階保護置換・IME 保護。**完了条件**: `T-G3-01`/`02`/`04`/`05`/`06`/`07`/`08`/`09` のうち Tab 3 範囲通過＋`verify_rust_test_results.py` 登録＋独立監査。**現在状態**: **部分合格（基点 `f0d04e3`、`AUD-119`〜`124` 対応中）**。
 4. **R4-G3d（統合・回帰・互換性検証）**: 既存必須試験全件回帰、Windows 実窓回帰、`wasm32` 互換確認、正本/Vault 同期、独立監査、開発者正式承認。**現在状態**: **未着手・未承認**。
 
 ### 5.2 未確定事項（提案・開発者判断待ち）
 
-- `[提案]` **R4-G3c 以降（Tab 3 スキル GUI 本格実装・統合検証）の着手承認**（`R4-G3b` の独立再監査後）。
+- `[提案]` **R4-G3d（統合・回帰・互換性検証）の着手承認**（`R4-G3c` の `AUD-119`〜`124` 修正・独立再監査後）。
 - `[提案]` **v3.0.0 公開形態（案 A Windows 先行 / 案 B Windows＋Web 同時）** および Web 先行確認（日本語サブセット OFL フォント・ブラウザ物理日本語 IME）の採択。
 - **確定済み（R4-G3a 実装反映）**: Tab 3 の pending カタログ状態は `Session` 内（`EditSnapshot::skill_meta`）で保持し、検索文字列・スクロール・フォーカスは GUI 側で管理する（再起動復旧での一貫性を確保）。
 - **方針分離済み**: Tab 4 の Windows 版 DnD は `r2-ui-and-plan.md` の既存要件を維持しつつボタン・キーボード代替（`Enter`・上下・`Alt+Up/Down`）を必須とし、Web 版 DnD は Web 本格実装時の独立判断として分離する。
@@ -129,8 +129,8 @@
 | CI 常時実行試験 | GitHub Actions `windows-2025`（GPU 実窓なし） | `cargo test --workspace --locked` + `verify_rust_test_results.py`（モデル・単体・結合・キー割当/`KeyContext`・`wasm32`・供給網） | 実 GPU 窓挙動、GUI イベント配送、スクロール実位置、物理 IME、目視 | `466f4f2` で `121/121`（必須 118＋doctest 3）・自己試験 `67/67` 合格。ローカル最新 `c40e758`＋clippy 整理で **`123/123`（必須 120＋doctest 3）・自己試験 `69/69`** 合格（push 後 CI 待ち）。未設定時の早期 `return` は実窓成功に数えない |
 | モデル単体試験 | ローカル & CI | `g2_editor::tests::aud_94_*`, `aud_95_*`, `g3b_personalities::tests::g3b_01`〜`04`, `aud_115_keyboard_navigation_*`, `aud_117_dnd_*`, `shell::tests::r4_g3_init_*` | 実 GPUI フォーカス・イベント配送、描画境界・スクロール位置 | `466f4f2` で合格（`AUD-117` 正式合格） |
 | ローカル実窓 GUI イベント試験 | ローカル Windows 11 (`SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1`) | `aud_116_real_window_gui_event_flow_and_negative_cases`, `aud_116_real_window_ime_commit_enter_with_selected_candidate`, `aud_118_real_window_catalog_scroll_tracking_and_bounds`（旧 `g3b_05_*`・`aud_94_95_*` は一部直接呼出し併用） | OS ネイティブ `TaskDialog`、OS ポインター DnD、物理 IME、実機目視 | **ローカル全合格（`aud_118_`・`aud_116_` 2 件・`g3b_05_`・`aud_94_95_`）。CI では早期スキップ（実窓成功に数えない）。独立再監査待ち** |
-| プログラムによるフォーカス移動 | ローカル実窓試験内 | `window.focus(&fh, cx)` 等で初期/比較対象へフォーカス設定 | ユーザーの実キーボード操作だけで到達できることの単独証明 | 初期条件設定・補助用途として明記 |
-| キーイベントによるフォーカス移動 | ローカル実窓試験内 | `Alt+4`・`Ctrl+F`・`window.focus_next`/`focus_prev`（`Tab`/`Shift+Tab`）・`Up`/`Down`・`Space`/`Enter` | 実 OS メッセージループ・IME 経由のキー配信 | `aud_116_`・`aud_118_` で確認（ローカル合格、独立再監査待ち） |
+| プログラムによるフォーカス移動 | ローカル実窓試験内 | `window.focus(&fh, cx)`、`window.focus_next(cx)` / `window.focus_prev(cx)` 等のプログラム呼び出し | ユーザーの実キーボード操作だけで到達できることの単独証明 | 初期条件設定・補助用途として明記（実キーイベント配送とは区別） |
+| キーイベントによるフォーカス移動 | ローカル実窓試験内 | `Alt+3`・`Alt+4`・`Ctrl+F`・`Up`/`Down`・`Escape`・`Enter`・`Alt+Up`/`Down`・`Delete` の実キーイベント配送 | 実 OS メッセージループ・物理 IME 経由のキー配信 | `aud_116_`・`aud_118_`（合格 `5212645`）・`g3c_07_`・`g3c_08_`（部分合格 `f0d04e3`）で確認 |
 | 選択インデックスの検証 | ローカル実窓・モデル試験 | `selected_catalog_filtered_index() == Some(15)` 等の論理選択状態 | **実際のスクロール追従成功（行の可視性）は証明しない** | `466f4f2` で確認済み（`AUD-118` によりスクロール検証とは明確に分離） |
 | 実際のスクロール位置・描画境界の検証 | ローカル Windows 11 (`SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1`) | `ScrollHandle::children_count()`・`bounds()`・`bounds_for_item(ix)`・`offset()`・`max_offset()` による実可視性検証（`aud_118_`） | ピクセル単位の色・アンチエイリアス・実機目視 | **ローカル合格（`children=150`, `viewport_y=450..770`, `row 15`/`149` `vis_y=718..770`, `row 40`/`0` `450..502`, 30 件 `row 29` `718..770`, 復帰 `row 25` `718..770`, 無効化否定対照で失敗検出。独立再監査待ち）** |
 | 共有 Session 状態の検証 | ローカル & CI | `personalities()`・`generation()`・`can_undo()`・`dirty()`・Undo/Redo・復旧往復 | 画面上に実際にその文字列が描画されたかのピクセル確認 | `466f4f2` 範囲合格 |

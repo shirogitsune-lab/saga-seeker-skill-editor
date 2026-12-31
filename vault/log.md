@@ -1,3 +1,10 @@
+## 2026-12-31
+
+- **r4-g3b-reaudit-466f4f2-aud-117-pass-aud-118** | 基点 `466f4f2f4a618502bc33d8ec3bbae7de497248ad`（PR 検証用 SHA `d38b1d58f223fcc2fcc56ea5de45c7d8d714fa8c`）の GPT 独立再監査結果記録（`AUD-117` 正式合格、`AUD-115` スクロール追従除く合格、`AUD-116` 概ね合格・残件あり、`AUD-118` 新規登録、`R4-G3b` 部分合格維持、`PERF-CI-01` キャッシュ命中復帰）
+  - **対象 CI**: [Rust Product push #59 `52671900097`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52671900097)（Wasm 約 `4m56s`）・[PR #60 `52671906935`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52671906935)（Wasm 約 `6m33s`）・[Python CI #120 `52671906939`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52671906939)。
+  - **確認実績**: Rust 121/121（必須 118＋doctest 3、`R4-G3B` 9 件）、`verify_rust_test_results.py` 自己試験 67/67、変異 4/4 killed、Python 3.11・3.13 各 498 件成功、Chrome 17/Edge 17/Firefox 16、`cargo-audit` 0 脆弱性/5 非保守警告、`cargo-deny` 合格、ZIP 6/6・内部 34/34 SHA-256 一致、GPT 独立否定試験で新規必須 4 試験の個別欠落を push/PR 計 8/8 検出。`PERF-CI-01` は `493aabb` 失効後の新規キャッシュが両方命中し高速化復帰。
+  - **確定判定・残件**: `R4-G3a` 正式合格維持、`PERF-CI-01` 完了維持、`AUD-117` 正式合格、`AUD-115` スクロール追従を除き合格、`AUD-116` 概ね合格（選択済み候補での IME 確定 Enter 試験が残件）、**`AUD-118`（中: `catalog_list` 直下が `catalog_items_inner` 1 件のみである要素階層と `scroll_to_item(ix)` 実表示位置の検証）を新規登録**、`R4-G3b` 正式合格保留、`R4-G3c` 以降未承認・保留維持。
+
 ## 2026-12-30
 
 - **aud-115-116-117-local-impl-and-verify** | `AUD-115`〜`117` ローカル実装・検証・`R4-G3B` 必須試験 4 件追加登録（push 後 CI・GPT 独立再監査待ち、未正式合格）

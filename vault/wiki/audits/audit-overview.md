@@ -1,5 +1,5 @@
 ---
-title: "AUD-01〜117 全体台帳"
+title: "AUD-01〜118 全体台帳"
 type: concept
 status: active
 generated: 2026-12-26
@@ -15,9 +15,9 @@ sources:
     resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/135d070"
 ---
 
-# AUD-01〜117 全体台帳
+# AUD-01〜118 全体台帳
 
-確認日: 2026-12-30（R4-G2 正式合格基点 `022bb07`・R4-G3a 正式合格基点 `139885d`・最新独立監査基点 `fae1e40704756da74833d574277bcffd260884a3`、`DOC-01`/`493aabb` 合格、`PERF-CI-01` 完了維持、`R4-G3b` 部分合格、`AUD-115`〜`117` 新規登録）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
+確認日: 2026-12-31（R4-G2 正式合格基点 `022bb07`・R4-G3a 正式合格基点 `139885d`・最新独立再監査基点 `466f4f2f4a618502bc33d8ec3bbae7de497248ad`、`AUD-117` 正式合格、`AUD-115` スクロール追従除く合格、`AUD-116` 概ね合格・残件あり、`AUD-118` 新規登録、`PERF-CI-01` 完了維持、`R4-G3b` 部分合格維持）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
 
 ## 監査フェーズ別サマリー
 
@@ -68,12 +68,13 @@ sources:
 | `AUD-112` | 拒否時の Draft 不変性（中・R4-G3a）: `reorder_skills()` 等が入力検証前に `ensure_skill_items()` を呼び、失敗時にも `has_changes()` が `true` になり得る問題 | `ffd243c`・`d7ef8c4`・`da900cb`・`139885d`、`rust/crates/sheet-core/src/sheet.rs`・`rust/crates/sheet-core/tests/g3a_skills_draft.rs` | **正式合格維持（`da900cb`・`139885d`）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
 | `AUD-113` | 保存後 Undo における並べ替えの誤拒否（高・R4-G3a）: `rebuild_skills_draft()` の高速経路が同一 index 比較だけで `Original -> OriginalNeedsIdRepair` を ID 修復取り消しと誤判定し、並べ替え後の保存後 Undo を拒否 | `ce0a0ba`・`f1fddf4`・`139885d`、`rust/crates/sheet-app/src/{session.rs,session_skills.rs}`・`rust/crates/sheet-app/tests/g3a_session_skills_and_recovery.rs` | **正式合格（`139885d`、全 24 順列＋ID 修復保護・欠落検出 4/4）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
 | `AUD-114` | 同一意味情報を持つスキルの保存後 Undo（高・R4-G3a）: 重複 ID・同一意味情報（未知 JSON キー/HTML 属性のみ差）の並べ替え後、`rebuild_skills_draft()` が意味情報のみで同一 index マッチしてしまい Undo が実質 no-op 化 | `ce0a0ba`・`f1fddf4`・`139885d`、`rust/crates/sheet-app/src/{session.rs,session_skills.rs}`・`rust/crates/sheet-app/tests/g3a_session_skills_and_recovery.rs` | **正式合格（`139885d`、重複 ID/未知情報保持・複数保存往復・欠落検出 4/4）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
-| `PERF-CI-01` | Wasm CI 実行時間改善（性能検討）: 導入前 push #51 `15m21s`/PR #52 `16m53s` → 未命中 #53 `10m17s`/PR #54 `11m57s` → 命中 #55 **`7m02s`** / PR #56 **`5m38s`**（復元 `899,560,057 B` / `899,986,686 B`）→ `493aabb` ロック変更後の #57 `~16m03s`/PR #58 `~10m41s`（未命中・新規保存成功） | `3952ded`・`c1d5992`・`139885d`・`fae1e40`、`.github/workflows/rust-product.yml` | **目標達成・完了維持（`139885d`・`fae1e40`、恒久保証ではない）** | `docs/rust-migration/v3-wasm-plan-and-report.md` |
+| `PERF-CI-01` | Wasm CI 実行時間改善（性能検討）: 導入前 #51 `15m21s`/#52 `16m53s` → 未命中 #53 `10m17s`/#54 `11m57s` → 命中 #55 `7m02s`/#56 `5m38s` → `493aabb` 未命中 #57 `~16m03s`/#58 `~10m41s` → **命中復帰 #59 `~4m56s` / #60 `~6m33s`** | `3952ded`・`c1d5992`・`139885d`・`fae1e40`・`466f4f2`、`.github/workflows/rust-product.yml` | **目標達成・完了維持（`139885d`・`fae1e40`・`466f4f2`、恒久保証ではない）** | `docs/rust-migration/v3-wasm-plan-and-report.md` |
 | `DOC-01` | `AGENTS.md` の旧工程状態（R4-G2 停止表記）を最新正本参照および現承認状態へ同期 | `dec986d`、`AGENTS.md` | **正式合格（`fae1e40`、CI #57/#58）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
 | `493aabb` | `RUSTSEC-2026-0740` / `RUSTSEC-2026-0741`（`GHSA-v9rf-3vmw-55xv`）への最小限ロックファイルパッチ（`zbus 5.19.2 / 6.10.0`、`zvariant 5.15.2`） | `493aabb`、`rust/Cargo.lock`・`experiments/wasm-gpui/Cargo.lock` | **独立監査合格（`fae1e40`、脆弱性 0/警告 5、`cargo-deny` 合格）** | `docs/rust-migration/README.md` |
-| `AUD-115` | キーボードによる検索結果・登録済み枠選択（高・R4-G3b 阻害）: 検索結果の上下選択・表示追従、登録済み 6 枠のキーボード選択/削除、非表示旧候補の `Enter` 誤追加防止、IME 変換確定 `Enter`/上下キー/`絞り込み解除` 保護 | `8214b67`・`b3ee8be`、`rust/crates/sheet-desktop/src/{g3b_personalities.rs,g3b_personalities_view.rs,lib.rs}` | **ローカル実装・検証済み（121/121＝必須 118＋doctest 3、push 後 CI・GPT 独立再監査待ち）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
-| `AUD-116` | GUI イベント経由の実窓試験補強（中・R4-G3b 阻害）: `g3b_05` が一部 GUI 操作を内部メソッド直接呼出しで代替している点を是正し、GUI イベント通貫試験・否定試験・CI と実窓の実行区分を明確化 | `8214b67`・`b3ee8be`、`rust/crates/sheet-desktop/src/g3b_personalities_view.rs`・`scripts/verify_rust_test_results.py` | **ローカル実装・実窓検証済み（`aud_116_` 合格、push 後 CI・GPT 独立再監査待ち）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
-| `AUD-117` | 空き枠 DnD 挿入位置の仕様明確化（低・R4-G3b）: 登録済み位置挿入と後方空き枠ドロップ時の連続末尾追加を正本・UI 通知・試験で明確化（スキル区画の明示的空き枠とは別仕様） | `ceceee3`・`8214b67`・`b3ee8be`、`rust/crates/sheet-desktop/src/{g3b_personalities.rs,g3b_personalities_view.rs}`・`docs/rust-migration/r4-g3-plan-and-matrix.md` | **ローカル実装・検証済み（push 後 CI・GPT 独立再監査待ち）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-115` | キーボードによる検索結果・登録済み枠選択（高・R4-G3b）: 検索結果の上下選択、登録済み 6 枠のキーボード選択/削除、非表示旧候補の `Enter` 誤追加防止、IME 変換確定 `Enter`/上下キー/`絞り込み解除` 保護、スクロール追従 | `8214b67`・`b3ee8be`、`rust/crates/sheet-desktop/src/{g3b_personalities.rs,g3b_personalities_view.rs,lib.rs}` | **スクロール追従を除き合格（`466f4f2`、`AUD-118` へスクロール検証を分離）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-116` | GUI イベント経由の実窓試験補強（中・R4-G3b）: GUI イベント通貫試験・否定試験・CI と実窓の実行区分明確化（残件: 未登録・選択済み候補での IME 確定 `Enter` 抑止と通常時 `Enter` 非抑止の実窓検証） | `8214b67`・`b3ee8be`、`rust/crates/sheet-desktop/src/g3b_personalities_view.rs`・`scripts/verify_rust_test_results.py` | **概ね合格・残件あり（`466f4f2`、選択済み候補 IME 試験を追加中）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-117` | 空き枠 DnD 挿入位置の仕様明確化（低・R4-G3b）: 登録済み位置挿入と後方空き枠ドロップ時の連続末尾追加を正本・UI 通知・試験で明確化（スキル区画の明示的空き枠とは別仕様） | `ceceee3`・`8214b67`・`b3ee8be`、`rust/crates/sheet-desktop/src/{g3b_personalities.rs,g3b_personalities_view.rs}`・`docs/rust-migration/r4-g3-plan-and-matrix.md` | **正式合格（`466f4f2`、CI #59/#60）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-118` | 検索結果一覧のスクロール追従（中・R4-G3b 正式合格前確認）: `track_scroll()` 接続先 `catalog_list` の直下子要素が `catalog_items_inner` 1 件のみであり、`gpui 0.3.0` `ScrollHandle::scroll_to_item(ix)` の `child_bounds` と候補インデックスが一致しない可能性の検証・修正 | 調査・対応中 | **未解決（`466f4f2` で新規登録）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
 
 ## 公開根拠が残る初期監査（AUD-01〜33）の要点
 

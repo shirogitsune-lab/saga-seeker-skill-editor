@@ -1,5 +1,5 @@
 ---
-title: "AUD-01〜124 全体台帳"
+title: "AUD-01〜127 全体台帳"
 type: concept
 status: active
 generated: 2026-12-26
@@ -15,9 +15,9 @@ sources:
     resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/135d070"
 ---
 
-# AUD-01〜124 全体台帳
+# AUD-01〜127 全体台帳
 
-確認日: 2026-12-31（R4-G2 正式合格基点 `022bb07`・R4-G3a 正式合格基点 `139885d`・R4-G3b 正式合格基点 `5212645`・最新独立監査基点 `f0d04e39a58992d11f64693b779ab2cb14930c6b`、**`AUD-115`〜`118`・`R4-G3b` 正式合格維持、`PERF-CI-01` 完了維持、`R4-G3c` 部分合格、`AUD-119`〜`124` 新規登録**）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
+確認日: 2026-12-31（R4-G2 正式合格基点 `022bb07`・R4-G3a 正式合格基点 `139885d`・R4-G3b 正式合格基点 `5212645`・最新独立再監査基点 `b66f160f240b0ad37b294bab6afc26ab477debe5`、**`AUD-119`（通常編集 UID 追従）・`AUD-120`〜`124` 合格［`AUD-123` 物理 IME は `未判定`］・`R4-G3c` 部分合格継続・`AUD-125`〜`127` ローカル修正済み（`a6d84a9`、CI・GPT 独立再監査待ち／未正式合格）**）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
 
 ## 監査フェーズ別サマリー
 
@@ -75,12 +75,15 @@ sources:
 | `AUD-116` | GUI イベント経由の実窓試験補強（中・R4-G3b）: GUI イベント通貫試験・否定試験・選択済み候補での IME 確定 `Enter` 抑止と重複 `Change` ガード・実行区分明確化 | `8214b67`・`b3ee8be`・`7421865`・`c40e758`・`5212645`、`rust/crates/sheet-desktop/src/{g3b_personalities.rs,g3b_personalities_view.rs,lib.rs}`・`scripts/verify_rust_test_results.py` | **正式合格（`5212645`、CI #61/#62）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
 | `AUD-117` | 空き枠 DnD 挿入位置の仕様明確化（低・R4-G3b）: 登録済み位置挿入と後方空き枠ドロップ時の連続末尾追加を正本・UI 通知・試験で明確化（スキル区画の明示的空き枠とは別仕様） | `ceceee3`・`8214b67`・`b3ee8be`・`466f4f2`、`rust/crates/sheet-desktop/src/{g3b_personalities.rs,g3b_personalities_view.rs}`・`docs/rust-migration/r4-g3-plan-and-matrix.md` | **正式合格維持（`466f4f2`・`5212645`）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
 | `AUD-118` | 検索結果一覧のスクロール追従（中・R4-G3b）: `track_scroll()` 接続先 `catalog_list` 直下へのフラット化と実描画境界/オフセット検証・追従無効化否定対照 | `7421865`・`c40e758`・`5212645`、`rust/crates/sheet-desktop/src/g3b_personalities_view.rs`・`scripts/verify_rust_test_results.py` | **正式合格維持（`5212645`・`f0d04e3`）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
-| `AUD-119` | 未反映編集内容の消失（高・R4-G3c）: `last_synced_skill_gen` 差による全バッファ消去、削除/並替での全消去、位置のみ依存の未反映バッファ誤対応 | `a9cb346`、`rust/crates/sheet-app/src/session.rs`・`rust/crates/sheet-desktop/src/{g2_editor.rs,g3c_skills.rs,lib.rs}` | **ローカル修正・検証済み（`a9cb346`、CI・GPT 独立再監査待ち／未正式合格）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
-| `AUD-120` | 終了・ファイル切替時の未反映保護（高・R4-G3c）: `SheetWorkspace::dirty()` のみ判定し GUI 未反映内容・確認待ち・置換途中を保護しない経路 | `a9cb346`、`rust/crates/sheet-desktop/src/{g3c_skills.rs,lib.rs}` | **ローカル修正・検証済み（`a9cb346`、CI・GPT 独立再監査待ち／未正式合格）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
-| `AUD-121` | pending 確定時の最新入力消失（高・R4-G3c）: `confirm_pending_selected()` が未反映詳細バッファ反映前に確定・バッファ破棄 | `a9cb346`、`rust/crates/sheet-app/src/session.rs`・`rust/crates/sheet-desktop/src/{g2_editor.rs,g3c_skills.rs}` | **ローカル修正・検証済み（`a9cb346`、CI・GPT 独立再監査待ち／未正式合格）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
-| `AUD-122` | ID 修復同意と入力内容の不一致（高・R4-G3c）: 同意待ち中に詳細入力が変更された場合に古い `draft_name`/`draft_description` を確定する可能性 | `a9cb346`、`rust/crates/sheet-desktop/src/{g3c_skills.rs,g3c_skills_view.rs}` | **ローカル修正・検証済み（`a9cb346`、CI・GPT 独立再監査待ち／未正式合格）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
-| `AUD-123` | IME 変換中の入力ウィジェット維持（中〜高・R4-G3c）: `can_edit_detail` が `!composing` を含み、変換中の再描画で `Input`/`Textarea` が外れる可能性 | `a9cb346`、`rust/crates/sheet-desktop/src/{g3c_skills.rs,g3c_skills_view.rs}` | **ローカル修正・検証済み（`a9cb346`、CI・GPT 独立再監査待ち／未正式合格）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
-| `AUD-124` | GUI イベント経由試験の補強（中・R4-G3c）: `g3c_07`/`08` の内部メソッド直接呼出し置換および先頭から追従無効化＋実 `down` キー配送による真のスクロール否定対照 | `a9cb346`、`rust/crates/sheet-desktop/src/g3c_skills_view.rs`・`scripts/verify_rust_test_results.py` | **ローカル修正・検証済み（`a9cb346`、CI・GPT 独立再監査待ち／未正式合格）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-119` | 未反映編集内容の消失（高・R4-G3c）: `last_synced_skill_gen` 差による全バッファ消去、削除/並替での全消去、位置のみ依存の未反映バッファ誤対応 | `a9cb346`・`b66f160`、`rust/crates/sheet-app/src/session.rs`・`rust/crates/sheet-desktop/src/{g2_editor.rs,g3c_skills.rs,lib.rs}` | **通常編集の UID 追従は独立監査合格（`b66f160`）。保護置換の残件は `AUD-125`・`126` へ移管** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-120` | 終了・ファイル切替時の未反映保護（高・R4-G3c）: `SheetWorkspace::dirty()` のみ判定し GUI 未反映内容・確認待ち・置換途中を保護しない経路 | `a9cb346`・`b66f160`、`rust/crates/sheet-desktop/src/{g3c_skills.rs,lib.rs}` | **独立監査合格（`b66f160`、CI #65/#66）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-121` | pending 確定時の最新入力消失（高・R4-G3c）: `confirm_pending_selected()` が未反映詳細バッファ反映前に確定・バッファ破棄 | `a9cb346`・`b66f160`、`rust/crates/sheet-app/src/session.rs`・`rust/crates/sheet-desktop/src/{g2_editor.rs,g3c_skills.rs}` | **独立監査合格（`b66f160`、CI #65/#66）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-122` | ID 修復同意と入力内容の不一致（高・R4-G3c）: 同意待ち中に詳細入力が変更された場合に古い `draft_name`/`draft_description` を確定する可能性 | `a9cb346`・`b66f160`、`rust/crates/sheet-desktop/src/{g3c_skills.rs,g3c_skills_view.rs}` | **独立監査合格（`b66f160`、CI #65/#66）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-123` | IME 変換中の入力ウィジェット維持（中〜高・R4-G3c）: `can_edit_detail` が `!composing` を含み、変換中の再描画で `Input`/`Textarea` が外れる可能性 | `a9cb346`・`b66f160`、`rust/crates/sheet-desktop/src/{g3c_skills.rs,g3c_skills_view.rs}` | **実装・試験構造は独立監査合格（`b66f160`）。物理 IME は `未判定` 維持** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-124` | GUI イベント経由試験の補強（中・R4-G3c）: `g3c_07`/`08` の内部メソッド直接呼出し置換および先頭から追従無効化＋実 `down` キー配送による真のスクロール否定対照 | `a9cb346`・`b66f160`、`rust/crates/sheet-desktop/src/g3c_skills_view.rs`・`scripts/verify_rust_test_results.py` | **独立監査合格（`b66f160`、CI #65/#66。欠落否定 12/12 検出）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-125` | 保護済みデフォルト置換対象の同一性（高・R4-G3c 阻止事項）: `ProtectedReplaceFlow` が `slot_index` 依存で、Undo/Redo で別 `Default` が同位置へ来た際に旧確認が流用される不具合 | `a6d84a9`、`rust/crates/sheet-desktop/src/{g3c_skills.rs,g3c_skills_view.rs}`・`scripts/verify_rust_test_results.py` | **ローカル修正・検証済み（`a6d84a9`、CI・GPT 独立再監査待ち／未正式合格）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-126` | 保護置換 2 段階目入力内容の消失（中〜高・R4-G3c 阻止事項）: `Step2FinalConfirm` の入力内容が `clear_transient_confirmations` 等で暗黙破棄される不具合、および 1180×800 での下部ボタン切れ（`y=944px`） | `a6d84a9`、`rust/crates/sheet-desktop/src/{g3c_skills.rs,g3c_skills_view.rs}`・`scripts/verify_rust_test_results.py` | **ローカル修正・検証済み（`a6d84a9`、CI・GPT 独立再監査待ち／未正式合格）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-127` | Knowledge Compiler 監査索引の同期（低・文書管理）: `vault/wiki/audits/index.md` 等の管理範囲・リンク表示が `AUD-118`（一部 `105`）のままだった差異 | 本コミット、`vault/{index.md,log.md}`・`vault/wiki/{index.md,audits/index.md,audits/audit-overview.md,testing/test-and-ci-matrix.md,roadmap/migration-status-and-r3-s1.md}` | **ローカル同期済み（CI・GPT 独立再監査待ち／未正式合格）** | `vault/wiki/audits/index.md` |
 
 ## 公開根拠が残る初期監査（AUD-01〜33）の要点
 

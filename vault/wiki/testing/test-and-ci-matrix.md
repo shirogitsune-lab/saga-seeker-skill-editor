@@ -229,6 +229,7 @@ sources:
 | [Rust Product #63 (`52884601445`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52884601445) | `f0d04e3` | push | **成功** | Rust 131/131（必須 128＋doctest 3、`R4-G3C` 8、自己試験 77/77、変異 4/4 killed、0 脆弱性/5 警告、`cargo-deny`/Vault 合格）。Wasm 約 `5m52s`（両キャッシュ命中、Chrome 17/Edge 17/Firefox 16）。ZIP 6/6・内部 34/34 一致。**`R4-G3c` 部分合格、`AUD-119`〜`124` 新規登録** |
 | [Rust Product #64 (`52884606767`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52884606767) | `3a346bbe`（PR 検証 SHA） | pull_request | **成功** | Rust 131/131（必須 128＋doctest 3、変異 4/4 killed、0 脆弱性/5 警告、`cargo-deny` 合格）。Wasm 約 `4m19s`（両キャッシュ命中、Chrome 17/Edge 17/Firefox 16）。新規必須 8 試験の個別欠落検出 push/PR 計 16/16 |
 | [CI #122 (`52884606803`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/52884606803) | `f0d04e3` | pull_request | **成功** | Python 3.11・3.13 各 498 件成功（Windows 配布ビルドスキップ） |
+| ローカル検証（`a9cb346`、`AUD-119`〜`124` 修正後） | `a9cb346` | local (Windows 11 x64) | **ローカル合格（CI/再監査待ち）** | Rust **137/137**（必須 **134/134**＋doctest **3/3**、`R4-G3C` **14** 件）、自己試験 **83/83**、`nextest` **134/134**、`doc` **3/3**、`build`、実窓 9 試験（`aud_123_`/`aud_124_`/`g3c_07_`/`g3c_08_`/`aud_118_`/`aud_116_`×2/`g3b_05_`/`aud_94_95_`）、`wasm32` 両系、`cargo-audit` **0/5**、`cargo-deny`、変異 **6/6** 自己試験・**4/4 killed**、`package_wasm_audit --self-test`、`test_wasm_audit_negative`、`f0d04e3` 比 lock/toml/license 無差分 |
 
 ## 4. 性能測定系列（v1 / v2 / v3）の条件分離
 

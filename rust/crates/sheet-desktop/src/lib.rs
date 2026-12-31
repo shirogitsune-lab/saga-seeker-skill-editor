@@ -16,6 +16,8 @@ pub mod background;
 pub mod g2_editor;
 pub mod g3b_personalities;
 pub mod g3b_personalities_view;
+pub mod g3c_skills;
+pub mod g3c_skills_view;
 pub mod shell;
 pub mod theme;
 
@@ -49,6 +51,7 @@ use crate::g2_editor::{
     ProfileCompareMode, SheetWorkspace, profile_field_label, status_field_label,
 };
 use crate::g3b_personalities::{PersonalityTabState, format_personality_summary};
+use crate::g3c_skills::SkillTabState;
 use crate::shell::{G1ShellState, TabId};
 use crate::theme::{StatusTone, ThemePalette, background_button_label, theme_button_label};
 
@@ -82,6 +85,13 @@ actions!(
         SelectPrevPersonalityCandidate,
         SelectNextPersonalityCandidate,
         AddSelectedPersonalityCandidate,
+        SelectPrevSkillSlot,
+        SelectNextSkillSlot,
+        DeleteSelectedSkill,
+        SelectPrevSkillCandidate,
+        SelectNextSkillCandidate,
+        ApplySelectedSkillCandidate,
+        CloseSkillCatalog,
         CloseWindow,
         QuitApp,
         Tab1,
@@ -173,6 +183,13 @@ fn shell_keybindings() -> Vec<KeyBinding> {
             AddSelectedPersonalityCandidate,
             Some("PersonalityCatalog"),
         ),
+        KeyBinding::new("up", SelectPrevSkillSlot, Some("SkillSlots")),
+        KeyBinding::new("down", SelectNextSkillSlot, Some("SkillSlots")),
+        KeyBinding::new("delete", DeleteSelectedSkill, Some("SkillSlots")),
+        KeyBinding::new("up", SelectPrevSkillCandidate, Some("SkillCatalog")),
+        KeyBinding::new("down", SelectNextSkillCandidate, Some("SkillCatalog")),
+        KeyBinding::new("enter", ApplySelectedSkillCandidate, Some("SkillCatalog")),
+        KeyBinding::new("escape", CloseSkillCatalog, Some("SkillCatalog")),
     ]
 }
 
@@ -688,6 +705,7 @@ pub struct MainWindow {
     web_download_notice: Option<String>,
     workspace: Option<Entity<SheetWorkspace>>,
     workspace_sub: Option<Subscription>,
+    last_synced_skill_gen: Option<sheet_app::SessionGeneration>,
     detached_compare: Option<DetachedCompareHandle>,
     detached_compare_mirror: Rc<std::cell::RefCell<Option<(u64, WindowId, AnyWindowHandle)>>>,
     close_guard: MainCloseGuardState,
@@ -707,11 +725,28 @@ pub struct MainWindow {
     test_personality_root_bounds: Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
     #[cfg(test)]
     test_disable_catalog_scroll_follow: bool,
+    skill_tab: SkillTabState,
+    skill_name_input: Entity<InputState>,
+    skill_desc_area: Entity<TextareaState>,
+    skill_catalog_search_input: Entity<InputState>,
+    skill_replace_name_input: Entity<InputState>,
+    skill_replace_desc_area: Entity<TextareaState>,
+    skill_slots_focus: FocusHandle,
+    skill_catalog_focus: FocusHandle,
+    skill_list_scroll: ScrollHandle,
+    skill_catalog_scroll: ScrollHandle,
+    #[cfg(test)]
+    test_disable_skill_catalog_scroll_follow: bool,
     ime_name_target: Option<ImeEditTarget>,
     ime_name_reading_target: Option<ImeEditTarget>,
     ime_profile_target: Option<ImeEditTarget>,
     ime_compare_target: Option<ImeEditTarget>,
     ime_personality_search_target: Option<ImeEditTarget>,
+    ime_skill_name_target: Option<ImeEditTarget>,
+    ime_skill_desc_target: Option<ImeEditTarget>,
+    ime_skill_catalog_search_target: Option<ImeEditTarget>,
+    ime_skill_replace_name_target: Option<ImeEditTarget>,
+    ime_skill_replace_desc_target: Option<ImeEditTarget>,
     syncing_inputs: bool,
     focus_handle: FocusHandle,
     _input_subs: Vec<Subscription>,
@@ -757,6 +792,17 @@ impl MainWindow {
         let personality_catalog_scroll = ScrollHandle::new();
         let personality_tab = PersonalityTabState::new()
             .expect("bundled 150-entry personality keyword catalog must validate");
+        let skill_name_input = cx.new(|cx| InputState::new(window, cx));
+        let skill_desc_area = cx.new(|cx| TextareaState::new(window, cx));
+        let skill_catalog_search_input = cx.new(|cx| InputState::new(window, cx));
+        let skill_replace_name_input = cx.new(|cx| InputState::new(window, cx));
+        let skill_replace_desc_area = cx.new(|cx| TextareaState::new(window, cx));
+        let skill_slots_focus = cx.focus_handle();
+        let skill_catalog_focus = cx.focus_handle();
+        let skill_list_scroll = ScrollHandle::new();
+        let skill_catalog_scroll = ScrollHandle::new();
+        let skill_tab =
+            SkillTabState::new().expect("bundled 96-entry default skill catalog must validate");
 
         let mut this = Self {
             state,
@@ -766,6 +812,7 @@ impl MainWindow {
             web_download_notice: None,
             workspace: None,
             workspace_sub: None,
+            last_synced_skill_gen: None,
             detached_compare: None,
             detached_compare_mirror: Rc::new(std::cell::RefCell::new(None)),
             close_guard: MainCloseGuardState::new(),
@@ -785,11 +832,28 @@ impl MainWindow {
             test_personality_root_bounds: Rc::new(std::cell::RefCell::new(None)),
             #[cfg(test)]
             test_disable_catalog_scroll_follow: false,
+            skill_tab,
+            skill_name_input: skill_name_input.clone(),
+            skill_desc_area: skill_desc_area.clone(),
+            skill_catalog_search_input: skill_catalog_search_input.clone(),
+            skill_replace_name_input: skill_replace_name_input.clone(),
+            skill_replace_desc_area: skill_replace_desc_area.clone(),
+            skill_slots_focus,
+            skill_catalog_focus,
+            skill_list_scroll,
+            skill_catalog_scroll,
+            #[cfg(test)]
+            test_disable_skill_catalog_scroll_follow: false,
             ime_name_target: None,
             ime_name_reading_target: None,
             ime_profile_target: None,
             ime_compare_target: None,
             ime_personality_search_target: None,
+            ime_skill_name_target: None,
+            ime_skill_desc_target: None,
+            ime_skill_catalog_search_target: None,
+            ime_skill_replace_name_target: None,
+            ime_skill_replace_desc_target: None,
             syncing_inputs: false,
             focus_handle,
             _input_subs: Vec::new(),
@@ -1106,6 +1170,333 @@ impl MainWindow {
             },
         );
 
+        let obs_skill_name = cx.observe_in(&skill_name_input, window, |this, input, _, cx| {
+            if this.syncing_inputs {
+                return;
+            }
+            let composing = input.read(cx).is_composing();
+            if composing && this.ime_skill_name_target.is_none() {
+                let slot = this.skill_tab.selected_slot().unwrap_or(0);
+                let target = ImeEditTarget::SkillName(slot);
+                this.ime_skill_name_target = Some(target);
+                let preedit = input.read(cx).value().to_string();
+                if let Some(ws) = &this.workspace {
+                    ws.update(cx, |w, cx| {
+                        w.begin_ime_for_target(
+                            ImeCompositionSource::MainSkillName,
+                            target,
+                            preedit,
+                        );
+                        cx.notify();
+                    });
+                }
+            } else if !composing && this.ime_skill_name_target.is_some() {
+                this.ime_skill_name_target = None;
+                if let Some(ws) = &this.workspace {
+                    ws.update(cx, |w, cx| {
+                        w.end_ime_for_source(ImeCompositionSource::MainSkillName);
+                        cx.notify();
+                    });
+                }
+            }
+        });
+        let obs_skill_desc = cx.observe_in(&skill_desc_area, window, |this, area, _, cx| {
+            if this.syncing_inputs {
+                return;
+            }
+            let composing = area.read(cx).is_composing();
+            if composing && this.ime_skill_desc_target.is_none() {
+                let slot = this.skill_tab.selected_slot().unwrap_or(0);
+                let target = ImeEditTarget::SkillDescription(slot);
+                this.ime_skill_desc_target = Some(target);
+                let preedit = area.read(cx).value().to_string();
+                if let Some(ws) = &this.workspace {
+                    ws.update(cx, |w, cx| {
+                        w.begin_ime_for_target(
+                            ImeCompositionSource::MainSkillDescription,
+                            target,
+                            preedit,
+                        );
+                        cx.notify();
+                    });
+                }
+            } else if !composing && this.ime_skill_desc_target.is_some() {
+                this.ime_skill_desc_target = None;
+                if let Some(ws) = &this.workspace {
+                    ws.update(cx, |w, cx| {
+                        w.end_ime_for_source(ImeCompositionSource::MainSkillDescription);
+                        cx.notify();
+                    });
+                }
+            }
+        });
+        let obs_skill_cat_search =
+            cx.observe_in(&skill_catalog_search_input, window, |this, input, _, cx| {
+                if this.syncing_inputs {
+                    return;
+                }
+                let composing = input.read(cx).is_composing();
+                if composing && this.ime_skill_catalog_search_target.is_none() {
+                    this.ime_skill_catalog_search_target = Some(ImeEditTarget::SkillCatalogSearch);
+                    let preedit = input.read(cx).value().to_string();
+                    if let Some(ws) = &this.workspace {
+                        ws.update(cx, |w, cx| {
+                            w.begin_ime_for_target(
+                                ImeCompositionSource::MainSkillCatalogSearch,
+                                ImeEditTarget::SkillCatalogSearch,
+                                preedit,
+                            );
+                            cx.notify();
+                        });
+                    }
+                } else if !composing && this.ime_skill_catalog_search_target.is_some() {
+                    this.ime_skill_catalog_search_target = None;
+                    if let Some(ws) = &this.workspace {
+                        ws.update(cx, |w, cx| {
+                            w.end_ime_for_source(ImeCompositionSource::MainSkillCatalogSearch);
+                            cx.notify();
+                        });
+                    }
+                }
+            });
+        let obs_skill_rep_name =
+            cx.observe_in(&skill_replace_name_input, window, |this, input, _, cx| {
+                if this.syncing_inputs {
+                    return;
+                }
+                let composing = input.read(cx).is_composing();
+                if composing && this.ime_skill_replace_name_target.is_none() {
+                    let slot = this.skill_tab.selected_slot().unwrap_or(0);
+                    let target = ImeEditTarget::SkillReplaceName(slot);
+                    this.ime_skill_replace_name_target = Some(target);
+                    let preedit = input.read(cx).value().to_string();
+                    if let Some(ws) = &this.workspace {
+                        ws.update(cx, |w, cx| {
+                            w.begin_ime_for_target(
+                                ImeCompositionSource::MainSkillReplaceName,
+                                target,
+                                preedit,
+                            );
+                            cx.notify();
+                        });
+                    }
+                } else if !composing && this.ime_skill_replace_name_target.is_some() {
+                    this.ime_skill_replace_name_target = None;
+                    if let Some(ws) = &this.workspace {
+                        ws.update(cx, |w, cx| {
+                            w.end_ime_for_source(ImeCompositionSource::MainSkillReplaceName);
+                            cx.notify();
+                        });
+                    }
+                }
+            });
+        let obs_skill_rep_desc =
+            cx.observe_in(&skill_replace_desc_area, window, |this, area, _, cx| {
+                if this.syncing_inputs {
+                    return;
+                }
+                let composing = area.read(cx).is_composing();
+                if composing && this.ime_skill_replace_desc_target.is_none() {
+                    let slot = this.skill_tab.selected_slot().unwrap_or(0);
+                    let target = ImeEditTarget::SkillReplaceDescription(slot);
+                    this.ime_skill_replace_desc_target = Some(target);
+                    let preedit = area.read(cx).value().to_string();
+                    if let Some(ws) = &this.workspace {
+                        ws.update(cx, |w, cx| {
+                            w.begin_ime_for_target(
+                                ImeCompositionSource::MainSkillReplaceDescription,
+                                target,
+                                preedit,
+                            );
+                            cx.notify();
+                        });
+                    }
+                } else if !composing && this.ime_skill_replace_desc_target.is_some() {
+                    this.ime_skill_replace_desc_target = None;
+                    if let Some(ws) = &this.workspace {
+                        ws.update(cx, |w, cx| {
+                            w.end_ime_for_source(ImeCompositionSource::MainSkillReplaceDescription);
+                            cx.notify();
+                        });
+                    }
+                }
+            });
+
+        let skill_name_sub = cx.subscribe_in(
+            &skill_name_input,
+            window,
+            |this, input, ev: &InputEvent, _, cx| {
+                if this.syncing_inputs
+                    || !matches!(ev, InputEvent::Change)
+                    || input.read(cx).is_composing()
+                {
+                    return;
+                }
+                let val = input.read(cx).value().to_string();
+                let desc = this.skill_desc_area.read(cx).value().to_string();
+                let locked = this.ime_skill_name_target.take();
+                let target_slot = match locked {
+                    Some(ImeEditTarget::SkillName(slot)) => slot,
+                    _ => this.skill_tab.selected_slot().unwrap_or(0),
+                };
+                if let Some(ws) = &this.workspace {
+                    if let Some(lt) = locked {
+                        ws.update(cx, |w, cx| {
+                            let _ = w.commit_ime_target_edit(
+                                ImeCompositionSource::MainSkillName,
+                                lt,
+                                val.clone(),
+                            );
+                            cx.notify();
+                        });
+                    }
+                    this.skill_tab
+                        .update_detail_draft(target_slot, val, desc, ws.read(cx));
+                }
+                cx.notify();
+            },
+        );
+        let skill_desc_sub = cx.subscribe_in(
+            &skill_desc_area,
+            window,
+            |this, area, ev: &InputEvent, _, cx| {
+                if this.syncing_inputs
+                    || !matches!(ev, InputEvent::Change)
+                    || area.read(cx).is_composing()
+                {
+                    return;
+                }
+                let desc = area.read(cx).value().to_string();
+                let name = this.skill_name_input.read(cx).value().to_string();
+                let locked = this.ime_skill_desc_target.take();
+                let target_slot = match locked {
+                    Some(ImeEditTarget::SkillDescription(slot)) => slot,
+                    _ => this.skill_tab.selected_slot().unwrap_or(0),
+                };
+                if let Some(ws) = &this.workspace {
+                    if let Some(lt) = locked {
+                        ws.update(cx, |w, cx| {
+                            let _ = w.commit_ime_target_edit(
+                                ImeCompositionSource::MainSkillDescription,
+                                lt,
+                                desc.clone(),
+                            );
+                            cx.notify();
+                        });
+                    }
+                    this.skill_tab
+                        .update_detail_draft(target_slot, name, desc, ws.read(cx));
+                }
+                cx.notify();
+            },
+        );
+        let skill_cat_search_sub = cx.subscribe_in(
+            &skill_catalog_search_input,
+            window,
+            |this, input, ev: &InputEvent, window, cx| {
+                if this.syncing_inputs || input.read(cx).is_composing() {
+                    return;
+                }
+                match ev {
+                    InputEvent::Change => {
+                        let val = input.read(cx).value().to_string();
+                        if val != this.skill_tab.catalog_query() {
+                            this.skill_tab.set_catalog_query(val.clone());
+                            this.skill_catalog_scroll.set_offset(point(px(0.), px(0.)));
+                        }
+                        if let Some(locked_target) = this.ime_skill_catalog_search_target.take() {
+                            this.skill_tab.mark_ime_commit_enter_guard();
+                            if let Some(ws) = &this.workspace {
+                                ws.update(cx, |w, cx| {
+                                    let _ = w.commit_ime_target_edit(
+                                        ImeCompositionSource::MainSkillCatalogSearch,
+                                        locked_target,
+                                        val,
+                                    );
+                                    cx.notify();
+                                });
+                            }
+                        }
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        if this.skill_tab.consume_ime_commit_enter_guard() {
+                            return;
+                        }
+                        if this.state.active_tab() == TabId::Skills
+                            && this.skill_tab.is_catalog_open()
+                            && !this.is_any_input_composing(cx)
+                            && let Some(ws) = &this.workspace
+                        {
+                            ws.update(cx, |w, cx| {
+                                let _ = this.skill_tab.apply_selected_catalog_to_slot(w);
+                                cx.notify();
+                            });
+                            this.sync_skill_detail_inputs(window, cx);
+                            cx.notify();
+                        }
+                    }
+                    _ => {}
+                }
+            },
+        );
+        let skill_rep_name_sub = cx.subscribe_in(
+            &skill_replace_name_input,
+            window,
+            |this, input, ev: &InputEvent, _, cx| {
+                if this.syncing_inputs
+                    || !matches!(ev, InputEvent::Change)
+                    || input.read(cx).is_composing()
+                {
+                    return;
+                }
+                let val = input.read(cx).value().to_string();
+                let desc = this.skill_replace_desc_area.read(cx).value().to_string();
+                if let Some(lt) = this.ime_skill_replace_name_target.take()
+                    && let Some(ws) = &this.workspace
+                {
+                    ws.update(cx, |w, cx| {
+                        let _ = w.commit_ime_target_edit(
+                            ImeCompositionSource::MainSkillReplaceName,
+                            lt,
+                            val.clone(),
+                        );
+                        cx.notify();
+                    });
+                }
+                this.skill_tab.update_protected_replace_draft(val, desc);
+                cx.notify();
+            },
+        );
+        let skill_rep_desc_sub = cx.subscribe_in(
+            &skill_replace_desc_area,
+            window,
+            |this, area, ev: &InputEvent, _, cx| {
+                if this.syncing_inputs
+                    || !matches!(ev, InputEvent::Change)
+                    || area.read(cx).is_composing()
+                {
+                    return;
+                }
+                let desc = area.read(cx).value().to_string();
+                let name = this.skill_replace_name_input.read(cx).value().to_string();
+                if let Some(lt) = this.ime_skill_replace_desc_target.take()
+                    && let Some(ws) = &this.workspace
+                {
+                    ws.update(cx, |w, cx| {
+                        let _ = w.commit_ime_target_edit(
+                            ImeCompositionSource::MainSkillReplaceDescription,
+                            lt,
+                            desc.clone(),
+                        );
+                        cx.notify();
+                    });
+                }
+                this.skill_tab.update_protected_replace_draft(name, desc);
+                cx.notify();
+            },
+        );
+
         let main_weak_close = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             main_weak_close
@@ -1151,11 +1542,21 @@ impl MainWindow {
             obs_prof,
             obs_cmp,
             obs_personality_search,
+            obs_skill_name,
+            obs_skill_desc,
+            obs_skill_cat_search,
+            obs_skill_rep_name,
+            obs_skill_rep_desc,
             name_sub,
             name_reading_sub,
             prof_sub,
             cmp_sub,
             personality_search_sub,
+            skill_name_sub,
+            skill_desc_sub,
+            skill_cat_search_sub,
+            skill_rep_name_sub,
+            skill_rep_desc_sub,
             window_closed_sub,
         ];
 
@@ -1176,16 +1577,35 @@ impl MainWindow {
         self.close_detached_compare_window(cx);
         self.close_guard.reset();
         self.workspace_sub = None;
+        self.last_synced_skill_gen = None;
         self.ime_name_target = None;
         self.ime_name_reading_target = None;
         self.ime_profile_target = None;
         self.ime_compare_target = None;
         self.ime_personality_search_target = None;
+        self.ime_skill_name_target = None;
+        self.ime_skill_desc_target = None;
+        self.ime_skill_catalog_search_target = None;
+        self.ime_skill_replace_name_target = None;
+        self.ime_skill_replace_desc_target = None;
         self.personality_tab.reset_view_state();
+        self.skill_tab.reset_view_state();
         self.syncing_inputs = true;
         self.personality_search_input
             .update(cx, |s, cx| s.set_value("", window, cx));
+        self.skill_catalog_search_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.skill_name_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.skill_desc_area
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.skill_replace_name_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.skill_replace_desc_area
+            .update(cx, |s, cx| s.set_value("", window, cx));
         self.syncing_inputs = false;
+        self.skill_tab.reconcile_with_workspace(ws.read(cx), true);
+        self.last_synced_skill_gen = Some(ws.read(cx).generation());
         let ws_sub = cx.observe_in(&ws, window, |this, _, window, cx| {
             this.sync_inputs_from_workspace(window, cx);
             cx.notify();
@@ -1584,6 +2004,11 @@ impl MainWindow {
         };
         let p_len = ws.read(cx).personalities().len();
         self.personality_tab.reconcile_selected_slot(p_len);
+        let cur_gen = ws.read(cx).generation();
+        let clear_uncommitted = self.last_synced_skill_gen != Some(cur_gen);
+        self.last_synced_skill_gen = Some(cur_gen);
+        self.skill_tab
+            .reconcile_with_workspace(ws.read(cx), clear_uncommitted);
         let (name_val, reading_val, prof_val, cmp_val) = {
             let w = ws.read(cx);
             (
@@ -1599,6 +2024,7 @@ impl MainWindow {
                     .to_owned(),
             )
         };
+        self.sync_skill_detail_inputs(window, cx);
         self.syncing_inputs = true;
         if self.name_input.read(cx).value().as_ref() != name_val
             && !self.name_input.read(cx).is_composing()
@@ -1633,6 +2059,11 @@ impl MainWindow {
             || self.profile_area.read(cx).is_composing()
             || self.compare_area.read(cx).is_composing()
             || self.personality_search_input.read(cx).is_composing()
+            || self.skill_name_input.read(cx).is_composing()
+            || self.skill_desc_area.read(cx).is_composing()
+            || self.skill_catalog_search_input.read(cx).is_composing()
+            || self.skill_replace_name_input.read(cx).is_composing()
+            || self.skill_replace_desc_area.read(cx).is_composing()
             || self
                 .workspace
                 .as_ref()
@@ -2053,22 +2484,22 @@ impl Render for MainWindow {
         };
         let subtitle = if self.workspace.is_some() {
             if self.web_bridge.is_some() {
-                "Web 試作（端末内完結・外部送信なし：Tab 1・2・4 編集・別名ダウンロード可／Tab 3・5・6 は未接続）"
+                "Web 試作（端末内完結・外部送信なし：Tab 1〜4 編集・別名ダウンロード可／Tab 5・6 は未接続）"
             } else {
-                "読込済み（Tab 1・2・4 編集可／Tab 3・5・6・保存・新規作成・Markdown 入出力は未接続）"
+                "読込済み（Tab 1〜4 編集可／Tab 5・6・保存・新規作成・Markdown 入出力は未接続）"
             }
         } else if self.web_bridge.is_some() {
-            "Web 試作（未読込：「開く…」からローカル HTML シートを選択／外部送信なし・Tab 3・5・6 は未接続）"
+            "Web 試作（未読込：「開く…」からローカル HTML シートを選択／外部送信なし・Tab 5・6 は未接続）"
         } else {
-            "未読込（「開く…」から HTML シートを選択してください／Tab 3・5・6・保存・新規作成は未接続）"
+            "未読込（「開く…」から HTML シートを選択してください／Tab 5・6・保存・新規作成は未接続）"
         };
         let bottom_status = if let Some(notice) = &self.web_download_notice {
             notice.as_str()
         } else if self.workspace.is_some() {
             if self.web_bridge.is_some() {
-                "シート読込済み（Tab 1・2・4 編集はブラウザ内完結。「別名で保存…」で別ファイルとしてダウンロード可。Tab 3・5・6 は未接続）"
+                "シート読込済み（Tab 1〜4 編集はブラウザ内完結。「別名で保存…」で別ファイルとしてダウンロード可。Tab 5・6 は未接続）"
             } else {
-                "シート読込済み（Tab 1・2・4 編集可。Tab 3・5・6・保存・新規作成・Markdown 入出力は未接続）"
+                "シート読込済み（Tab 1〜4 編集可。Tab 5・6・保存・新規作成・Markdown 入出力は未接続）"
             }
         } else {
             self.state.status_message()
@@ -2279,6 +2710,7 @@ impl Render for MainWindow {
         let tab_body: AnyElement = match active_tab {
             TabId::BasicInfo => self.render_basic_info_tab(pal, cx).into_any_element(),
             TabId::Status => self.render_status_tab(pal, cx).into_any_element(),
+            TabId::Skills => self.render_skills_tab(pal, window, cx).into_any_element(),
             TabId::Personalities => self
                 .render_personalities_tab(pal, window, cx)
                 .into_any_element(),
@@ -2430,12 +2862,25 @@ impl Render for MainWindow {
                 this.handle_toggle_inline_compare(cx);
             }))
             .on_action(cx.listener(|this, _: &FocusPersonalitySearch, window, cx| {
-                if this.state.active_tab() == TabId::Personalities
-                    && !this.is_any_input_composing(cx)
-                {
-                    let fh = this.personality_search_input.read(cx).focus_handle(cx);
-                    window.focus(&fh, cx);
-                    cx.notify();
+                if this.is_any_input_composing(cx) {
+                    return;
+                }
+                match this.state.active_tab() {
+                    TabId::Personalities => {
+                        let fh = this.personality_search_input.read(cx).focus_handle(cx);
+                        window.focus(&fh, cx);
+                        cx.notify();
+                    }
+                    TabId::Skills => {
+                        if let Some(ws) = &this.workspace
+                            && this.skill_tab.open_catalog_dialog(ws.read(cx)).is_ok()
+                        {
+                            let fh = this.skill_catalog_search_input.read(cx).focus_handle(cx);
+                            window.focus(&fh, cx);
+                        }
+                        cx.notify();
+                    }
+                    _ => {}
                 }
             }))
             .on_action(cx.listener(|this, _: &UndoEdit, _, cx| {
@@ -2458,28 +2903,54 @@ impl Render for MainWindow {
                     });
                 }
             }))
-            .on_action(cx.listener(|this, _: &MovePersonalityUp, _, cx| {
-                if this.state.active_tab() == TabId::Personalities
-                    && !this.is_any_input_composing(cx)
-                    && let Some(ws) = &this.workspace
-                {
-                    ws.update(cx, |w, cx| {
-                        let _ = this.personality_tab.move_selected_up(w);
-                        cx.notify();
-                    });
-                    cx.notify();
+            .on_action(cx.listener(|this, _: &MovePersonalityUp, window, cx| {
+                if this.is_any_input_composing(cx) {
+                    return;
+                }
+                if let Some(ws) = &this.workspace {
+                    match this.state.active_tab() {
+                        TabId::Personalities => {
+                            ws.update(cx, |w, cx| {
+                                let _ = this.personality_tab.move_selected_up(w);
+                                cx.notify();
+                            });
+                            cx.notify();
+                        }
+                        TabId::Skills => {
+                            ws.update(cx, |w, cx| {
+                                let _ = this.skill_tab.move_selected_skill_up(w);
+                                cx.notify();
+                            });
+                            this.sync_skill_detail_inputs(window, cx);
+                            cx.notify();
+                        }
+                        _ => {}
+                    }
                 }
             }))
-            .on_action(cx.listener(|this, _: &MovePersonalityDown, _, cx| {
-                if this.state.active_tab() == TabId::Personalities
-                    && !this.is_any_input_composing(cx)
-                    && let Some(ws) = &this.workspace
-                {
-                    ws.update(cx, |w, cx| {
-                        let _ = this.personality_tab.move_selected_down(w);
-                        cx.notify();
-                    });
-                    cx.notify();
+            .on_action(cx.listener(|this, _: &MovePersonalityDown, window, cx| {
+                if this.is_any_input_composing(cx) {
+                    return;
+                }
+                if let Some(ws) = &this.workspace {
+                    match this.state.active_tab() {
+                        TabId::Personalities => {
+                            ws.update(cx, |w, cx| {
+                                let _ = this.personality_tab.move_selected_down(w);
+                                cx.notify();
+                            });
+                            cx.notify();
+                        }
+                        TabId::Skills => {
+                            ws.update(cx, |w, cx| {
+                                let _ = this.skill_tab.move_selected_skill_down(w);
+                                cx.notify();
+                            });
+                            this.sync_skill_detail_inputs(window, cx);
+                            cx.notify();
+                        }
+                        _ => {}
+                    }
                 }
             }))
             .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
@@ -2800,6 +3271,13 @@ mod tests {
             ("up", "g1_shell::SelectPrevPersonalityCandidate"),
             ("down", "g1_shell::SelectNextPersonalityCandidate"),
             ("enter", "g1_shell::AddSelectedPersonalityCandidate"),
+            ("up", "g1_shell::SelectPrevSkillSlot"),
+            ("down", "g1_shell::SelectNextSkillSlot"),
+            ("delete", "g1_shell::DeleteSelectedSkill"),
+            ("up", "g1_shell::SelectPrevSkillCandidate"),
+            ("down", "g1_shell::SelectNextSkillCandidate"),
+            ("enter", "g1_shell::ApplySelectedSkillCandidate"),
+            ("escape", "g1_shell::CloseSkillCatalog"),
         ];
         assert_eq!(bindings.len(), expected.len());
         for (binding, (key, action_name)) in bindings.iter().zip(expected.iter()) {

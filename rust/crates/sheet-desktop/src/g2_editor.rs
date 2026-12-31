@@ -13,9 +13,12 @@ use std::path::Path;
 
 use sheet_app::{
     AppError, ProcessSaveGate, RecoveredCheckpoint, RecoveryStore, SaveDestination, SaveFailure,
-    SaveOps, SaveOutcome, Session, SessionGeneration,
+    SaveOps, SaveOutcome, Session, SessionGeneration, SkillSnapshot,
 };
-use sheet_core::{PersonalityKeywordRecord, ProfileField, SectionName, StatusField, StatusRank};
+use sheet_core::{
+    DefaultSkillRecord, PersonalityKeywordRecord, ProfileField, SectionName, StatusField,
+    StatusRank,
+};
 
 /// Display mode of the profile comparison view (R2 §4.5: starts `Hidden`, `Ctrl+Shift+P` toggles
 /// `InlineThreePane`, and the user can detach into a non-modal `DetachedWindow`).
@@ -48,6 +51,11 @@ pub enum ImeEditTarget {
     NameReading,
     Profile(ProfileField),
     PersonalitySearch,
+    SkillName(usize),
+    SkillDescription(usize),
+    SkillCatalogSearch,
+    SkillReplaceName(usize),
+    SkillReplaceDescription(usize),
 }
 
 /// Identifies which input control across `MainWindow` or `CompareWindow` owns an active IME lock.
@@ -58,6 +66,11 @@ pub enum ImeCompositionSource {
     MainProfile,
     MainCompare,
     MainPersonalitySearch,
+    MainSkillName,
+    MainSkillDescription,
+    MainSkillCatalogSearch,
+    MainSkillReplaceName,
+    MainSkillReplaceDescription,
     DetachedLeft,
     DetachedRight,
     ModelDirect,
@@ -319,6 +332,46 @@ impl SheetWorkspace {
         self.session.personalities()
     }
 
+    pub fn is_skills_editable(&self) -> bool {
+        let sheet = self.session.verified_baseline().sheet();
+        !sheet.whole_sheet_read_only() && sheet.is_section_editable(SectionName::Skills)
+    }
+
+    pub fn skills_readonly_reason(&self) -> Option<&'static str> {
+        let sheet = self.session.verified_baseline().sheet();
+        if sheet.whole_sheet_read_only() {
+            return Some("シート全体が読取専用のためスキルを編集できません。");
+        }
+        if !sheet.is_section_editable(SectionName::Skills) {
+            return Some("スキル区画は読取専用のため編集できません。");
+        }
+        None
+    }
+
+    pub fn skills(&self) -> &[SkillSnapshot] {
+        self.session.skills()
+    }
+
+    pub fn total_skill_slot_count(&self) -> usize {
+        self.session.total_skill_slot_count()
+    }
+
+    pub fn vacant_skill_slot_count(&self) -> usize {
+        self.session.vacant_skill_slot_count()
+    }
+
+    pub fn pending_default_skill(&self, index: usize) -> Option<&DefaultSkillRecord> {
+        self.session.pending_default_skill(index)
+    }
+
+    pub fn has_pending_default_skills(&self) -> bool {
+        self.session.has_pending_default_skills()
+    }
+
+    pub fn clear_last_error(&mut self) {
+        self.last_error = None;
+    }
+
     /// Toggles inline 3-pane profile comparison (`Ctrl+Shift+P`).
     /// Never modifies `Session` or Undo/Redo history.
     /// Refuses while IME composition is active or while a detached window is still open/opening
@@ -546,7 +599,12 @@ impl SheetWorkspace {
             ImeEditTarget::Name => self.edit_name(committed_value),
             ImeEditTarget::NameReading => self.edit_name_reading(committed_value),
             ImeEditTarget::Profile(field) => self.edit_profile_field(field, committed_value),
-            ImeEditTarget::PersonalitySearch => Ok(()),
+            ImeEditTarget::PersonalitySearch
+            | ImeEditTarget::SkillName(_)
+            | ImeEditTarget::SkillDescription(_)
+            | ImeEditTarget::SkillCatalogSearch
+            | ImeEditTarget::SkillReplaceName(_)
+            | ImeEditTarget::SkillReplaceDescription(_) => Ok(()),
         }
     }
 
@@ -738,18 +796,336 @@ impl SheetWorkspace {
         }
     }
 
+    pub fn edit_original_skill(
+        &mut self,
+        index: usize,
+        name: impl Into<String>,
+        description: impl Into<String>,
+        repair_id_confirmed: bool,
+    ) -> Result<(), AppError> {
+        if self.ime_composing {
+            return Ok(());
+        }
+        match self
+            .session
+            .edit_original_skill(index, name, description, repair_id_confirmed)
+        {
+            Ok(()) => {
+                self.last_error = None;
+                Ok(())
+            }
+            Err(e) => {
+                self.last_error = Some(EditorErrorNotice {
+                    section: SectionName::Skills,
+                    message: format!("スキルを編集できません: {e}"),
+                });
+                Err(e)
+            }
+        }
+    }
+
+    pub fn edit_empty_skill(
+        &mut self,
+        index: usize,
+        name: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Result<(), AppError> {
+        if self.ime_composing {
+            return Ok(());
+        }
+        match self.session.edit_empty_skill(index, name, description) {
+            Ok(()) => {
+                self.last_error = None;
+                Ok(())
+            }
+            Err(e) => {
+                self.last_error = Some(EditorErrorNotice {
+                    section: SectionName::Skills,
+                    message: format!("空スロットを編集できません: {e}"),
+                });
+                Err(e)
+            }
+        }
+    }
+
+    pub fn add_vacant_original_skill(
+        &mut self,
+        slot_index: usize,
+        name: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Result<(), AppError> {
+        if self.ime_composing {
+            return Ok(());
+        }
+        match self
+            .session
+            .add_vacant_original_skill(slot_index, name, description)
+        {
+            Ok(()) => {
+                self.last_error = None;
+                Ok(())
+            }
+            Err(e) => {
+                self.last_error = Some(EditorErrorNotice {
+                    section: SectionName::Skills,
+                    message: format!("未使用枠へスキルを追加できません: {e}"),
+                });
+                Err(e)
+            }
+        }
+    }
+
+    pub fn add_vacant_default_skill(
+        &mut self,
+        slot_index: usize,
+        record: DefaultSkillRecord,
+    ) -> Result<(), AppError> {
+        if self.ime_composing {
+            return Ok(());
+        }
+        match self.session.add_vacant_default_skill(slot_index, record) {
+            Ok(()) => {
+                self.last_error = None;
+                Ok(())
+            }
+            Err(e) => {
+                self.last_error = Some(EditorErrorNotice {
+                    section: SectionName::Skills,
+                    message: format!("未使用枠へデフォルトスキルを追加できません: {e}"),
+                });
+                Err(e)
+            }
+        }
+    }
+
+    pub fn apply_default_skill(
+        &mut self,
+        index: usize,
+        record: DefaultSkillRecord,
+    ) -> Result<(), AppError> {
+        if self.ime_composing {
+            return Ok(());
+        }
+        match self.session.apply_default_skill(index, record) {
+            Ok(()) => {
+                self.last_error = None;
+                Ok(())
+            }
+            Err(e) => {
+                self.last_error = Some(EditorErrorNotice {
+                    section: SectionName::Skills,
+                    message: format!("デフォルトスキルを適用できません: {e}"),
+                });
+                Err(e)
+            }
+        }
+    }
+
+    pub fn select_pending_default_skill(
+        &mut self,
+        index: usize,
+        record: DefaultSkillRecord,
+    ) -> Result<(), AppError> {
+        if self.ime_composing {
+            return Ok(());
+        }
+        match self.session.select_pending_default_skill(index, record) {
+            Ok(()) => {
+                self.last_error = None;
+                Ok(())
+            }
+            Err(e) => {
+                self.last_error = Some(EditorErrorNotice {
+                    section: SectionName::Skills,
+                    message: format!("デフォルトスキルを仮適用できません: {e}"),
+                });
+                Err(e)
+            }
+        }
+    }
+
+    pub fn edit_pending_default_skill(
+        &mut self,
+        index: usize,
+        name: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Result<(), AppError> {
+        if self.ime_composing {
+            return Ok(());
+        }
+        match self
+            .session
+            .edit_pending_default_skill(index, name, description)
+        {
+            Ok(()) => {
+                self.last_error = None;
+                Ok(())
+            }
+            Err(e) => {
+                self.last_error = Some(EditorErrorNotice {
+                    section: SectionName::Skills,
+                    message: format!("仮適用スキルを編集できません: {e}"),
+                });
+                Err(e)
+            }
+        }
+    }
+
+    pub fn cancel_pending_default_skill(&mut self, index: usize) -> Result<(), AppError> {
+        if self.ime_composing {
+            return Ok(());
+        }
+        match self.session.cancel_pending_default_skill(index) {
+            Ok(()) => {
+                self.last_error = None;
+                Ok(())
+            }
+            Err(e) => {
+                self.last_error = Some(EditorErrorNotice {
+                    section: SectionName::Skills,
+                    message: format!("仮適用を取り消せません: {e}"),
+                });
+                Err(e)
+            }
+        }
+    }
+
+    pub fn confirm_pending_default_skill(&mut self, index: usize) -> Result<(), AppError> {
+        if self.ime_composing {
+            return Ok(());
+        }
+        match self.session.confirm_pending_default_skill(index) {
+            Ok(()) => {
+                self.last_error = None;
+                Ok(())
+            }
+            Err(e) => {
+                self.last_error = Some(EditorErrorNotice {
+                    section: SectionName::Skills,
+                    message: format!("仮適用を確定できません: {e}"),
+                });
+                Err(e)
+            }
+        }
+    }
+
+    pub fn replace_default_skill_with_original(
+        &mut self,
+        index: usize,
+        name: impl Into<String>,
+        description: impl Into<String>,
+        first_confirmation: bool,
+        second_confirmation: bool,
+    ) -> Result<(), AppError> {
+        if self.ime_composing {
+            return Ok(());
+        }
+        match self.session.replace_default_skill_with_original(
+            index,
+            name,
+            description,
+            first_confirmation,
+            second_confirmation,
+        ) {
+            Ok(()) => {
+                self.last_error = None;
+                Ok(())
+            }
+            Err(e) => {
+                self.last_error = Some(EditorErrorNotice {
+                    section: SectionName::Skills,
+                    message: format!("保護済みデフォルトスキルを置換できません: {e}"),
+                });
+                Err(e)
+            }
+        }
+    }
+
+    pub fn delete_skill(&mut self, index: usize) -> Result<(), AppError> {
+        if self.ime_composing {
+            return Ok(());
+        }
+        match self.session.delete_skill(index) {
+            Ok(()) => {
+                self.last_error = None;
+                Ok(())
+            }
+            Err(e) => {
+                self.last_error = Some(EditorErrorNotice {
+                    section: SectionName::Skills,
+                    message: format!("スキルを削除できません: {e}"),
+                });
+                Err(e)
+            }
+        }
+    }
+
+    pub fn reorder_skills(&mut self, new_order: Vec<usize>) -> Result<(), AppError> {
+        if self.ime_composing {
+            return Ok(());
+        }
+        match self.session.reorder_skills(new_order) {
+            Ok(()) => {
+                self.last_error = None;
+                Ok(())
+            }
+            Err(e) => {
+                self.last_error = Some(EditorErrorNotice {
+                    section: SectionName::Skills,
+                    message: format!("スキルを並べ替えできません: {e}"),
+                });
+                Err(e)
+            }
+        }
+    }
+
     pub fn undo(&mut self) -> Result<bool, AppError> {
         if self.ime_composing {
             return Ok(false);
         }
-        self.session.undo()
+        match self.session.undo() {
+            Ok(changed) => {
+                if changed {
+                    self.last_error = None;
+                }
+                Ok(changed)
+            }
+            Err(e) => {
+                let raw = e.to_string();
+                let message = if raw.contains("cannot revert saved skill id/classification change")
+                {
+                    AUD_72_UNDO_REPAIR_GUIDANCE.to_owned()
+                } else {
+                    format!("元に戻せません: {e}")
+                };
+                self.last_error = Some(EditorErrorNotice {
+                    section: SectionName::Skills,
+                    message,
+                });
+                Err(e)
+            }
+        }
     }
 
     pub fn redo(&mut self) -> Result<bool, AppError> {
         if self.ime_composing {
             return Ok(false);
         }
-        self.session.redo()
+        match self.session.redo() {
+            Ok(changed) => {
+                if changed {
+                    self.last_error = None;
+                }
+                Ok(changed)
+            }
+            Err(e) => {
+                self.last_error = Some(EditorErrorNotice {
+                    section: SectionName::Skills,
+                    message: format!("やり直せません: {e}"),
+                });
+                Err(e)
+            }
+        }
     }
 
     pub fn save_recovery_checkpoint(
@@ -772,6 +1148,9 @@ impl SheetWorkspace {
         self.session.save_as(dest, destination, ops)
     }
 }
+
+/// User-facing guidance shown when Undo refuses to revert a saved skill ID repair (AUD-72 / ADR 0003).
+pub const AUD_72_UNDO_REPAIR_GUIDANCE: &str = "保存済みのスキル ID 修復は原本整合性と ID 一意性保護のため「元に戻す」で取り消せません（ADR 0003 / AUD-72）。";
 
 /// Read-only snapshot delivered to UI views on generation change.
 #[derive(Debug, Clone, PartialEq, Eq)]

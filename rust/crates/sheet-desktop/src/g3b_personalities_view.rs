@@ -904,6 +904,17 @@ mod tests {
                 "g1_shell::AddSelectedPersonalityCandidate",
                 "PersonalityCatalog",
             ),
+            ("up", "g1_shell::SelectPrevSkillSlot", "SkillSlots"),
+            ("down", "g1_shell::SelectNextSkillSlot", "SkillSlots"),
+            ("delete", "g1_shell::DeleteSelectedSkill", "SkillSlots"),
+            ("up", "g1_shell::SelectPrevSkillCandidate", "SkillCatalog"),
+            ("down", "g1_shell::SelectNextSkillCandidate", "SkillCatalog"),
+            (
+                "enter",
+                "g1_shell::ApplySelectedSkillCandidate",
+                "SkillCatalog",
+            ),
+            ("escape", "g1_shell::CloseSkillCatalog", "SkillCatalog"),
         ];
         assert_eq!(bindings.len(), expected.len());
         for (binding, (key, action, ctx_name)) in bindings.iter().zip(expected.iter()) {

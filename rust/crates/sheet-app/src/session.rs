@@ -323,6 +323,27 @@ pub struct SkillSnapshot {
     pub key: Option<String>,
 }
 
+/// Ephemeral identity and editability summary of one skill slot in a history snapshot (AUD-128).
+/// Never serialized to HTML, JSON, or `SSSE-DRAFT-2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SkillHistorySlotSummary {
+    pub slot_uid: u64,
+    pub kind: SkillKind,
+    pub is_pending: bool,
+}
+
+impl SkillHistorySlotSummary {
+    /// Returns `true` iff this slot's name/description detail fields are structurally editable
+    /// (pending catalog selection, `Original`, `OriginalNeedsIdRepair`, or `EmptySlot`).
+    pub const fn is_detail_editable(self) -> bool {
+        self.is_pending
+            || matches!(
+                self.kind,
+                SkillKind::Original | SkillKind::OriginalNeedsIdRepair | SkillKind::EmptySlot
+            )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SemanticState {
     name: Option<String>,
@@ -498,6 +519,18 @@ impl Session {
         self.redo_stack
             .last()
             .map(|s| s.skill_meta.iter().map(|m| m.slot_uid).collect())
+    }
+
+    /// Peeks ephemeral `(slot_uid, kind, is_pending)` summaries of the next Undo target snapshot
+    /// without mutating state (AUD-128).
+    pub fn peek_undo_skill_slot_summaries(&self) -> Option<Vec<SkillHistorySlotSummary>> {
+        self.undo_stack.last().map(snapshot_skill_history_summaries)
+    }
+
+    /// Peeks ephemeral `(slot_uid, kind, is_pending)` summaries of the next Redo target snapshot
+    /// without mutating state (AUD-128).
+    pub fn peek_redo_skill_slot_summaries(&self) -> Option<Vec<SkillHistorySlotSummary>> {
+        self.redo_stack.last().map(snapshot_skill_history_summaries)
     }
 
     /// Returns the pending catalog skill record at `index`, if any (R4-G3a / AUD-107).
@@ -2633,6 +2666,20 @@ fn diagnostics_match_expected(
             && e.html_count == a.html_count
             && e.position_consistent == a.position_consistent
     })
+}
+
+fn snapshot_skill_history_summaries(snapshot: &EditSnapshot) -> Vec<SkillHistorySlotSummary> {
+    snapshot
+        .semantic
+        .skills
+        .iter()
+        .zip(&snapshot.skill_meta)
+        .map(|(skill, meta)| SkillHistorySlotSummary {
+            slot_uid: meta.slot_uid,
+            kind: skill.kind,
+            is_pending: meta.pending_default.is_some(),
+        })
+        .collect()
 }
 
 fn snapshot_semantic(sheet: &CharacterSheet) -> SemanticState {

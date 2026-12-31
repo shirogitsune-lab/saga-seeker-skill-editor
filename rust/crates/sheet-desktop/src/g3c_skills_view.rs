@@ -3105,11 +3105,22 @@ mod tests {
                 view.update(cx, |v, cx| v.open_compare_window(cx));
                 pump_frame(&main_win, cx).await;
                 pump_frame(&main_win, cx).await;
-                let cmp_handle = view
-                    .read_with(cx, |v, _| v.detached_compare.as_ref().map(|d| d.handle))
+                let (cmp_handle, cmp_view) = view
+                    .read_with(cx, |v, _| {
+                        v.detached_compare
+                            .as_ref()
+                            .map(|d| (d.handle, d.view.clone()))
+                    })
                     .expect("detached compare window opened");
                 cmp_handle
                     .update(cx, |_, cmp_win, cx| {
+                        let fh = cmp_view
+                            .upgrade()
+                            .expect("CompareWindow alive")
+                            .read(cx)
+                            .focus_handle
+                            .clone();
+                        cmp_win.focus(&fh, cx);
                         send_key_no_simulated_ime(cmp_win, "ctrl-z", cx)
                     })
                     .unwrap();
@@ -3123,6 +3134,10 @@ mod tests {
                         "CompareWindow Ctrl+Z MUST be held during Step 2"
                     );
                     assert!(v.skill_tab.has_active_protected_replace_step2());
+                    assert!(
+                        v.open_error.as_deref().is_some_and(|m| m.contains("保留")),
+                        "CompareWindow Ctrl+Z must produce a hold error notice"
+                    );
                 });
                 // (e) Tab switch Alt+1 -> Alt+3 preserves Step 2 draft.
                 main_win
@@ -3302,6 +3317,130 @@ mod tests {
                     assert!(skills[0].id.as_deref().unwrap().starts_with("sk"));
                     assert_eq!(skills[1].kind, sheet_core::SkillKind::Default);
                     assert_eq!(skills[1].id.as_deref(), Some("1"));
+                });
+
+                // 8. AUD-128: Same-UID uncommitted draft on replaced Original B blocks Undo on BOTH
+                // MainWindow and live CompareWindow until explicitly discarded via `skill-discard-draft`.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        view.update(cx, |v, cx| {
+                            v.skill_name_input.update(cx, |s, cx| {
+                                let len = s.value().len();
+                                s.replace_text_in_range(
+                                    Some(0..len),
+                                    "最終置換B未反映",
+                                    window,
+                                    cx,
+                                );
+                            });
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                view.read_with(cx, |v, cx| {
+                    let ws = v.workspace.as_ref().unwrap().read(cx);
+                    assert!(v.skill_tab.uncommitted_draft(ws, 0).is_some());
+                });
+
+                // (a) MainWindow Ctrl+Z MUST be held.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let fh = view.read(cx).focus_handle.clone();
+                        window.focus(&fh, cx);
+                        send_key_no_simulated_ime(window, "ctrl-z", cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                view.read_with(cx, |v, cx| {
+                    let ws = v.workspace.as_ref().unwrap().read(cx);
+                    assert_eq!(ws.skills()[0].kind, sheet_core::SkillKind::Original);
+                    assert_eq!(ws.skills()[0].name.as_deref(), Some("最終置換B"));
+                    assert!(v.skill_tab.uncommitted_draft(ws, 0).is_some());
+                    assert!(v.open_error.is_some());
+                });
+
+                // (b) Live CompareWindow Ctrl+Z MUST ALSO be held (verify hold notice is emitted!).
+                view.update(cx, |v, _| v.open_error = None);
+                cmp_handle
+                    .update(cx, |_, cmp_win, cx| {
+                        let fh = cmp_view
+                            .upgrade()
+                            .expect("CompareWindow alive")
+                            .read(cx)
+                            .focus_handle
+                            .clone();
+                        cmp_win.focus(&fh, cx);
+                        send_key_no_simulated_ime(cmp_win, "ctrl-z", cx)
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                view.read_with(cx, |v, cx| {
+                    let ws = v.workspace.as_ref().unwrap().read(cx);
+                    assert_eq!(ws.skills()[0].kind, sheet_core::SkillKind::Original);
+                    assert!(v.skill_tab.uncommitted_draft(ws, 0).is_some());
+                    assert!(
+                        v.open_error.as_deref().is_some_and(|m| m.contains("保留")),
+                        "CompareWindow Ctrl+Z must produce a hold error notice"
+                    );
+                });
+
+                // (c) Real click on `skill-discard-draft` clears the uncommitted draft.
+                let discard_b = view
+                    .read_with(cx, |v, _| {
+                        v.test_skill_button_bounds
+                            .borrow()
+                            .get("skill-discard-draft")
+                            .copied()
+                    })
+                    .expect("skill-discard-draft bounds");
+                main_win
+                    .update(cx, |_, window, cx| click_bounds(window, discard_b, cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                view.read_with(cx, |v, cx| {
+                    let ws = v.workspace.as_ref().unwrap().read(cx);
+                    assert!(v.skill_tab.uncommitted_draft(ws, 0).is_none());
+                });
+
+                // (d) Live CompareWindow Ctrl+Z now succeeds -> reverts to saved Default B (id=2),
+                // and detail_values matches real Session Default B.
+                cmp_handle
+                    .update(cx, |_, cmp_win, cx| {
+                        let fh = cmp_view
+                            .upgrade()
+                            .expect("CompareWindow alive")
+                            .read(cx)
+                            .focus_handle
+                            .clone();
+                        cmp_win.focus(&fh, cx);
+                        send_key_no_simulated_ime(cmp_win, "ctrl-z", cx)
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                view.read_with(cx, |v, cx| {
+                    let ws = v.workspace.as_ref().unwrap().read(cx);
+                    assert_eq!(ws.skills()[0].kind, sheet_core::SkillKind::Default);
+                    assert_eq!(ws.skills()[0].id.as_deref(), Some("2"));
+                    assert_eq!(
+                        v.skill_tab.detail_values(ws, 0),
+                        (
+                            ws.skills()[0].name.clone().unwrap_or_default(),
+                            ws.skills()[0].description.clone().unwrap_or_default(),
+                        )
+                    );
+                });
+
+                // (e) Live CompareWindow Ctrl+Y restores Original "最終置換B".
+                cmp_handle
+                    .update(cx, |_, cmp_win, cx| {
+                        send_key_no_simulated_ime(cmp_win, "ctrl-y", cx)
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                view.read_with(cx, |v, cx| {
+                    let ws = v.workspace.as_ref().unwrap().read(cx);
+                    assert_eq!(ws.skills()[0].kind, sheet_core::SkillKind::Original);
+                    assert_eq!(ws.skills()[0].name.as_deref(), Some("最終置換B"));
                 });
 
                 done_flag.store(true, Ordering::SeqCst);

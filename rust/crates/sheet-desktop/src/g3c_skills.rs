@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 
+use sheet_app::SkillHistorySlotSummary;
 use sheet_core::{
     CoreError, DefaultSkillCatalog, DefaultSkillRecord, SkillKind, bundled_default_skill_catalog,
 };
@@ -406,44 +407,93 @@ impl SkillTabState {
         self.clear_transient_confirmations();
     }
 
-    /// Guards Undo so uncommitted drafts whose owning skill would disappear, vacant drafts that
-    /// would collide with a populated slot, or an active Step 2 protected-replace draft are never
-    /// silently dropped or mis-routed (AUD-119 / AUD-125 / AUD-126).
+    fn current_slot_summary_for_uid(
+        ws: &SheetWorkspace,
+        uid: u64,
+    ) -> Option<SkillHistorySlotSummary> {
+        (0..ws.skills().len()).find_map(|i| {
+            if ws.skill_slot_uid(i) == Some(uid) {
+                Some(SkillHistorySlotSummary {
+                    slot_uid: uid,
+                    kind: ws.skills()[i].kind,
+                    is_pending: ws.pending_default_skill(i).is_some(),
+                })
+            } else {
+                None
+            }
+        })
+    }
+
+    fn hold_if_slot_has_uncommitted_draft(
+        &mut self,
+        ws: &SheetWorkspace,
+        slot_index: usize,
+        action_label: &str,
+    ) -> Result<(), String> {
+        if self.uncommitted_draft(ws, slot_index).is_some() {
+            return Err(self.set_err(format!(
+                "枠 {} には未反映入力があるため{action_label}を保留しました。先に反映または「未反映を破棄」してください。",
+                slot_index + 1
+            )));
+        }
+        Ok(())
+    }
+
+    /// Guards Undo so uncommitted drafts whose owning skill would disappear, change kind/pending
+    /// state, become non-editable, collide with a vacant draft, or conflict with an active Step 2
+    /// protected-replace draft are never silently dropped or mis-routed
+    /// (AUD-119 / AUD-125 / AUD-126 / AUD-128).
     pub fn guard_undo_for_uncommitted(&mut self, ws: &SheetWorkspace) -> Result<(), String> {
         self.hold_if_protected_replace_step2("「元に戻す」")?;
-        let Some(target_uids) = ws.peek_undo_skill_slot_uids() else {
+        let Some(target_summaries) = ws.peek_undo_skill_slot_summaries() else {
             return Ok(());
         };
-        self.check_uncommitted_against_target_uids(&target_uids, "元に戻す")
+        self.check_uncommitted_against_target_summaries(ws, &target_summaries, "元に戻す")
     }
 
-    /// Guards Redo so uncommitted drafts whose owning skill would disappear, vacant drafts that
-    /// would collide with a populated slot, or an active Step 2 protected-replace draft are never
-    /// silently dropped or mis-routed (AUD-119 / AUD-125 / AUD-126).
+    /// Guards Redo so uncommitted drafts whose owning skill would disappear, change kind/pending
+    /// state, become non-editable, collide with a vacant draft, or conflict with an active Step 2
+    /// protected-replace draft are never silently dropped or mis-routed
+    /// (AUD-119 / AUD-125 / AUD-126 / AUD-128).
     pub fn guard_redo_for_uncommitted(&mut self, ws: &SheetWorkspace) -> Result<(), String> {
         self.hold_if_protected_replace_step2("「やり直す」")?;
-        let Some(target_uids) = ws.peek_redo_skill_slot_uids() else {
+        let Some(target_summaries) = ws.peek_redo_skill_slot_summaries() else {
             return Ok(());
         };
-        self.check_uncommitted_against_target_uids(&target_uids, "やり直す")
+        self.check_uncommitted_against_target_summaries(ws, &target_summaries, "やり直す")
     }
 
-    fn check_uncommitted_against_target_uids(
+    fn check_uncommitted_against_target_summaries(
         &mut self,
-        target_uids: &[u64],
+        ws: &SheetWorkspace,
+        target_summaries: &[SkillHistorySlotSummary],
         action_label: &str,
     ) -> Result<(), String> {
         for key in self.uncommitted_drafts.keys() {
             match *key {
                 SkillDraftKey::Registered(uid) => {
-                    if !target_uids.contains(&uid) {
+                    let Some(target_slot) = target_summaries.iter().find(|s| s.slot_uid == uid)
+                    else {
                         return Err(self.set_err(format!(
                             "未反映入力のあるスキルが「{action_label}」で消失するため保留しました。先に反映または「未反映を破棄」してください。"
+                        )));
+                    };
+                    if !target_slot.is_detail_editable() {
+                        return Err(self.set_err(format!(
+                            "未反映入力のあるスキルが「{action_label}」で編集不可の種別へ変化するため保留しました。先に反映または「未反映を破棄」してください。"
+                        )));
+                    }
+                    if let Some(cur_slot) = Self::current_slot_summary_for_uid(ws, uid)
+                        && (cur_slot.kind != target_slot.kind
+                            || cur_slot.is_pending != target_slot.is_pending)
+                    {
+                        return Err(self.set_err(format!(
+                            "未反映入力のあるスキルの種別または仮適用状態が「{action_label}」で変化するため保留しました。先に反映または「未反映を破棄」してください。"
                         )));
                     }
                 }
                 SkillDraftKey::VacantSlot(idx) => {
-                    if idx < target_uids.len() {
+                    if idx < target_summaries.len() {
                         return Err(self.set_err(format!(
                             "未使用枠 {} の未反映入力が「{action_label}」後の登録枠と競合するため保留しました。先に反映または「未反映を破棄」してください。",
                             idx + 1
@@ -600,11 +650,15 @@ impl SkillTabState {
     }
 
     /// Returns the effective `(name, description)` displayed in the right-hand detail editor
-    /// for `slot_index` (uncommitted buffer if present, otherwise current `Session` value).
-    /// Structurally read-only slots (e.g., saved `Default` / `Unknown`) still return their real
-    /// text so users can inspect it (AUD-123).
+    /// for `slot_index` (uncommitted buffer if present and slot is structurally editable,
+    /// otherwise current `Session` value). Registered structurally read-only slots (e.g., saved
+    /// `Default` / `Unknown`) always return their real `Session` text so display never diverges
+    /// from the underlying sheet (AUD-123 / AUD-128).
     pub fn detail_values(&self, ws: &SheetWorkspace, slot_index: usize) -> (String, String) {
-        if let Some(d) = self.uncommitted_draft(ws, slot_index) {
+        let is_registered = ws.skills().get(slot_index).is_some();
+        if (!is_registered || self.can_mount_detail_inputs(ws, slot_index))
+            && let Some(d) = self.uncommitted_draft(ws, slot_index)
+        {
             return (d.name.clone(), d.description.clone());
         }
         if let Some(snap) = ws.skills().get(slot_index) {
@@ -1095,6 +1149,7 @@ impl SkillTabState {
         let Some(slot_index) = self.selected_slot else {
             return Err(self.set_err("スキル枠が選択されていません。"));
         };
+        self.hold_if_slot_has_uncommitted_draft(ws, slot_index, "保護済みデフォルト置換の開始")?;
         let Some(target) = ProtectedReplaceTarget::capture(ws, slot_index) else {
             return Err(self.set_err("対象は保護済みの既保存デフォルトスキルではありません。"));
         };
@@ -1129,6 +1184,11 @@ impl SkillTabState {
                 "対象スキルが変更・移動または種別変化したため、1 段階目確認を失効しました。やり直してください。",
             ));
         }
+        self.hold_if_slot_has_uncommitted_draft(
+            ws,
+            target.slot_index,
+            "保護済みデフォルト置換の 2 段階目確認",
+        )?;
         let (initial_name, initial_description) = match mode {
             ProtectedReplaceMode::Blank => (String::new(), String::new()),
             ProtectedReplaceMode::InheritNameAndDescription => (
@@ -1216,6 +1276,12 @@ impl SkillTabState {
         }
         let slot_index = target.slot_index;
         let old_key = SkillDraftKey::Registered(target.slot_uid);
+        if self.uncommitted_drafts.contains_key(&old_key) {
+            return Err(self.set_err(format!(
+                "枠 {} には未反映入力があるため保護済みデフォルト置換の確定を保留しました。先に「未反映を破棄」してください。",
+                slot_index + 1
+            )));
+        }
         ws.replace_default_skill_with_original(
             slot_index,
             draft_name,
@@ -1226,7 +1292,7 @@ impl SkillTabState {
         .map_err(|e| self.set_err(format!("保護済みデフォルトを置換できません: {e}")))?;
         self.protected_replace = ProtectedReplaceFlow::Idle;
         self.advanced_replace_open = false;
-        self.uncommitted_drafts.remove(&old_key);
+        debug_assert!(!self.uncommitted_drafts.contains_key(&old_key));
         self.set_ok(format!(
             "枠 {} のデフォルトスキルをオリジナルスキルへ置換しました。",
             slot_index + 1
@@ -2794,5 +2860,216 @@ mod tests {
             st.detail_values(&ws, 2),
             ("通常未反映".to_owned(), "通常説明".to_owned())
         );
+    }
+
+    #[test]
+    fn aud_128_same_uid_kind_transition_and_uncommitted_draft_guard() {
+        let orig_bytes = make_two_defaults_html();
+        let orig_sha = Sha256Digest::of(&orig_bytes);
+        let mut ws =
+            SheetWorkspace::open_bytes("two_def.html", orig_bytes.clone(), ProcessSaveGate::new())
+                .unwrap();
+        let mut st = SkillTabState::new().unwrap();
+
+        let def_a_name = ws.skills()[0].name.clone().unwrap();
+        let def_a_desc = ws.skills()[0].description.clone().unwrap();
+        let slot0_uid = ws.skill_slot_uid(0).unwrap();
+
+        // Keep an unrelated uncommitted draft on slot 2 (Original sk1) throughout.
+        assert!(st.select_slot(2, &ws));
+        st.update_detail_draft(2, "無関係未反映", "無関係説明", &ws);
+
+        // 1. Default A -> 2-step protected replace -> Original B (same UID) -> uncommitted edit.
+        assert!(st.select_slot(0, &ws));
+        assert!(st.toggle_advanced_replace(&ws).unwrap());
+        assert!(st.begin_protected_replace_step1(&ws).is_ok());
+        let _ = st
+            .advance_protected_replace_step2(&ws, ProtectedReplaceMode::Blank)
+            .unwrap();
+        st.update_protected_replace_draft("置換後B", "置換後説明B");
+        assert!(st.confirm_protected_replace_step2(&mut ws).is_ok());
+        assert_eq!(ws.skill_slot_uid(0), Some(slot0_uid));
+        assert_eq!(ws.skills()[0].kind, SkillKind::Original);
+        assert_eq!(ws.skills()[0].name.as_deref(), Some("置換後B"));
+
+        // Uncommitted detail edit on Original B.
+        st.update_detail_draft(0, "未反映B", "未反映説明B", &ws);
+        let gen_before_undo = ws.generation();
+        let dirty_before_undo = ws.dirty();
+
+        // Undo would revert same UID Original B -> saved Default A: MUST be held with Japanese msg!
+        let err = st
+            .guard_undo_for_uncommitted(&ws)
+            .expect_err("AUD-128: Undo changing same-UID kind to Default must be held");
+        assert!(err.contains("保留"), "unexpected hold message: {err}");
+        assert_eq!(ws.generation(), gen_before_undo);
+        assert_eq!(ws.dirty(), dirty_before_undo);
+        assert_eq!(ws.skills()[0].kind, SkillKind::Original);
+        assert_eq!(ws.skills()[0].name.as_deref(), Some("置換後B"));
+        assert_eq!(
+            st.detail_values(&ws, 0),
+            ("未反映B".to_owned(), "未反映説明B".to_owned())
+        );
+        assert_eq!(
+            st.detail_values(&ws, 2),
+            ("無関係未反映".to_owned(), "無関係説明".to_owned())
+        );
+
+        // 2. Defense-in-depth if ws.undo() ran directly leaving a stale same-UID draft on Default A.
+        assert!(ws.undo().unwrap());
+        st.reconcile_with_workspace(&ws);
+        assert_eq!(ws.skill_slot_uid(0), Some(slot0_uid));
+        assert_eq!(ws.skills()[0].kind, SkillKind::Default);
+        // Read-only detail display must show real Session Default A, NOT stale uncommitted B.
+        assert_eq!(
+            st.detail_values(&ws, 0),
+            (def_a_name.clone(), def_a_desc.clone())
+        );
+        assert!(
+            st.row_summary(&ws, 0).unwrap().has_uncommitted_draft,
+            "stale same-UID draft must stay flagged so user can explicitly discard it"
+        );
+        // Starting protected replacement while a same-UID draft exists must be rejected without dropping draft.
+        assert!(st.toggle_advanced_replace(&ws).unwrap());
+        assert!(
+            st.begin_protected_replace_step1(&ws).is_err(),
+            "AUD-128: protected replace start must reject when same-UID uncommitted draft exists"
+        );
+        assert!(st.row_summary(&ws, 0).unwrap().has_uncommitted_draft);
+        // Explicit discard clears ONLY slot 0 draft; unrelated slot 2 draft stays intact.
+        assert!(st.discard_selected_uncommitted_draft(&ws));
+        assert!(!st.row_summary(&ws, 0).unwrap().has_uncommitted_draft);
+        assert_eq!(
+            st.detail_values(&ws, 2),
+            ("無関係未反映".to_owned(), "無関係説明".to_owned())
+        );
+
+        // 3. Direct Step 2 confirm conflict check: if a same-UID draft appears before confirm, reject without loss.
+        assert!(st.begin_protected_replace_step1(&ws).is_ok());
+        let _ = st
+            .advance_protected_replace_step2(&ws, ProtectedReplaceMode::Blank)
+            .unwrap();
+        st.update_protected_replace_draft("再置換名", "再置換説明");
+        st.update_detail_draft(0, "競合未反映", "競合説明", &ws);
+        let gen_before_conf = ws.generation();
+        assert!(
+            st.confirm_protected_replace_step2(&mut ws).is_err(),
+            "AUD-128: Step 2 confirm must reject when same-UID uncommitted draft exists"
+        );
+        assert_eq!(ws.generation(), gen_before_conf);
+        assert_eq!(ws.skills()[0].kind, SkillKind::Default);
+        assert!(st.row_summary(&ws, 0).unwrap().has_uncommitted_draft);
+        assert!(st.discard_selected_uncommitted_draft(&ws));
+        assert!(st.confirm_protected_replace_step2(&mut ws).is_ok());
+        assert_eq!(ws.skills()[0].kind, SkillKind::Original);
+        assert_eq!(ws.skills()[0].name.as_deref(), Some("再置換名"));
+
+        // 4. Same-UID editability change on Redo: Original -> apply_default_skill (Default) -> Undo -> draft -> Redo held.
+        let cat = bundled_default_skill_catalog().unwrap();
+        let def3 = cat.get_by_id("3").unwrap().clone();
+        assert!(st.select_slot(2, &ws));
+        assert!(st.discard_selected_uncommitted_draft(&ws));
+        assert!(ws.apply_default_skill(2, def3.clone()).is_ok());
+        assert!(ws.undo().unwrap());
+        st.reconcile_with_workspace(&ws);
+        assert_eq!(ws.skills()[2].kind, SkillKind::Original);
+        st.update_detail_draft(2, "redo前未反映", "説明", &ws);
+        assert!(
+            st.guard_redo_for_uncommitted(&ws).is_err(),
+            "AUD-128: Redo changing Original -> Default on same UID must be held"
+        );
+        assert!(st.discard_selected_uncommitted_draft(&ws));
+        assert!(st.guard_redo_for_uncommitted(&ws).is_ok());
+        assert!(ws.redo().unwrap());
+        assert_eq!(ws.skills()[2].kind, SkillKind::Default);
+        assert!(ws.undo().unwrap());
+        st.reconcile_with_workspace(&ws);
+
+        // 5. Same-UID kind change on Redo: Original -> middle delete (EmptySlot) -> Undo -> draft -> Redo held.
+        assert!(ws.delete_skill(2).is_ok());
+        assert_eq!(ws.skills()[2].kind, SkillKind::EmptySlot);
+        assert!(ws.undo().unwrap());
+        st.reconcile_with_workspace(&ws);
+        st.update_detail_draft(2, "削除redo前未反映", "説明", &ws);
+        assert!(
+            st.guard_redo_for_uncommitted(&ws).is_err(),
+            "AUD-128: Redo changing Original -> EmptySlot on same UID must be held"
+        );
+        assert!(st.discard_selected_uncommitted_draft(&ws));
+        assert!(ws.redo().unwrap());
+        assert!(ws.undo().unwrap());
+        st.reconcile_with_workspace(&ws);
+
+        // 6. Pending Default + history ops (saved Default -> pending, and Original -> pending).
+        let mut ws_p = SheetWorkspace::open_bytes(
+            "two_def_p.html",
+            orig_bytes.clone(),
+            ProcessSaveGate::new(),
+        )
+        .unwrap();
+        let mut st_p = SkillTabState::new().unwrap();
+        assert!(st_p.select_slot(0, &ws_p));
+        assert!(ws_p.select_pending_default_skill(0, def3.clone()).is_ok());
+        // No uncommitted draft -> Undo/Redo succeed cleanly.
+        assert!(st_p.guard_undo_for_uncommitted(&ws_p).is_ok());
+        assert!(ws_p.undo().unwrap());
+        assert!(st_p.guard_redo_for_uncommitted(&ws_p).is_ok());
+        assert!(ws_p.redo().unwrap());
+        // With uncommitted draft on pending Default -> Undo back to saved Default is held.
+        st_p.update_detail_draft(0, "pending未反映", "説明", &ws_p);
+        assert!(
+            st_p.guard_undo_for_uncommitted(&ws_p).is_err(),
+            "AUD-128: Undo from pending Default back to saved Default with draft must be held"
+        );
+        assert!(st_p.discard_selected_uncommitted_draft(&ws_p));
+        assert!(st_p.guard_undo_for_uncommitted(&ws_p).is_ok());
+        assert!(ws_p.undo().unwrap());
+
+        // Original -> pending Default -> uncommitted draft -> Undo back to Original is held.
+        assert!(st_p.select_slot(2, &ws_p));
+        assert!(ws_p.select_pending_default_skill(2, def3.clone()).is_ok());
+        st_p.update_detail_draft(2, "orig_pending未反映", "説明", &ws_p);
+        assert!(
+            st_p.guard_undo_for_uncommitted(&ws_p).is_err(),
+            "AUD-128: Undo changing pending state on same UID with draft must be held"
+        );
+        assert!(st_p.discard_selected_uncommitted_draft(&ws_p));
+        assert!(st_p.guard_undo_for_uncommitted(&ws_p).is_ok());
+        assert!(ws_p.undo().unwrap());
+
+        // 7. Normal reorder preserves uncommitted draft across Undo/Redo, and unrelated draft does not block slot 0 ops.
+        st_p.update_detail_draft(2, "並替保持", "並替説明", &ws_p);
+        assert!(st_p.move_selected_skill_up(&mut ws_p).is_ok()); // slot 2 -> slot 1
+        assert!(st_p.guard_undo_for_uncommitted(&ws_p).is_ok());
+        assert!(ws_p.undo().unwrap());
+        st_p.reconcile_with_workspace(&ws_p);
+        assert_eq!(
+            st_p.detail_values(&ws_p, 2),
+            ("並替保持".to_owned(), "並替説明".to_owned())
+        );
+        assert!(st_p.guard_redo_for_uncommitted(&ws_p).is_ok());
+        assert!(ws_p.redo().unwrap());
+        st_p.reconcile_with_workspace(&ws_p);
+        assert_eq!(
+            st_p.detail_values(&ws_p, 1),
+            ("並替保持".to_owned(), "並替説明".to_owned())
+        );
+        // Unrelated draft on slot 1 (Original) must NOT interfere with slot 0 protected replace.
+        assert!(st_p.select_slot(0, &ws_p));
+        assert!(st_p.toggle_advanced_replace(&ws_p).unwrap());
+        assert!(st_p.begin_protected_replace_step1(&ws_p).is_ok());
+        let _ = st_p
+            .advance_protected_replace_step2(&ws_p, ProtectedReplaceMode::Blank)
+            .unwrap();
+        st_p.update_protected_replace_draft("非干渉置換", "説明");
+        assert!(st_p.confirm_protected_replace_step2(&mut ws_p).is_ok());
+        assert!(st_p.guard_undo_for_uncommitted(&ws_p).is_ok());
+        assert_eq!(
+            st_p.detail_values(&ws_p, 1),
+            ("並替保持".to_owned(), "並替説明".to_owned())
+        );
+
+        // 8. Source bytes untouched.
+        assert_eq!(Sha256Digest::of(&orig_bytes), orig_sha);
     }
 }

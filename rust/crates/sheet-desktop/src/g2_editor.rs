@@ -13,7 +13,7 @@ use std::path::Path;
 
 use sheet_app::{
     AppError, ProcessSaveGate, RecoveredCheckpoint, RecoveryStore, SaveDestination, SaveFailure,
-    SaveOps, SaveOutcome, Session, SessionGeneration, SkillSnapshot,
+    SaveOps, SaveOutcome, Session, SessionGeneration, SkillHistorySlotSummary, SkillSnapshot,
 };
 use sheet_core::{
     DefaultSkillRecord, PersonalityKeywordRecord, ProfileField, SectionName, StatusField,
@@ -370,6 +370,14 @@ impl SheetWorkspace {
 
     pub fn peek_redo_skill_slot_uids(&self) -> Option<Vec<u64>> {
         self.session.peek_redo_skill_slot_uids()
+    }
+
+    pub fn peek_undo_skill_slot_summaries(&self) -> Option<Vec<SkillHistorySlotSummary>> {
+        self.session.peek_undo_skill_slot_summaries()
+    }
+
+    pub fn peek_redo_skill_slot_summaries(&self) -> Option<Vec<SkillHistorySlotSummary>> {
+        self.session.peek_redo_skill_slot_summaries()
     }
 
     pub fn pending_default_skill(&self, index: usize) -> Option<&DefaultSkillRecord> {

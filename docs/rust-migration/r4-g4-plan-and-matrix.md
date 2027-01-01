@@ -1,0 +1,120 @@
+# R4-G4 詳細実装計画・既存資産調査・試験マトリクス（Tab 5 思い出 / Tab 6 ボイス・追加アイコン）
+
+作成日: 2027-01-01（基点 `3b935787185ee220eb1dcf5b44648a86e60af5d1`、互換性基準 Python v2.3.0 `27b38bf9e85b216e183fd66ac2367c9b1ce6e4cd`）。
+
+> **承認境界（重要）**: **本書は計画・既存実装調査のみであり、`R4-G4`（Tab 5・Tab 6）の本格実装は未承認・未着手である。** 着手には、(1) 改善版 Tab 2 の開発者実機再確認、(2) `R4-G3` 正式合格（`M-G3-05`〜`08` 判定含む）、(3) 本詳細計画のレビュー、および (4) 開発者による明示的な着手承認を必要とする。R4-G5（保存・新規作成・Markdown プレビュー・画像切抜ダイアログ）、Web 本格実装、公開方針（案 A / 案 B）、非公開素材同梱も未承認・保留維持とする。
+
+---
+
+## 1. 機能範囲と参照正本
+
+`docs/rust-migration/r2-ui-and-plan.md` §4.5〜4.6、`docs/rust-migration/r4-g3-plan-and-matrix.md`、関連 ADR（[0001](../adr/0001-preserve-source-bytes.md)・[0002](../adr/0002-match-json-and-html-by-position.md)・[0006](../adr/0006-separate-public-and-private-fixtures.md)・[0007](../adr/0007-define-the-v2-character-sheet-contract.md)・[0010](../adr/0010-define-ai-markdown-format-v2.md)・[0012](../adr/0012-accept-game-memory-tag-encoding.md)・[0016](../adr/0016-v3-rust-workspace-and-core-architecture.md)）、および Python v2.3.0 参照実装（`memory_editor_widget.py`・`voice_and_icons_view.py`・`additional_icons_editor.py`・`voice_selection_dialog.py`）に基づき、**Tab 5（思い出）** と **Tab 6（ボイス・追加アイコン）** の実装範囲と不足機能を整理する。
+
+---
+
+## 2. Tab 5（思い出）の仕様・既存資産・不足機能
+
+### 2.1 Python v2.3.0 互換仕様と安全契約
+
+| 項目 | 互換仕様・不変条件 |
+|---|---|
+| 件数上限と HTML 表示境界 | 最大 **`MAX_MEMORIES = 15` 件**。位置 `0..6`（1〜6 番目）は HTML `ul#memories-value > li` と対応し、位置 `6..15`（7〜15 番目）は **JSON のみ保持**（`html_li_span: None`）。子孫 `li` は数えない（ADR 0002） |
+| 枠種別 | **通常思い出**（`is_placeholder: false`、5 項目＋タグ編集可）と **空白保持枠**（`is_placeholder: true`、直接編集不可・通常思い出へ変換可）を明確に区別 |
+| 5 編集項目 | `タイトル`（単一行）・`概要`・`場所`・`意図`・`結果`（複数行）。各欄に等幅数字カウンタ（`0 / 1000` 目安）。改行・特殊文字は JSON/HTML 各文脈でエスケープ |
+| タグ管理 | 順序・重複・空文字を保持。既存のパイプ区切り符号化（ADR 0012 `MemoryTagEncoding`）を保持し、未編集思い出のタグ形式を正規化しない |
+| 操作導線 | 一覧＋詳細（マスター・ディテール）。`通常思い出を追加`、`空白保持枠を15件まで補充`、`上へ` / `下へ`（`Alt+Up` / `Alt+Down` 併設）、`通常思い出へ変換`、`空白保持枠へ置換`、`一覧から削除`（確認ダイアログ必須）。タグは追加・編集・削除・上へ・下へ |
+| 6↔7 境界の並替 | `move_memory(from, to)` で表示枠（1〜6）と JSON のみ（7〜15）を横断可能とし、HTML `ul#memories-value > li` の再構成後も原本未編集区間のバイトを保持 |
+| 読取専用隔離 | `memories` 区画が読取専用の場合、他区画の編集・Undo/Redo・復旧を阻害せず、思い出側のみ変更拒否・理由表示 |
+
+### 2.2 既存 Rust 実装と不足機能ギャップ
+
+| 層 | 実装済み（再利用対象） | 不足機能（`R4-G4a`〜`G4b` で追加予定） |
+|---|---|---|
+| `sheet-core` | `CharacterSheet::memories()`、`MAX_MEMORIES`、`MemoryRecord`、`MemoryField`、`CharacterSheetDraft::{set_memory_field, set_memory_tags, move_memory, add_normal_memory, remove_memory, convert_placeholder_to_normal, replace_memory_with_placeholder, memory_count, memory_record}`、`patch_memory_json_object`、`build_patched_memory_li`、`build_new_memory_li`、`encode_memory_json` | `fill_placeholder_memories(&mut self, baseline)`（15 件まで空白保持枠を一括補充し、追加件数を返す薄い補助関数） |
+| `sheet-app` | `Session::{memories, edit_memory_field, move_memory}`、`SSSE-DRAFT-2` の基本思い出往復（既存 `memories` 分の範囲を確認済み） | `Session::{set_memory_tags, add_normal_memory, fill_placeholder_memories, remove_memory, convert_placeholder_to_normal, replace_memory_with_placeholder}` のコマンド追加、可変長思い出の `EditSnapshot`・`rebuild_draft`・`SSSE-DRAFT-2` 復旧往復の完全検証、一意な `memory_id` 生成シーム（テスト決定性確保） |
+| `sheet-desktop` | `TabId::Memories` 骨格、`ime_safe_textarea`、終了・切替未反映ガードの設計基盤（`AUD-119`〜`128`） | `g4b_memories.rs` / `g4b_memories_view.rs`: 非永続 `memory_uid` キー付き未反映バッファ（HTML/JSON/復旧形式無変更）、一覧＋5 項目フォーム＋タグ編集、6 枠境界バッジ（`[1〜6 表示枠]` / `[7〜15 JSONのみ]`）・プレースホルダー識別、`Alt+Up`/`Alt+Down`・`Delete`・IME 変換ロック・削除確認 |
+
+---
+
+## 3. Tab 6（ボイス・追加アイコン）の仕様・既存資産・権利境界
+
+### 3.1 Python v2.3.0 互換仕様と安全契約
+
+| 項目 | 互換仕様・不変条件 |
+|---|---|
+| ボイス設定（`data.voiceId`） | 任意設定。カタログ導入済み時のみ検索ダイアログ（名前・特徴・識別名の部分一致＋性別/年齢/雰囲気 3 フィルタ）から選択可。**カタログ未導入時は選択ボタンを無効化し理由を表示しつつ、既存の `voiceId` は保持・解除可能**とする。カタログ外の既存 `voiceId` も変更・解除までそのまま保持 |
+| 追加アイコン（`data.subIcons`） | 最大 **`MAX_ADDITIONAL_ICONS = 8` 件**。各要素の用途ラベル（`label`）は **空白のみ不可・`20 UTF-16` コード単位以内**（サロゲートペア・絵文字を 2 単位換算）。未知 JSON キーを保持（`AUD-75`） |
+| 同時削除整合（`AUD-74`） | `voiceId` と最後の `subIcons` を同時削除した際の JSON カンマ整合・未編集区間保持を `Session` 経由でも維持 |
+| サムネイルとエラー訂正 | 既存 `subIcons` のサムネイル表示、用途文字数カウンタ（等幅数字）、インライン検証（超過時も入力を消さず訂正可能・重複用途の注意表示）、削除直後の未保存復元（`削除を取り消す`）。下部ステータスバーからのエラー箇所フォーカス誘導（G5 連携点を含む） |
+| **G4 と G5 の境界** | **画像ファイル選択・展開・正方形切抜ダイアログ（`ImageCropDialog`）・新規画像 WebP 符号化**は `r2-ui-and-plan.md` §4.6 に従い **R4-G5** として分離する。R4-G4 では既存 `subIcons` の閲覧・サムネイル表示・用途ラベル編集・並替・削除・未保存復元・`set_sub_icons` 契約までを実装し、画像追加・差替ボタンは G5 接続まで明示的に無効化／案内表示とする（切抜 UI 先行実装の有無は下記 `D-G4-3` で開発者判断） |
+
+### 3.2 権利・非公開データ境界（U05）
+
+- **非公開ボイス CSV（U05）は公開リポジトリ・CI・公開ビルド・共有 Vault のいずれにも同梱・コミットしない**（ADR 0006・`AGENTS.md`）。
+- 公開 CI およびローカル自動試験では、合成ボイス CSV（8 列厳格フォーマット、`1 MiB` 上限検査済み）のみを使用する。
+- 配布版での任意配置ボイス CSV の読込パス・権利確認・同梱可否は **R6 までの個別承認事項** とし、R4-G4 のコードには特定ローカル絶対パスや実データ名を一切埋め込まない。
+
+### 3.3 既存 Rust 実装と不足機能ギャップ
+
+| 層 | 実装済み（再利用対象） | 不足機能（`R4-G4a`・`G4c` で追加予定） |
+|---|---|---|
+| `sheet-core` | `VoiceState`、`CharacterSheet::{voice_state, sub_icons, has_sub_icons_key}`、`CharacterSheetDraft::{set_voice_id, clear_voice_id, set_sub_icons, edit_sub_icon_label, reorder_sub_icons, remove_sub_icon}`、`parse_voice_catalog_csv`（1 MiB/8 列）、`VoiceCatalog::search`、`validate_additional_icon_label`（20 UTF-16）、`patch::encode_sub_icons_json`、`patch_sub_icon_label_in_object`、`AUD-74`/`AUD-75` 回帰済み | 既存 API で主要操作を網羅。必要に応じ `sub_icons` 読込後のサムネイルデコード補助（既存の `image_pipeline` 展開前上限検査を再利用）を確認 |
+| `sheet-app` | なし（`Session` には `voice_state` / `sub_icons` のアクセサ・編集コマンドが未接続） | `Session::{voice_state, sub_icons, set_voice_id, clear_voice_id, set_sub_icons, edit_sub_icon_label, reorder_sub_icons, remove_sub_icon}`、`EditSnapshot` への `voice`/`sub_icons` 状態統合、`rebuild_draft` 復元、`SSSE-DRAFT-2` 復旧控え拡張（後方互換維持・読取不能/上限検証）、`AUD-74` の `Session` 経由同時削除回帰 |
+| `sheet-desktop` | `TabId::VoiceAndSubIcons` 骨格、3 テーマ・IME 保護・未反映ガード基盤 | `g4c_voice_icons.rs` / `g4c_voice_icons_view.rs`: ボイス現在表示・解除/取消・カタログ読込時のみ有効な検索ダイアログ（`AUD-118` 準拠フラット一覧＋3 フィルタ＋キーボード選択）、追加アイコン一覧・サムネイル・用途入力（20 UTF-16 カウンタ・インライン警告）・並替・削除・未保存復元、IME 保護 |
+
+---
+
+## 4. Windows / Web 共通化と環境固有処理（`AUD-130` 5 層区分維持）
+
+| 機能領域 | 共通 Rust（Windows / Web 同一） | Windows 固有 | Web 固有（将来・未承認） |
+|---|---|---|---|
+| 思い出 15 件・タグ・6↔7 境界 | `sheet-core` / `sheet-app` 全量 | なし | なし |
+| ボイス CSV パース・検索 | `sheet-core::catalog` 全量 | ローカル任意配置 CSV の読込（U05 方針確定後） | ユーザー手動選択の `<input type="file">` 読込 |
+| 追加アイコン検証・ラベル・並替・削除 | `sheet-core` / `sheet-app` 全量 | `libwebp`（G5 切抜・新規符号化） | Canvas `toBlob` WebP（G5・バイト差あり） |
+| UI・キーボード・フォーカス・IME | `sheet-desktop` 共通ビュー・`ImeEditTarget` | ネイティブ確認ダイアログ | ブラウザ内確認ダイアログ、実ブラウザ物理 IME |
+
+※ Windows 上の `open_bytes`/`render_draft_bytes` 一致試験は、`AUD-130` 第 2 層として第 5 層（実ブラウザ全タブ統合・未実施）と明確に区別する。
+
+---
+
+## 5. 推奨 4 分割構成と最初の作業単位（提案）
+
+`R4-G3` で実証済みの 4 分割・TDD・必須試験登録方式を継承する。
+
+1. **`R4-G4a`（最初の作業単位・提案）**: 非 GUI 編集基盤のみ
+   - `sheet-core`: `fill_placeholder_memories` 補助関数と単体試験。
+   - `sheet-app`: `Session` への思い出 6 コマンド・ボイス 2 コマンド・追加アイコン 4 コマンド接続、可変長 Undo/Redo、`rebuild_draft`、`SSSE-DRAFT-2` 後方互換拡張と復旧往復試験、`AUD-74`/`75` の `Session` 経由回帰。
+   - 完了条件: 必須試験登録・`verify_rust_test_results.py --self-test` 増分合格・CI 独立監査合格。
+2. **`R4-G4b`**: Tab 5（思い出）GUI 接続・`memory_uid` 未反映保護・実窓試験。
+3. **`R4-G4c`**: Tab 6（ボイス・追加アイコン）GUI 接続・合成ボイス検索ダイアログ・サムネイル/用途検証・IME 保護・実窓試験。
+4. **`R4-G4d`**: Tab 1〜6 横断統合・Windows 原生保存 対 portable メモリ経路パリティ・実窓回帰・手動試験チェックリスト整備。
+
+---
+
+## 6. 試験マトリクス（`T-G4-01`〜`T-G4-12`・すべて未実施）
+
+| 試験 ID | 区分 | 検証内容 | 対象層 | 状態 |
+|---|---|---|---|---|
+| `T-G4-01` | 思い出 正常系 | 5 項目編集・タグ追加/編集/削除/並替・通常追加・15 件空白補充・変換・空白置換・削除 | `sheet-core` / `sheet-app` / `sheet-desktop` | 未実施（未承認） |
+| `T-G4-02` | 思い出 6↔7 境界 | 位置 6↔7 横断並替、HTML `ul#memories-value > li` 6 枠整合、7〜15 JSON のみ保持、未編集バイト不変 | `sheet-core` / `sheet-app` | 未実施（未承認） |
+| `T-G4-03` | 思い出 異常系・上限 | 16 件目追加拒否、重複 ID 拒否、空白枠直接編集拒否、1,000 文字超・特殊文字 `<>&"'`・パイプタグ保持（ADR 0012） | `sheet-core` / `sheet-app` | 未実施（未承認） |
+| `T-G4-04` | ボイス 正常/未導入 | 合成 CSV 検索（部分一致＋性別/年齢/雰囲気）、選択/解除/取消、カタログ未導入時の無効化と既存 `voiceId` 保持、未知 ID 保持 | `sheet-core` / `sheet-app` / `sheet-desktop` | 未実施（未承認） |
+| `T-G4-05` | 追加アイコン 正常/上限 | 0..=8 件表示・ラベル編集・並替・削除・未保存復元、9 件目拒否、20 UTF-16 境界（絵文字 2 単位）、空白のみ拒否、未知キー保持（`AUD-75`） | `sheet-core` / `sheet-app` / `sheet-desktop` | 未実施（未承認） |
+| `T-G4-06` | 同時削除整合（`AUD-74`） | `Session` 経由で `voiceId` と最後の `subIcons` を同時削除・Undo/Redo・保存後再読込・未編集バイト一致 | `sheet-app` | 未実施（未承認） |
+| `T-G4-07` | 読取専用隔離 | 思い出のみ／ボイスのみ／追加アイコンのみ読取専用時に他区画編集・復旧を妨げない | `sheet-app` / `sheet-desktop` | 未実施（未承認） |
+| `T-G4-08` | Undo/Redo・`SSSE-DRAFT-2` 復旧 | 可変長思い出・ボイス・追加アイコンの Undo/Redo、保存後 `rebuild_draft`、異常終了復旧往復、旧 `SSSE-DRAFT-2` 後方互換 | `sheet-app` | 未実施（未承認） |
+| `T-G4-09` | 未反映保護・IME・閉窓 | `memory_uid` / `subIcon` 未反映入力が他タブ切替・並替・Undo で消失せず終了/切替をガード。IME 変換中の入力欄維持・誤確定抑止 | `sheet-desktop`（実窓含む） | 未実施（未承認） |
+| `T-G4-10` | キーボード・スクロール | `Alt+Up`/`Down`、ボイス候補一覧のフラット `ScrollHandle` 実境界追従（`AUD-118` 準拠）、`Esc` 閉鎖、タブ復帰フォーカス | `sheet-desktop`（実窓含む） | 未実施（未承認） |
+| `T-G4-11` | U05 非公開境界 | 公開ビルド/CI/Git 追跡対象に非公開ボイス CSV・実画像・個人パスが混入しないこと | CI / 検査スクリプト | 未実施（未承認） |
+| `T-G4-12` | 横断統合・互換 | Tab 1〜6 連続編集・Windows 原生保存 対 Windows 上 portable メモリ経路一致（`AUD-130` 区分準拠）・既存全必須回帰維持 | `sheet-desktop` / CI | 未実施（未承認） |
+
+---
+
+## 7. 開発者決裁事項（要承認）
+
+| ID | 論点 | 選択肢・提案 |
+|---|---|---|
+| `D-G4-1` | `R4-G4a` 着手承認 | `[要決裁]` 改善版 Tab 2 実機確認および `R4-G3` 正式合格後に `R4-G4a` から着手するか |
+| `D-G4-2` | `SSSE-DRAFT-2` 復旧控え拡張 | `[提案]` 既存の任意キー後方互換（`AUD-107` 方式）を踏襲し、旧 `SSSE-DRAFT-2` を読めるまま `memories`/`voice`/`sub_icons` の任意行を追加（非互換形式変更は避ける） |
+| `D-G4-3` | Tab 6 画像追加・差替の時期 | `[提案]` `r2-ui-and-plan.md` どおり、`ImageCropDialog`・新規 WebP 符号化は `R4-G5` へ分離し、`R4-G4c` は既存サムネイル表示・用途編集・並替・削除・未保存復元に限定 |
+| `D-G4-4` | 非公開ボイス CSV（U05）の扱い | `[要決裁]` 配布版での同梱有無・任意配置仕様・権利確認は `R6` 前の個別承認とし、開発/CI 中は合成 CSV のみ使用 |

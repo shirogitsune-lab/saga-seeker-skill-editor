@@ -21,7 +21,7 @@ sources:
 
 # 試験ID・再現手順・CI対象SHAマトリクス
 
-確認日: 2027-01-01（R4-G2 `022bb07`・R4-G3a `139885d`・R4-G3b `5212645`・R4-G3c `991891b`・**R4-G3d 自動統合検証合格／R4-G3 条件付き合格基点 `4e0db0eb996a24aec9a906aabf68d0a565a8b660`**・**`AUD-130`〜`132` 限定補完ローカル検証済み `7ac582e`／push 後 CI・GPT 独立再監査待ち**）。
+確認日: 2027-01-01（R4-G2 `022bb07`・R4-G3a `139885d`・R4-G3b `5212645`・R4-G3c `991891b`・R4-G3d 自動統合検証合格／R4-G3 条件付き合格維持 `4e0db0e` → **`AUD-130`〜`132` 独立再監査合格 `3b935787185ee220eb1dcf5b44648a86e60af5d1`**・Tab 2 改善 `fffa6f3` ローカル検証済み）。
 
 ## 1. 現行の実行済み試験スイート（合成データ）
 
@@ -245,7 +245,11 @@ sources:
 | [Rust Product #71 (`53103522081`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/53103522081) | `4e0db0e` | push | **成功** | Rust **144/144**（必須 **141**＋doctest **3**、`R4-G3D` **3**）、自己試験 **90/90**、変異 **4/4 killed**、`cargo-audit` **0 脆弱性/5 警告**（`RUSTSEC-2026-0751`/`0752` 確認済み）、`cargo-deny`/Vault 合格。Wasm 約 **`16m03s`**（`Cargo.lock` 更新による正当な両キャッシュ不命中・新キャッシュ保存成功、Chrome 17/Edge 17/Firefox 16）。ZIP **6/6**・内部 **34/34** 一致、GPT 独立欠落否定 **6/6** 検出。**`R4-G3d` 自動統合検証合格・`R4-G3` 条件付き合格**（実窓 13 試験はローカル合格記録として区別） |
 | [Rust Product #72 (`53103525832`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/53103525832) | `5f13f808`（PR 検証 SHA） | pull_request | **成功** | Rust **144/144**・変異 **4/4 killed**・`cargo-audit` **0/5**・`cargo-deny`・Wasm Chrome **17**/Edge **17**/Firefox **16**（約 **`12m27s`**、新キャッシュ保存成功） |
 | [CI #126 (`53103525833`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/53103525833) | `4e0db0e` | pull_request | **成功** | Python 3.11・3.13 各 **498** 件成功（Windows 配布ビルドスキップ） |
-| ローカル検証（`7ac582e`、`AUD-130`〜`132` 補完後） | `7ac582e` | local (Windows 11 x64) | **ローカル合格（push 後 CI・GPT 独立再監査待ち）** | `fmt`/`check`/`clippy -D warnings`、Rust **144/144**（必須 **141/141**＋doctest **3/3**）、自己試験 **90/90**、`nextest` **141/141**（`2.723s`）、`doc` **3/3**（`0.08s`）、`build`（`39.60s`）、実窓 **13/13**（`ALL_13_REAL_WINDOW_OK`）、`wasm32` 両系、`package_wasm_audit --self-test`、`test_wasm_audit_negative`、`cargo-audit` 両ロック **0/5**、`cargo-deny`、変異 **6/6**・**4/4 killed**、隔離 Python 公開試験（`uv run --isolated --extra dev python -m pytest`）**497 passed, 1 skipped, 5 deselected**（`412.10s`）、`4e0db0e` 比ロック/ライセンス無差分 |
+| ローカル検証（`7ac582e`、`AUD-130`〜`132` 補完後・履歴） | `7ac582e` | local (Windows 11 x64) | **ローカル合格（下記 `3b93578` で独立再監査合格）** | `fmt`/`check`/`clippy -D warnings`、Rust **144/144**（必須 **141/141**＋doctest **3/3**）、自己試験 **90/90**、`nextest` **141/141**（`2.723s`）、`doc` **3/3**（`0.08s`）、`build`（`39.60s`）、実窓 **13/13**（`ALL_13_REAL_WINDOW_OK`）、`wasm32` 両系、`package_wasm_audit --self-test`、`test_wasm_audit_negative`、`cargo-audit` 両ロック **0/5**、`cargo-deny`、変異 **6/6**・**4/4 killed**、隔離 Python 公開試験（`uv run --isolated --extra dev python -m pytest`）**497 passed, 1 skipped, 5 deselected**（`412.10s`）、`4e0db0e` 比ロック/ライセンス無差分 |
+| [Rust Product #73 (`53107889565`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/53107889565) | `3b93578` | push | **成功** | Rust **144/144**（必須 **141**＋doctest **3**）、自己試験 **90/90**、変異 **4/4 killed**、`cargo-audit` **0/5**、`cargo-deny`/Vault 合格、Wasm Chrome **17**/Edge **17**/Firefox **16**（両キャッシュ命中）、ZIP **6/6**・内部 **34/34** 一致、独立欠落否定 **6/6**。**`AUD-130`〜`132` 独立再監査合格・`R4-G3` 条件付き合格維持**（実窓 13 試験はローカル記録、全タブ実ブラウザ検証は未実施） |
+| [Rust Product #74 (`53107893743`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/53107893743) | `b5575066`（PR 検証 SHA） | pull_request | **成功** | Rust **144/144**・変異 **4/4 killed**・`cargo-audit` **0/5**・`cargo-deny`・Wasm Chrome **17**/Edge **17**/Firefox **16**（両キャッシュ命中）合格 |
+| [CI #127 (`53107893712`)](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/53107893712) | `3b93578` | pull_request | **成功** | Python 3.11・3.13 各 **498** 件成功（Windows 配布ビルドスキップ） |
+| ローカル検証（`fffa6f3`、Tab 2 ステータス編集改善後） | `fffa6f3` | local (Windows 11 x64) | **ローカル合格（push 後 CI・GPT 監査・改善版実機再確認待ち）** | `fmt`（両系）/`check`/`clippy -D warnings`、Rust **146/146**（必須 **143/143**＋doctest **3/3**）、自己試験 **92/92**、`nextest` **143/143**（`3.119s`）、`doc` **3/3**（`0.09s`）、`build`、Windows 実窓 **14/14**（`ALL_14_REAL_WINDOW_OK`、スキップ 0）、`wasm32` 両系、`cargo-audit` 両ロック **0/5**、`cargo-deny`、変異 **6/6**・**4/4 killed**、`package_wasm_audit --self-test`、`test_wasm_audit_negative`、`3b93578` 比ロック/ライセンス無差分 |
 
 ## 4. 性能測定系列（v1 / v2 / v3）の条件分離
 

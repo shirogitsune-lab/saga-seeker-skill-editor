@@ -257,6 +257,19 @@ pub(crate) fn parse_memory_recovery_lines(
             let tag = decode_recovery_json_string(take(kv, &format!("memory.{idx}.tag.{t_idx}"))?)?;
             tags.push(tag);
         }
+        if is_placeholder
+            && (!id.is_empty()
+                || !title.is_empty()
+                || !summary.is_empty()
+                || !location.is_empty()
+                || !intent.is_empty()
+                || !outcome.is_empty()
+                || !tags.is_empty())
+        {
+            return Err(AppError::Io(format!(
+                "recovery placeholder memory.{idx} must have empty fields and tags"
+            )));
+        }
         parsed_memories.push(MemoryRecord {
             id,
             title,

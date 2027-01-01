@@ -290,6 +290,28 @@ fn g4a_03_session_voice_and_sub_icons_commands_aud74_aud75_and_utf16() {
         &VoiceState::Set("voice-new-01".to_owned())
     );
     assert!(del_sess.set_voice_id("   ").is_err());
+
+    // `set_sub_icons(vec![])` removes the `"subIcons"` key cleanly.
+    let mut clear_sub_sess = Session::open_bytes(
+        "clear-sub.html",
+        rich_pipe_and_optional_html(true, true, false, false, false),
+        ProcessSaveGate::new(),
+    )
+    .unwrap();
+    assert!(clear_sub_sess.has_sub_icons_key());
+    clear_sub_sess.set_sub_icons(Vec::new()).unwrap();
+    assert!(clear_sub_sess.sub_icons().is_empty());
+    assert!(!clear_sub_sess.has_sub_icons_key());
+    let cleared = sheet_core::render_and_verify(
+        clear_sub_sess.verified_baseline().sheet(),
+        clear_sub_sess.draft(),
+    )
+    .unwrap();
+    assert!(
+        !String::from_utf8(cleared.bytes().to_vec())
+            .unwrap()
+            .contains("\"subIcons\"")
+    );
 }
 
 #[test]
@@ -411,6 +433,10 @@ fn g4a_04_aud135_ssse_draft2_recovery_compatibility_and_atomic_rejection() {
         payload.replace("sub_icons.count=2", "sub_icons.count=9"),
         payload.replace("memory.0.tags.count=4", "memory.0.tags.count=99999"),
         payload.replace("sub_icon.0.label=\"BETA側\"", "sub_icon.0.label=\"   \""),
+        payload.replace(
+            "memory.0.placeholder=false\nmemory.0.id=\"mem-pipe\"",
+            "memory.0.placeholder=true\nmemory.0.id=\"\"",
+        ),
     ];
     for (i, bad) in bad_payloads.iter().enumerate() {
         assert!(

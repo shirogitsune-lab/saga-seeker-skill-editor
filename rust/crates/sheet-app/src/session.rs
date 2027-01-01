@@ -2088,8 +2088,7 @@ impl Session {
                 });
             }
         }
-        next.semantic.has_sub_icons_key =
-            !icons.is_empty() || self.verified_baseline.sheet().has_sub_icons_key();
+        next.semantic.has_sub_icons_key = !icons.is_empty();
         next.semantic.sub_icons = icons;
         next.sub_icon_meta = next_meta;
         self.commit_edit(next);

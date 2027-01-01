@@ -41,15 +41,28 @@ const FIELD_LABEL_WIDTH_PX: f32 = 76.0;
 const RANK_BADGE_WIDTH_PX: f32 = 52.0;
 const RANK_BADGE_HEIGHT_PX: f32 = 34.0;
 
-/// Recorded rendered bounds for `tab2_02` geometry & real-click verification.
+/// Snapshot of rendered Tab 2 row state recorded during `render_status_tab` for `AUD-133`/`134`.
 #[cfg(test)]
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RenderedStatusRowSnapshot {
+    pub rank_badge_text: &'static str,
+    pub lit_count: usize,
+    pub selected_idx: Option<usize>,
+    pub editable: bool,
+    pub aria_group_label: String,
+    pub aria_group_description: String,
+}
+
+/// Recorded rendered bounds & painted row snapshots for `tab2_02` geometry & real-event checks.
+#[cfg(test)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct StatusTestBounds {
     pub card: Option<Bounds<Pixels>>,
     pub row_labels: BTreeMap<usize, Bounds<Pixels>>,
     pub row_badges: BTreeMap<usize, Bounds<Pixels>>,
     pub row_cells: BTreeMap<(usize, usize), Bounds<Pixels>>,
     pub row_containers: BTreeMap<usize, Bounds<Pixels>>,
+    pub rendered_rows: BTreeMap<usize, RenderedStatusRowSnapshot>,
 }
 
 impl MainWindow {
@@ -191,6 +204,21 @@ impl MainWindow {
         for (row_idx, field) in StatusField::ALL.into_iter().enumerate() {
             let current = w.session().status_rank(field);
             let model = build_status_row_model(field, current, editable);
+            #[cfg(test)]
+            {
+                let selected_idx = model.cells.iter().position(|c| c.selected);
+                self.test_status_bounds.borrow_mut().rendered_rows.insert(
+                    row_idx,
+                    RenderedStatusRowSnapshot {
+                        rank_badge_text: model.rank_badge_text,
+                        lit_count: model.lit_count,
+                        selected_idx,
+                        editable: model.editable,
+                        aria_group_label: model.aria_group_label.clone(),
+                        aria_group_description: model.aria_group_description.clone(),
+                    },
+                );
+            }
             let row_focus = self.status_row_focuses[row_idx].clone();
             let row_focused = row_focus.is_focused(window);
 
@@ -776,19 +804,66 @@ mod tests {
                 pump(&main_win, cx).await;
 
                 // 1. Wide 1280x800 Light: verify alignment & capture AFTER screenshot.
-                let b_wide = view.read_with(cx, |v, _| v.test_status_bounds.borrow().card.map(|_| {
-                    let src = v.test_status_bounds.borrow();
-                    StatusTestBounds {
-                        card: src.card,
-                        row_labels: src.row_labels.clone(),
-                        row_badges: src.row_badges.clone(),
-                        row_cells: src.row_cells.clone(),
-                        row_containers: src.row_containers.clone(),
-                    }
-                })).expect("wide bounds");
+                let b_wide = view.read_with(cx, |v, _| v.test_status_bounds.borrow().clone());
+                assert!(b_wide.card.is_some(), "wide bounds");
                 let vp_w = main_win.update(cx, |_, window, _| f32::from(window.viewport_size().width)).unwrap();
                 assert_aligned_wide(&b_wide, vp_w, "wide-1280x800");
                 maybe_capture_png("after-wide-1280x800-light.png", cx).await;
+
+                // Helper checking Strength (row 0) Session + rendered snapshot, all 5 other rows,
+                // dirty, Undo availability, and Redo availability (AUD-133).
+                let assert_tab2_state = |cx: &AsyncApp,
+                                         tag: &str,
+                                         expected_str: StatusRank,
+                                         expected_dirty: bool,
+                                         expected_undo: bool,
+                                         expected_redo: bool| {
+                    let (sess_all, rendered, dirty, can_undo, can_redo) =
+                        view.read_with(cx, |v, cx| {
+                            let w = v.workspace.as_ref().unwrap().read(cx);
+                            let all: Vec<Option<StatusRank>> = StatusField::ALL
+                                .into_iter()
+                                .map(|f| w.session().status_rank(f))
+                                .collect();
+                            (
+                                all,
+                                v.test_status_bounds.borrow().rendered_rows.clone(),
+                                w.dirty(),
+                                w.session().peek_undo_skill_slot_uids().is_some(),
+                                w.session().peek_redo_skill_slot_uids().is_some(),
+                            )
+                        });
+                    let expected_idx = STATUS_RANKS
+                        .iter()
+                        .position(|&r| r == expected_str)
+                        .unwrap();
+                    assert_eq!(sess_all[0], Some(expected_str), "{tag}: Strength session rank");
+                    let r0 = &rendered[&0];
+                    assert_eq!(r0.rank_badge_text, expected_str.as_str(), "{tag}: row 0 badge");
+                    assert_eq!(r0.lit_count, expected_idx + 1, "{tag}: row 0 lit_count");
+                    assert_eq!(r0.selected_idx, Some(expected_idx), "{tag}: row 0 selected_idx");
+                    let other_expected = [
+                        (1usize, StatusRank::B),
+                        (2, StatusRank::A),
+                        (3, StatusRank::S),
+                        (4, StatusRank::D),
+                        (5, StatusRank::E),
+                    ];
+                    for (idx, er) in other_expected {
+                        let eidx = STATUS_RANKS.iter().position(|&r| r == er).unwrap();
+                        assert_eq!(sess_all[idx], Some(er), "{tag}: row {idx} session unchanged");
+                        let rr = &rendered[&idx];
+                        assert_eq!(rr.rank_badge_text, er.as_str(), "{tag}: row {idx} badge unchanged");
+                        assert_eq!(rr.lit_count, eidx + 1, "{tag}: row {idx} lit_count unchanged");
+                        assert_eq!(rr.selected_idx, Some(eidx), "{tag}: row {idx} selected_idx unchanged");
+                    }
+                    assert_eq!(dirty, expected_dirty, "{tag}: dirty");
+                    assert_eq!(can_undo, expected_undo, "{tag}: can_undo");
+                    assert_eq!(can_redo, expected_redo, "{tag}: can_redo");
+                };
+
+                // Initial baseline: Strength=C, clean, no Undo/Redo.
+                assert_tab2_state(cx, "initial-C", StatusRank::C, false, false, false);
 
                 // 2. Real mouse click on Strength -> S (single click = exactly 1 history entry).
                 let s_cell = b_wide.row_cells[&(0, 5)];
@@ -798,18 +873,12 @@ mod tests {
                     })
                     .unwrap();
                 pump(&main_win, cx).await;
-                let (rank_after_click, gen_after_s, can_undo) = view.read_with(cx, |v, cx| {
-                    let w = v.workspace.as_ref().unwrap().read(cx);
-                    (
-                        w.session().status_rank(StatusField::Strength),
-                        w.generation(),
-                        w.session().peek_undo_skill_slot_uids().is_some(),
-                    )
+                let gen_after_s = view.read_with(cx, |v, cx| {
+                    v.workspace.as_ref().unwrap().read(cx).generation()
                 });
-                assert_eq!(rank_after_click, Some(StatusRank::S));
-                assert!(can_undo);
+                assert_tab2_state(cx, "click-S", StatusRank::S, true, true, false);
 
-                // Click same S cell again -> no-op (generation unchanged).
+                // Click same S cell again -> no-op (generation & rendered state unchanged).
                 main_win
                     .update(cx, |_, window, cx| {
                         click_bounds(window, s_cell, cx);
@@ -820,21 +889,28 @@ mod tests {
                     v.workspace.as_ref().unwrap().read(cx).generation()
                 });
                 assert_eq!(gen_after_noop, gen_after_s, "same-rank click must be a no-op");
+                assert_tab2_state(cx, "reclick-S-noop", StatusRank::S, true, true, false);
 
-                // Single Ctrl+Z must revert Strength directly from S back to C (proving no double event!).
+                // Single Ctrl+Z must revert Strength directly from S back to C (no double event).
                 main_win
                     .update(cx, |_, window, cx| send_key(window, "ctrl-z", cx))
                     .unwrap();
                 pump(&main_win, cx).await;
-                let (rank_undo, still_undo) = view.read_with(cx, |v, cx| {
-                    let w = v.workspace.as_ref().unwrap().read(cx);
-                    (
-                        w.session().status_rank(StatusField::Strength),
-                        w.session().peek_undo_skill_slot_uids().is_some(),
-                    )
-                });
-                assert_eq!(rank_undo, Some(StatusRank::C), "1 click must create exactly 1 history entry");
-                assert!(!still_undo);
+                assert_tab2_state(cx, "ctrl-z-C", StatusRank::C, false, false, true);
+
+                // AUD-133: Single Ctrl+Y (Redo) must restore Strength to S across Session + painted row.
+                main_win
+                    .update(cx, |_, window, cx| send_key(window, "ctrl-y", cx))
+                    .unwrap();
+                pump(&main_win, cx).await;
+                assert_tab2_state(cx, "ctrl-y-S", StatusRank::S, true, true, false);
+
+                // Restore prerequisite back to initial C before Step 3 (keyboard tests).
+                main_win
+                    .update(cx, |_, window, cx| send_key(window, "ctrl-z", cx))
+                    .unwrap();
+                pump(&main_win, cx).await;
+                assert_tab2_state(cx, "restore-C", StatusRank::C, false, false, true);
 
                 // 3. Real keyboard on Strength row: Right -> B, End -> S, Home -> E, Left clamp -> E, Tab -> Endurance -> Right -> A.
                 main_win
@@ -957,15 +1033,8 @@ mod tests {
                 let (b_norm, vp_norm) = main_win
                     .update(cx, |_, window, cx| {
                         let v = view.read(cx);
-                        let src = v.test_status_bounds.borrow();
                         (
-                            StatusTestBounds {
-                                card: src.card,
-                                row_labels: src.row_labels.clone(),
-                                row_badges: src.row_badges.clone(),
-                                row_cells: src.row_cells.clone(),
-                                row_containers: src.row_containers.clone(),
-                            },
+                            v.test_status_bounds.borrow().clone(),
                             f32::from(window.viewport_size().width),
                         )
                     })
@@ -982,15 +1051,8 @@ mod tests {
                 let (b_narrow, vp_narrow) = main_win
                     .update(cx, |_, window, cx| {
                         let v = view.read(cx);
-                        let src = v.test_status_bounds.borrow();
                         (
-                            StatusTestBounds {
-                                card: src.card,
-                                row_labels: src.row_labels.clone(),
-                                row_badges: src.row_badges.clone(),
-                                row_cells: src.row_cells.clone(),
-                                row_containers: src.row_containers.clone(),
-                            },
+                            v.test_status_bounds.borrow().clone(),
                             f32::from(window.viewport_size().width),
                         )
                     })

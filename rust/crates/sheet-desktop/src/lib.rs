@@ -32,22 +32,23 @@ use gpui_kit::base::StyledExt;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     component::{
-        Disableable, Theme, ThemeMode as GpuiThemeMode,
+        Disableable, IndexPath, Theme, ThemeMode as GpuiThemeMode,
         button::{Button, ButtonVariants},
         input::{
             IndentInline, Input, InputEvent, InputState, OutdentInline, Redo as InputRedo,
             Textarea, TextareaState, Undo as InputUndo,
         },
         label::Label,
+        select::{SearchableVec, SelectEvent, SelectState},
     },
     *,
 };
 use sheet_app::{ProcessSaveGate, SettingsStore, StartupDisplayMode, ThemeMode};
 #[cfg(windows)]
 use sheet_app::{WindowsHkcuReader, WindowsSaveOps};
-use sheet_core::ProfileField;
+use sheet_core::{ProfileField, StatusField};
 #[cfg(test)]
-use sheet_core::{StatusField, StatusRank};
+use sheet_core::StatusRank;
 
 use crate::background::{BackgroundAsset, BackgroundRenderTarget, select_background_target};
 #[cfg(windows)]
@@ -98,10 +99,6 @@ actions!(
         SelectNextSkillCandidate,
         ApplySelectedSkillCandidate,
         CloseSkillCatalog,
-        StatusRankDecrement,
-        StatusRankIncrement,
-        StatusRankMin,
-        StatusRankMax,
         CloseWindow,
         QuitApp,
         Tab1,
@@ -200,10 +197,6 @@ fn shell_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("down", SelectNextSkillCandidate, Some("SkillCatalog")),
         KeyBinding::new("enter", ApplySelectedSkillCandidate, Some("SkillCatalog")),
         KeyBinding::new("escape", CloseSkillCatalog, Some("SkillCatalog")),
-        KeyBinding::new("left", StatusRankDecrement, Some("StatusRow")),
-        KeyBinding::new("right", StatusRankIncrement, Some("StatusRow")),
-        KeyBinding::new("home", StatusRankMin, Some("StatusRow")),
-        KeyBinding::new("end", StatusRankMax, Some("StatusRow")),
     ]
 }
 
@@ -786,7 +779,9 @@ pub struct MainWindow {
     #[cfg(test)]
     test_shell_bounds:
         Rc<std::cell::RefCell<std::collections::BTreeMap<&'static str, Bounds<Pixels>>>>,
+    status_selects: [Entity<SelectState<SearchableVec<g2_status::StatusRankSelectItem>>>; 6],
     status_row_focuses: [FocusHandle; 6],
+    syncing_status_selects: bool,
     #[cfg(test)]
     test_status_bounds: Rc<std::cell::RefCell<g2_status_view::StatusTestBounds>>,
     ime_name_target: Option<ImeEditTarget>,
@@ -853,6 +848,12 @@ impl MainWindow {
         let skill_catalog_focus = cx.focus_handle();
         let skill_list_scroll = ScrollHandle::new();
         let skill_catalog_scroll = ScrollHandle::new();
+        let status_selects: [Entity<SelectState<SearchableVec<g2_status::StatusRankSelectItem>>>;
+            6] = std::array::from_fn(|_| {
+            cx.new(|cx| {
+                SelectState::new(g2_status::status_rank_select_items(), None, window, cx)
+            })
+        });
         let status_row_focuses = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
         let skill_tab =
             SkillTabState::new().expect("bundled 96-entry default skill catalog must validate");
@@ -902,7 +903,9 @@ impl MainWindow {
             )),
             #[cfg(test)]
             test_shell_bounds: Rc::new(std::cell::RefCell::new(std::collections::BTreeMap::new())),
+            status_selects: status_selects.clone(),
             status_row_focuses,
+            syncing_status_selects: false,
             #[cfg(test)]
             test_status_bounds: Rc::new(std::cell::RefCell::new(
                 g2_status_view::StatusTestBounds::default(),
@@ -1625,6 +1628,33 @@ impl MainWindow {
             skill_rep_desc_sub,
             window_closed_sub,
         ];
+        for (idx, field) in StatusField::ALL.into_iter().enumerate() {
+            let sub = cx.subscribe_in(
+                &status_selects[idx],
+                window,
+                move |this, _, event: &SelectEvent<SearchableVec<g2_status::StatusRankSelectItem>>, window, cx| {
+                    if this.syncing_status_selects || this.is_any_input_composing(cx) {
+                        return;
+                    }
+                    let SelectEvent::Confirm(Some(rank)) = event else {
+                        return;
+                    };
+                    let rank = *rank;
+                    if let Some(ws) = &this.workspace {
+                        if !ws.read(cx).is_status_editable() {
+                            this.sync_inputs_from_workspace(window, cx);
+                            return;
+                        }
+                        ws.update(cx, |w, cx| {
+                            let _ = g2_status::apply_status_rank_selection(w, field, rank);
+                            cx.notify();
+                        });
+                    }
+                    cx.notify();
+                },
+            );
+            this._input_subs.push(sub);
+        }
 
         if let Some(ws) = workspace {
             this.attach_workspace(ws, window, cx);
@@ -2238,7 +2268,7 @@ impl MainWindow {
         let p_len = ws.read(cx).personalities().len();
         self.personality_tab.reconcile_selected_slot(p_len);
         self.skill_tab.reconcile_with_workspace(ws.read(cx));
-        let (name_val, reading_val, prof_val, cmp_val) = {
+        let (name_val, reading_val, prof_val, cmp_val, status_ranks) = {
             let w = ws.read(cx);
             (
                 w.session().name_value().unwrap_or("").to_owned(),
@@ -2251,6 +2281,7 @@ impl MainWindow {
                     .profile_value(w.compare_field())
                     .unwrap_or("")
                     .to_owned(),
+                StatusField::ALL.map(|f| w.session().status_rank(f)),
             )
         };
         self.sync_skill_detail_inputs(window, cx);
@@ -2279,6 +2310,21 @@ impl MainWindow {
             self.compare_area
                 .update(cx, |s, cx| s.set_value(cmp_val, window, cx));
         }
+        self.syncing_status_selects = true;
+        for (idx, target) in status_ranks.into_iter().enumerate() {
+            let current_selected = self.status_selects[idx]
+                .read(cx)
+                .selected_value()
+                .copied();
+            if current_selected != target {
+                let target_ix =
+                    target.map(|r| IndexPath::default().row(g2_status::status_rank_index(r)));
+                self.status_selects[idx].update(cx, |s, cx| {
+                    s.set_selected_index(target_ix, window, cx);
+                });
+            }
+        }
+        self.syncing_status_selects = false;
         self.syncing_inputs = false;
     }
 
@@ -2929,9 +2975,10 @@ impl Render for MainWindow {
                 .into_any_element(),
         };
 
-        let tab_content = div()
-            .flex_1()
-            .min_h_0()
+        let is_status_tab = active_tab == TabId::Status;
+        let tab_card = div()
+            .when(!is_status_tab, |d| d.flex_1().min_h_0())
+            .when(is_status_tab, |d| d.w_full().flex_shrink_0())
             .flex()
             .flex_col()
             .gap_3()
@@ -2977,6 +3024,21 @@ impl Render for MainWindow {
                     .child(Label::new(format!("[エラー] {msg}")))
             }))
             .child(tab_body);
+
+        let tab_content: AnyElement = if is_status_tab {
+            div()
+                .id("status-tab-scroll")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .child(self.wrap_status_card_bounds(tab_card))
+                .into_any_element()
+        } else {
+            tab_card.into_any_element()
+        };
 
         let bottom_bar = div()
             .flex()
@@ -3496,10 +3558,6 @@ mod tests {
             ("down", "g1_shell::SelectNextSkillCandidate"),
             ("enter", "g1_shell::ApplySelectedSkillCandidate"),
             ("escape", "g1_shell::CloseSkillCatalog"),
-            ("left", "g1_shell::StatusRankDecrement"),
-            ("right", "g1_shell::StatusRankIncrement"),
-            ("home", "g1_shell::StatusRankMin"),
-            ("end", "g1_shell::StatusRankMax"),
         ];
         assert_eq!(bindings.len(), expected.len());
         for (binding, (key, action_name)) in bindings.iter().zip(expected.iter()) {

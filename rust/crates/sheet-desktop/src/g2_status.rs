@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 shirogitsune-lab
 
-//! Pure state model and keyboard command policy for Tab 2 (6 status ranks with linked 6-bar gauges).
+//! Pure state model and selection policy for Tab 2 (legacy-style 6 vertical status dropdowns, UI-STATUS-03).
 //!
-//! Keeps rank selection semantics, unset/invalid non-rounding, read-only enforcement, responsive
-//! wide/narrow breakpoint selection, and accessibility metadata independent of GPUI rendering so
-//! every rule is deterministically unit-tested.
+//! Matches the published Python/Qt v2.3.0 status editor structure:
+//! - Vertical 6 rows (`筋力`..`運`)
+//! - Fixed-width left label column + full-width E..S `Select` dropdown directly to its right
+//! - Current value shown on the left inside the dropdown trigger
+//! - Outer panel hugs the 6 rows instead of stretching to the window bottom
+//! - Unset/invalid values (`None`) render `"未設定"` and are NEVER silently rounded to `E`.
 
+use gpui_kit::SharedString;
+use gpui_kit::component::select::{SearchableVec, SelectItem};
 use sheet_app::AppError;
 use sheet_core::{StatusField, StatusRank};
 
 use crate::g2_editor::{SheetWorkspace, status_field_label};
 
-/// Canonical ascending rank order (left to right: E=1 bar .. S=6 bars).
+/// Canonical ascending rank order (`E` .. `S`), matching Python v2.3.0 `QComboBox`.
 pub const STATUS_RANKS: [StatusRank; 6] = [
     StatusRank::E,
     StatusRank::D,
@@ -22,14 +27,14 @@ pub const STATUS_RANKS: [StatusRank; 6] = [
     StatusRank::S,
 ];
 
-/// Maximum logical width of the centered status editor column on wide viewports.
-pub const STATUS_EDITOR_MAX_WIDTH_PX: f32 = 720.0;
+/// Fixed width (logical px) reserved for the left label column on wide/standard layouts.
+pub const STATUS_LABEL_WIDTH_PX: f32 = 88.0;
 
-/// Viewport width below which each row stacks its 6-bar strip beneath the label & current rank.
-pub const STATUS_NARROW_BREAKPOINT_PX: f32 = 600.0;
+/// Viewport width below which each row stacks the dropdown below its label so nothing clips.
+pub const STATUS_NARROW_BREAKPOINT_PX: f32 = 420.0;
 
-/// Fixed height of each clickable bar cell (within the 44–52 logical px comfort range).
-pub const STATUS_CELL_HEIGHT_PX: f32 = 44.0;
+/// Trigger height (logical px) tuned for clear readability across 100% / 150% / 200% DPI.
+pub const STATUS_SELECT_HEIGHT_PX: f32 = 38.0;
 
 /// Responsive layout mode for Tab 2 status rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +43,7 @@ pub enum StatusLayoutMode {
     Narrow,
 }
 
-/// Chooses between wide inline rows and narrow stacked rows using the window viewport width.
+/// Chooses between side-by-side label+dropdown rows and stacked rows.
 pub fn select_status_layout_mode(viewport_width_px: f32) -> StatusLayoutMode {
     if viewport_width_px < STATUS_NARROW_BREAKPOINT_PX {
         StatusLayoutMode::Narrow
@@ -47,32 +52,58 @@ pub fn select_status_layout_mode(viewport_width_px: f32) -> StatusLayoutMode {
     }
 }
 
-/// Visual & accessible state for one clickable bar segment in a status row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StatusBarCellState {
-    pub rank: StatusRank,
-    pub index: usize,
-    pub lit: bool,
-    pub selected: bool,
+/// Maps a [`StatusRank`] to its canonical index inside [`STATUS_RANKS`].
+pub fn status_rank_index(rank: StatusRank) -> usize {
+    STATUS_RANKS
+        .iter()
+        .position(|&r| r == rank)
+        .expect("STATUS_RANKS contains all 6 StatusRank variants")
 }
 
-/// Complete view-model snapshot for one status row (no per-bar E..S text labels).
+/// GPUI Kit `SelectItem` representing one rank (`E`..`S`) in a Tab 2 status dropdown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatusRankSelectItem {
+    pub rank: StatusRank,
+}
+
+impl SelectItem for StatusRankSelectItem {
+    type Value = StatusRank;
+
+    fn title(&self) -> SharedString {
+        SharedString::from(self.rank.as_str())
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.rank
+    }
+}
+
+/// Builds the 6-item dropdown delegate (`E`..`S`) for one status row.
+pub fn status_rank_select_items() -> SearchableVec<StatusRankSelectItem> {
+    SearchableVec::new(
+        STATUS_RANKS
+            .into_iter()
+            .map(|rank| StatusRankSelectItem { rank })
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// Complete view-model snapshot for one status dropdown row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusRowModel {
     pub field: StatusField,
     pub label: &'static str,
     pub current_rank: Option<StatusRank>,
+    pub selected_index: Option<usize>,
+    pub display_text: &'static str,
     pub editable: bool,
-    pub lit_count: usize,
-    pub rank_badge_text: &'static str,
-    pub cells: [StatusBarCellState; 6],
-    pub aria_group_label: String,
-    pub aria_group_description: String,
+    pub aria_label: String,
+    pub aria_description: String,
 }
 
 /// Builds a [`StatusRowModel`] directly from `Session::status_rank(field)`.
 ///
-/// Unset / invalid values (`None`) render `lit_count = 0`, zero selected cells, and `"未設定"`,
+/// Unset / invalid values (`None`) render `selected_index = None` and `"未設定"`,
 /// and are **never** silently rounded to `E`.
 pub fn build_status_row_model(
     field: StatusField,
@@ -90,29 +121,17 @@ pub fn build_status_row_model_with_reason(
     readonly_reason: Option<&str>,
 ) -> StatusRowModel {
     let label = status_field_label(field);
-    let lit_count = current_rank.map_or(0, StatusRank::active_count);
-    let rank_badge_text = current_rank.map_or("未設定", StatusRank::as_str);
-
-    let cells = std::array::from_fn(|index| {
-        let rank = STATUS_RANKS[index];
-        let lit = index < lit_count;
-        let selected = current_rank == Some(rank);
-        StatusBarCellState {
-            rank,
-            index,
-            lit,
-            selected,
-        }
-    });
-
+    let selected_index = current_rank.map(status_rank_index);
+    let display_text = current_rank.map_or("未設定", StatusRank::as_str);
     let state_note = if editable {
         "編集可"
     } else {
         "読取専用"
     };
-    let aria_group_label = format!("{label}（現在: {rank_badge_text}・{state_note}）");
-    let aria_group_description = if editable {
-        "左右キーで1段階変更、HomeでE、EndでS、クリックで直接変更".to_owned()
+    let aria_label = format!("{label}（現在: {display_text}・{state_note}）");
+    let aria_description = if editable {
+        "E〜Sのドロップダウンからランクを選択（Space/Enterで展開、上下キーで移動、Escで取消）"
+            .to_owned()
     } else {
         readonly_reason
             .unwrap_or("ステータス区画は読取専用のため変更できません")
@@ -123,82 +142,20 @@ pub fn build_status_row_model_with_reason(
         field,
         label,
         current_rank,
+        selected_index,
+        display_text,
         editable,
-        lit_count,
-        rank_badge_text,
-        cells,
-        aria_group_label,
-        aria_group_description,
+        aria_label,
+        aria_description,
     }
 }
 
-/// Scoped keyboard rank-adjustment commands while a `StatusRow` holds focus.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StatusRankCommand {
-    Decrement,
-    Increment,
-    Min,
-    Max,
-}
-
-/// Computes the next rank for `cmd`, returning `None` when the command is a clamped/unset no-op.
-///
-/// - When `current` is `Some(rank)`: clamps strictly within `E..=S` and returns `None` if unchanged.
-/// - When `current` is `None` (unset / invalid): `Decrement` is a safe no-op (`None`);
-///   `Increment` and `Min` select `E`; `Max` selects `S`.
-pub fn resolve_status_rank_command(
-    current: Option<StatusRank>,
-    cmd: StatusRankCommand,
-) -> Option<StatusRank> {
-    match (current, cmd) {
-        (Some(rank), StatusRankCommand::Decrement) => {
-            let idx = STATUS_RANKS.iter().position(|&r| r == rank)?;
-            idx.checked_sub(1).map(|prev| STATUS_RANKS[prev])
-        }
-        (Some(rank), StatusRankCommand::Increment) => {
-            let idx = STATUS_RANKS.iter().position(|&r| r == rank)?;
-            (idx + 1 < STATUS_RANKS.len()).then(|| STATUS_RANKS[idx + 1])
-        }
-        (Some(StatusRank::E), StatusRankCommand::Min) => None,
-        (Some(_), StatusRankCommand::Min) => Some(StatusRank::E),
-        (Some(StatusRank::S), StatusRankCommand::Max) => None,
-        (Some(_), StatusRankCommand::Max) => Some(StatusRank::S),
-        (None, StatusRankCommand::Decrement) => None,
-        (None, StatusRankCommand::Increment | StatusRankCommand::Min) => Some(StatusRank::E),
-        (None, StatusRankCommand::Max) => Some(StatusRank::S),
-    }
-}
-
-/// Applies a keyboard [`StatusRankCommand`] through [`SheetWorkspace::edit_status_rank`].
-///
-/// Short-circuits before calling `edit_status_rank` when the status section is read-only (AUD-134)
-/// so unrelated `last_error` notices, history, `generation`, and `dirty` remain strictly untouched.
-/// The underlying `Session::edit_status_rank` defense remains intact for direct callers.
-///
-/// Returns:
-/// - `Ok(true)` when a change was committed (exactly 1 Undo history entry).
-/// - `Ok(false)` when read-only, clamped, same-value, or unset-decrement produced no edit.
-pub fn apply_status_rank_command(
-    ws: &mut SheetWorkspace,
-    field: StatusField,
-    cmd: StatusRankCommand,
-) -> Result<bool, AppError> {
-    if !ws.is_status_editable() {
-        return Ok(false);
-    }
-    let current = ws.session().status_rank(field);
-    let Some(next) = resolve_status_rank_command(current, cmd) else {
-        return Ok(false);
-    };
-    ws.edit_status_rank(field, next)?;
-    Ok(true)
-}
-
-/// Applies a direct bar click through [`SheetWorkspace::edit_status_rank`].
+/// Applies a dropdown selection through [`SheetWorkspace::edit_status_rank`].
 ///
 /// Short-circuits without touching `edit_status_rank` (or `last_error`) when the status section
-/// is read-only (AUD-134) or when the clicked rank already matches the current value.
-pub fn apply_status_rank_click(
+/// is read-only (AUD-134) or when the selected rank already matches the current value (preventing
+/// duplicate Undo history entries).
+pub fn apply_status_rank_selection(
     ws: &mut SheetWorkspace,
     field: StatusField,
     rank: StatusRank,
@@ -215,8 +172,7 @@ mod tests {
     use super::*;
     use crate::g3c_skills::SkillTabState;
     use crate::theme::ThemePalette;
-    use crate::{shell_keybindings, theme};
-    use gpui_kit::Keystroke;
+    use crate::theme;
     use sheet_app::{ProcessSaveGate, Session, ThemeMode};
     use sheet_core::{DEFAULT_MINIMAL_WEBP_ICON, NewSheetInputs};
 
@@ -274,95 +230,54 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn tab2_01_status_bar_model_keyboard_bounds_unset_readonly_and_invariance() {
-        // 1. All 6 fields x all 6 ranks: exact lit_count, single selected cell, badge & ARIA.
+    fn tab2_01_status_dropdown_model_unset_readonly_layout_and_invariance() {
+        // 1. All 6 fields x all 6 ranks: exact index, display text, and ARIA labels.
         for field in StatusField::ALL {
             for (rank_idx, &rank) in STATUS_RANKS.iter().enumerate() {
                 let model = build_status_row_model(field, Some(rank), true);
-                assert_eq!(model.lit_count, rank_idx + 1);
-                assert_eq!(model.rank_badge_text, rank.as_str());
-                assert!(model.aria_group_label.contains(model.label));
-                assert!(model.aria_group_label.contains(rank.as_str()));
-                assert!(model.aria_group_label.contains("編集可"));
-                for (i, cell) in model.cells.iter().enumerate() {
-                    assert_eq!(cell.rank, STATUS_RANKS[i]);
-                    assert_eq!(cell.lit, i <= rank_idx);
-                    assert_eq!(cell.selected, i == rank_idx);
-                }
+                assert_eq!(model.selected_index, Some(rank_idx));
+                assert_eq!(status_rank_index(rank), rank_idx);
+                assert_eq!(model.display_text, rank.as_str());
+                assert!(model.aria_label.contains(model.label));
+                assert!(model.aria_label.contains(rank.as_str()));
+                assert!(model.aria_label.contains("編集可"));
+                assert!(model.aria_description.contains("ドロップダウン"));
             }
         }
 
-        // 2. Unset / invalid (`None`): NEVER rounded to E.
-        let unset = build_status_row_model(StatusField::Strength, None, true);
-        assert_eq!(unset.lit_count, 0);
-        assert_eq!(unset.rank_badge_text, "未設定");
-        assert!(unset.aria_group_label.contains("未設定"));
-        assert!(unset.cells.iter().all(|c| !c.lit && !c.selected));
-        assert_eq!(
-            resolve_status_rank_command(None, StatusRankCommand::Decrement),
-            None
-        );
-        assert_eq!(
-            resolve_status_rank_command(None, StatusRankCommand::Increment),
-            Some(StatusRank::E)
-        );
-        assert_eq!(
-            resolve_status_rank_command(None, StatusRankCommand::Min),
-            Some(StatusRank::E)
-        );
-        assert_eq!(
-            resolve_status_rank_command(None, StatusRankCommand::Max),
-            Some(StatusRank::S)
-        );
-
-        // 3. Layout breakpoint policy.
-        assert_eq!(select_status_layout_mode(1280.0), StatusLayoutMode::Wide);
-        assert_eq!(select_status_layout_mode(600.0), StatusLayoutMode::Wide);
-        assert_eq!(select_status_layout_mode(599.0), StatusLayoutMode::Narrow);
-
-        // 4. Scoped keybindings (`StatusRow` only; no collision with global/Tab 3/Tab 4 contexts).
-        let bindings = shell_keybindings();
-        for (key, action_name) in [
-            ("left", "g1_shell::StatusRankDecrement"),
-            ("right", "g1_shell::StatusRankIncrement"),
-            ("home", "g1_shell::StatusRankMin"),
-            ("end", "g1_shell::StatusRankMax"),
-        ] {
-            let matches: Vec<_> = bindings
-                .iter()
-                .filter(|b| {
-                    b.keystrokes().len() == 1
-                        && b.keystrokes()[0].inner() == &Keystroke::parse(key).unwrap()
-                        && b.action().name() == action_name
-                })
-                .collect();
-            assert_eq!(
-                matches.len(),
-                1,
-                "expected 1 binding for {key} -> {action_name}"
-            );
-            assert_eq!(
-                matches[0].predicate().map(|p| p.to_string()).as_deref(),
-                Some("StatusRow"),
-                "{key} must be scoped strictly to StatusRow"
-            );
+        // 2. SelectItem trait contract preserves E..S order.
+        let items: Vec<StatusRankSelectItem> = STATUS_RANKS
+            .into_iter()
+            .map(|rank| StatusRankSelectItem { rank })
+            .collect();
+        for (i, item) in items.iter().enumerate() {
+            assert_eq!(item.title().as_ref(), STATUS_RANKS[i].as_str());
+            assert_eq!(item.value(), &STATUS_RANKS[i]);
         }
+        let _vec = status_rank_select_items();
 
-        // 5. Distinct theme tokens (focus_ring != accent; track != accent) across all 3 themes.
+        // 3. Unset / invalid (`None`): NEVER rounded to E.
+        let unset = build_status_row_model(StatusField::Strength, None, true);
+        assert_eq!(unset.selected_index, None);
+        assert_eq!(unset.display_text, "未設定");
+        assert!(unset.aria_label.contains("未設定"));
+
+        // 4. Layout breakpoint policy (540px keeps horizontal label+dropdown; <420px stacks).
+        assert_eq!(select_status_layout_mode(1280.0), StatusLayoutMode::Wide);
+        assert_eq!(select_status_layout_mode(540.0), StatusLayoutMode::Wide);
+        assert_eq!(select_status_layout_mode(420.0), StatusLayoutMode::Wide);
+        assert_eq!(select_status_layout_mode(419.0), StatusLayoutMode::Narrow);
+
+        // 5. Distinct theme tokens across Light / Dark / HighContrast.
         for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::HighContrast] {
             let pal = ThemePalette::for_theme(mode);
-            assert_ne!(
-                pal.focus_ring, pal.accent,
-                "{mode:?}: focus_ring must differ from selection accent"
-            );
-            assert_ne!(
-                pal.status_track_bg, pal.accent,
-                "{mode:?}: unlit track must differ from lit accent"
-            );
+            assert_ne!(pal.focus_ring, pal.accent);
+            assert_ne!(pal.foreground, pal.inner_bg);
+            assert_ne!(pal.border, pal.card_bg);
         }
         let _ = theme::StatusTone::Normal;
 
-        // 6. Session keyboard/click semantics, clamping, same-rank no-op, Undo/Redo, recovery round-trip,
+        // 6. Session dropdown selection semantics: same-value no-op, Undo/Redo, recovery round-trip,
         //    and uncommitted Tab 3 skill draft preservation.
         let html = build_html(false, "C");
         let mut ws = SheetWorkspace::open_bytes(
@@ -371,99 +286,35 @@ mod tests {
             ProcessSaveGate::new(),
         )
         .expect("open workspace");
-        let mut skill_tab = SkillTabState::new().expect("skill catalog");
-        skill_tab.select_slot(0, &ws);
         let gen0 = ws.generation();
         assert_eq!(
             ws.session().status_rank(StatusField::Strength),
             Some(StatusRank::C)
         );
 
-        // Same rank click -> no-op.
-        ws.edit_status_rank(StatusField::Strength, StatusRank::C)
-            .expect("same rank no-op");
+        // Same rank selection -> no-op (zero Undo entry, unchanged generation).
+        assert!(!apply_status_rank_selection(&mut ws, StatusField::Strength, StatusRank::C).unwrap());
         assert_eq!(ws.generation(), gen0);
         assert!(ws.session().peek_undo_skill_slot_uids().is_none());
 
-        // Increment -> B (1 entry), Max -> S (2nd entry), Max clamp -> no-op.
-        assert!(
-            apply_status_rank_command(&mut ws, StatusField::Strength, StatusRankCommand::Increment)
-                .unwrap()
-        );
-        assert_eq!(
-            ws.session().status_rank(StatusField::Strength),
-            Some(StatusRank::B)
-        );
+        // C -> B -> S -> E.
+        assert!(apply_status_rank_selection(&mut ws, StatusField::Strength, StatusRank::B).unwrap());
         let gen_b = ws.generation();
-        assert!(
-            apply_status_rank_command(&mut ws, StatusField::Strength, StatusRankCommand::Max)
-                .unwrap()
-        );
-        assert_eq!(
-            ws.session().status_rank(StatusField::Strength),
-            Some(StatusRank::S)
-        );
-        let gen_s = ws.generation();
-        assert!(
-            !apply_status_rank_command(
-                &mut ws,
-                StatusField::Strength,
-                StatusRankCommand::Increment
-            )
-            .unwrap()
-        );
-        assert!(
-            !apply_status_rank_command(&mut ws, StatusField::Strength, StatusRankCommand::Max)
-                .unwrap()
-        );
-        assert_eq!(ws.generation(), gen_s);
+        assert!(apply_status_rank_selection(&mut ws, StatusField::Strength, StatusRank::S).unwrap());
+        assert!(apply_status_rank_selection(&mut ws, StatusField::Strength, StatusRank::E).unwrap());
+        assert!(!apply_status_rank_selection(&mut ws, StatusField::Strength, StatusRank::E).unwrap());
+        assert_eq!(ws.session().status_rank(StatusField::Strength), Some(StatusRank::E));
 
-        // Min -> E, Decrement clamp -> no-op.
-        assert!(
-            apply_status_rank_command(&mut ws, StatusField::Strength, StatusRankCommand::Min)
-                .unwrap()
-        );
-        assert_eq!(
-            ws.session().status_rank(StatusField::Strength),
-            Some(StatusRank::E)
-        );
-        let gen_e = ws.generation();
-        assert!(
-            !apply_status_rank_command(
-                &mut ws,
-                StatusField::Strength,
-                StatusRankCommand::Decrement
-            )
-            .unwrap()
-        );
-        assert!(
-            !apply_status_rank_command(&mut ws, StatusField::Strength, StatusRankCommand::Min)
-                .unwrap()
-        );
-        assert_eq!(ws.generation(), gen_e);
-
-        // Undo step by step: E -> S -> B -> C.
+        // Undo step by step: E -> S -> B -> C; Redo -> B.
         assert!(ws.undo().unwrap());
-        assert_eq!(
-            ws.session().status_rank(StatusField::Strength),
-            Some(StatusRank::S)
-        );
+        assert_eq!(ws.session().status_rank(StatusField::Strength), Some(StatusRank::S));
         assert!(ws.undo().unwrap());
-        assert_eq!(
-            ws.session().status_rank(StatusField::Strength),
-            Some(StatusRank::B)
-        );
+        assert_eq!(ws.session().status_rank(StatusField::Strength), Some(StatusRank::B));
         assert!(ws.undo().unwrap());
-        assert_eq!(
-            ws.session().status_rank(StatusField::Strength),
-            Some(StatusRank::C)
-        );
+        assert_eq!(ws.session().status_rank(StatusField::Strength), Some(StatusRank::C));
         assert!(ws.session().peek_undo_skill_slot_uids().is_none());
         assert!(ws.redo().unwrap());
-        assert_eq!(
-            ws.session().status_rank(StatusField::Strength),
-            Some(StatusRank::B)
-        );
+        assert_eq!(ws.session().status_rank(StatusField::Strength), Some(StatusRank::B));
         assert_ne!(gen_b, gen0);
 
         // Uncommitted Tab 3 skill buffer survives Tab 2 status edits.
@@ -474,18 +325,10 @@ mod tests {
         )
         .expect("open ws");
         let mut st = SkillTabState::new().expect("skill catalog");
-        // Seed one original skill edit by opening blank vacant slot index 0.
         st.select_slot(0, &ws_uncomm);
-        st.update_detail_draft(
-            0,
-            "未反映名".to_owned(),
-            "未反映説明".to_owned(),
-            &ws_uncomm,
-        );
+        st.update_detail_draft(0, "未反映名".to_owned(), "未反映説明".to_owned(), &ws_uncomm);
         assert!(st.has_uncommitted_drafts());
-        ws_uncomm
-            .edit_status_rank(StatusField::Luck, StatusRank::A)
-            .expect("edit luck");
+        assert!(apply_status_rank_selection(&mut ws_uncomm, StatusField::Luck, StatusRank::A).unwrap());
         st.reconcile_with_workspace(&ws_uncomm);
         assert!(
             st.has_uncommitted_drafts(),
@@ -508,44 +351,6 @@ mod tests {
             restored.session().status_rank(StatusField::Strength),
             Some(StatusRank::B)
         );
-
-        // 7. Read-only status section rejects both mouse and keyboard with zero mutation.
-        let ro_html = build_html(true, "C");
-        let mut ro_ws =
-            SheetWorkspace::open_bytes("tab2-ro.html".to_owned(), ro_html, ProcessSaveGate::new())
-                .expect("open ro");
-        let ro_gen = ro_ws.generation();
-        assert!(!ro_ws.is_status_editable());
-        let ro_model = build_status_row_model(
-            StatusField::Strength,
-            ro_ws.session().status_rank(StatusField::Strength),
-            false,
-        );
-        assert!(ro_model.aria_group_label.contains("読取専用"));
-        assert!(
-            ro_ws
-                .edit_status_rank(StatusField::Strength, StatusRank::S)
-                .is_err()
-        );
-        assert!(
-            !apply_status_rank_command(
-                &mut ro_ws,
-                StatusField::Strength,
-                StatusRankCommand::Increment
-            )
-            .expect("readonly command short-circuits")
-        );
-        assert!(
-            !apply_status_rank_command(
-                &mut ro_ws,
-                StatusField::Strength,
-                StatusRankCommand::Decrement
-            )
-            .expect("readonly command short-circuits")
-        );
-        assert_eq!(ro_ws.generation(), ro_gen);
-        assert!(ro_ws.session().peek_undo_skill_slot_uids().is_none());
-        assert!(!ro_ws.dirty());
     }
 
     #[::core::prelude::v1::test]
@@ -573,14 +378,8 @@ mod tests {
         let gen0 = ws.generation();
         let rank0 = ws.session().status_rank(StatusField::Strength);
 
-        assert!(!apply_status_rank_click(&mut ws, StatusField::Strength, StatusRank::S).unwrap());
-        for cmd in [
-            StatusRankCommand::Decrement,
-            StatusRankCommand::Increment,
-            StatusRankCommand::Min,
-            StatusRankCommand::Max,
-        ] {
-            assert!(!apply_status_rank_command(&mut ws, StatusField::Strength, cmd).unwrap());
+        for rank in STATUS_RANKS {
+            assert!(!apply_status_rank_selection(&mut ws, StatusField::Strength, rank).unwrap());
         }
         assert_eq!(ws.session().status_rank(StatusField::Strength), rank0);
         assert_eq!(ws.generation(), gen0);
@@ -590,7 +389,7 @@ mod tests {
         assert_eq!(
             ws.last_error(),
             Some(&seeded_err),
-            "read-only status click/keys must not alter unrelated last_error"
+            "read-only status selection must not alter unrelated last_error"
         );
 
         // Verify read-only ARIA metadata carries exact reason.
@@ -601,14 +400,11 @@ mod tests {
             Some(ro_reason),
         );
         assert!(!model.editable);
-        assert!(model.aria_group_label.contains("読取専用"));
-        assert_eq!(model.aria_group_description, ro_reason);
+        assert!(model.aria_label.contains("読取専用"));
+        assert_eq!(model.aria_description, ro_reason);
 
         // Direct Session / Workspace edit defense MUST remain intact.
-        assert!(
-            ws.edit_status_rank(StatusField::Strength, StatusRank::S)
-                .is_err()
-        );
+        assert!(ws.edit_status_rank(StatusField::Strength, StatusRank::S).is_err());
         assert_eq!(ws.session().status_rank(StatusField::Strength), rank0);
         assert!(!ws.dirty());
 

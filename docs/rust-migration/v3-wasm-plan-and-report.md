@@ -241,7 +241,7 @@ Wasm 監査スクリプトの独立確認結果は、既存自己試験 `5/5`・
 | **キャッシュ命中復帰（`466f4f2`、#59 / #60）** | **約 `4m56s`** | **約 `6m33s`** | 導入前比約 **67.9%** / **61.2%** 短縮 | 両依存キャッシュ命中・完了維持 |
 | **継続命中（`5212645`、#61 / #62）** | **約 `5m27s`** | **約 `6m07s`** | 導入前比約 **64.5%** / **63.8%** 短縮 | 両依存キャッシュ命中・完了維持 |
 | **継続命中（`f0d04e3`、#63 / #64）** | **約 `5m52s`** | **約 `4m19s`** | 導入前比約 **61.8%** / **74.4%** 短縮 | 両依存キャッシュ命中・**完了維持**（`a9cb346`・`b66f160` #65/#66・`a6d84a9`・`758220b` #67/#68・**`991891b` #69/#70［両キャッシュ命中］** は `Cargo.lock` 無変更） |
-| **R4-G3d 依存パッチ後（`782b47a`）** | push 後 CI 待ち | push 後 CI 待ち | — | `RUSTSEC-2026-0751`/`0752` 対応で `Cargo.lock` 更新（`zbus 5.19.3/6.12.0`、`zgvariant 2.1.0`）のため初回キャッシュ更新が見込まれる。ローカル 3 ブラウザ検証は Chrome 17（`723 ms`）・Edge 17（`638 ms`）・Firefox 16（`1,477 ms`）合格・`g3d_02` 全 Tab 1〜4 バイト/SHA 一致 |
+| **R4-G3d 依存パッチ後（`782b47a`、`4e0db0e`、#71 / #72）** | 約 **`16m03s`** | 約 **`12m27s`** | — | `RUSTSEC-2026-0751`/`0752` 対応の `Cargo.lock` 更新（`zbus 5.19.3/6.12.0`、`zgvariant 2.1.0`）に伴う正当な両キャッシュ不命中・新キャッシュ保存成功（Chrome 17/17・Edge 17/17・Firefox 16/16 合格、`4e0db0e` 独立監査確認済み）。`7ac582e`（`AUD-130`〜`132` 補完）はロック無変更のため次回 CI 起動待ち |
 
 #### 必須試験 ID の更新手順（AUD-102）
 
@@ -380,7 +380,7 @@ Wasm 監査スクリプトの独立確認結果は、既存自己試験 `5/5`・
 | **共通試験（`sheet-core`・`sheet-app` 純粋ロジック）** | 全 9 区画＋`nameReading` 解析・局所パッチ、重複キー、319 件合成回帰、3 カタログ、展開前画像上限、AI Markdown v2、新規シート生成、`SSSE-DRAFT-2` 往復、`NR-01`〜`NR-08` | Windows CI 常時実行（`rust-product-verify`）＋`wasm32-unknown-unknown` コンパイル検査（`wasm-prototype-verify`、非公開） |
 | **Windows 固有試験** | 実 NTFS 原本保護（ハードリンク・ジャンクション・共有ロック・制限付き DACL）、`ReplaceFileW` 部分失敗・`SaveUncertain`、2 世代ファイル復旧と子プロセス異常終了、HKCU 読取移行、非モーダル比較別窓実二窓、単一 EXE 隔離起動・PE/DLL 検査・変異試験 | Windows CI（`rust-product-verify`）＋ローカル Windows 11 x64 実機（実窓・物理 IME・3 倍率×3 テーマ目視・オフライン隔離） |
 | **Web 固有試験** | GitHub Pages サブパス配信、COOP/COEP なし、厳格 CSP、Chrome/Edge（WebGPU）・Firefox（WebGL2）起動、外部通信 0・サーバー送信 0、XSS 非発火、Canvas WebP 品質 90 生成、インライン 3 ペイン比較、`localStorage` 復旧控え作成/消去/容量超過、初回転送サイズ・物理日本語 IME | 非公開 Wasm CI（コンパイル・静的構成検証）＋自動ブラウザ検証スクリプト＋デスクトップブラウザ実機手動試験 |
-| **Windows↔Web 往復一致試験** | 同一合成シートを Windows→Web→Windows および Web→Windows→Web で往復編集し、未編集区間・未知キー・改行混在・`nameReading`・読取専用区画の完全一致を照合（`NR-08` を G3〜G5 で全 9 区画へ拡張） | `cargo test`（`nr_08`）＋ブラウザ検証スクリプトによる SHA-256 突き合わせ |
+| **Windows↔Web 往復一致試験** | 同一合成シートを Windows→Web→Windows および Web→Windows→Web で往復編集し、未編集区間・未知キー・改行混在・`nameReading`・読取専用区画の完全一致を照合（`NR-08` を G3〜G5 で全 9 区画へ拡張）。**`AUD-130` 検証範囲区分**: (1) Windows 原生ファイル保存経路、(2) Windows 上の portable メモリ経路（`open_bytes`/`render_draft_bytes`、`g3d_02`）、(3) `wasm32-unknown-unknown` コンパイル確認、(4) Chrome/Edge/Firefox 既存 Wasm 試作試験、(5) 将来の実ブラウザ上での全タブ統合操作（**未実施・Web 本格実装範囲**）を混同せず区別する | `cargo test`（`nr_08`・`g3d_02`）＋ブラウザ検証スクリプトによる SHA-256 突き合わせ（(5) は Web 本格実装時） |
 
 ### 7.2 GitHub Releases と GitHub Pages の同時公開・切戻し運用
 

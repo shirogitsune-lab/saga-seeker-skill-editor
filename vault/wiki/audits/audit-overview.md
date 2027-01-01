@@ -1,5 +1,5 @@
 ---
-title: "AUD-01〜129 全体台帳"
+title: "AUD-01〜132 全体台帳"
 type: concept
 status: active
 generated: 2026-12-26
@@ -15,9 +15,9 @@ sources:
     resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/135d070"
 ---
 
-# AUD-01〜129 全体台帳
+# AUD-01〜132 全体台帳
 
-確認日: 2027-01-01（R4-G2 `022bb07`・R4-G3a `139885d`・R4-G3b `5212645`・**R4-G3c 正式合格基点 `991891b38baf10509c448920de91988967f57bca`、`AUD-119`〜`129` 全件解決**・**`R4-G3d` ローカル検証完了 `b72d2d7`＋`782b47a`／CI・GPT 独立監査待ち**）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
+確認日: 2027-01-01（R4-G2 `022bb07`・R4-G3a `139885d`・R4-G3b `5212645`・R4-G3c `991891b`・**R4-G3d 自動統合検証合格／R4-G3 条件付き合格基点 `4e0db0eb996a24aec9a906aabf68d0a565a8b660`**［PR 検証 SHA `5f13f808`、CI #71 `53103522081` / #72 `53103525832` / #126 `53103525833`］・**`AUD-130`〜`132` 限定補完ローカル検証済み `7ac582e`／push 後 CI・GPT 独立再監査待ち**）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
 
 ## 監査フェーズ別サマリー
 
@@ -86,7 +86,10 @@ sources:
 | `AUD-127` | Knowledge Compiler 監査索引の同期（低・文書管理）: `vault/wiki/audits/index.md` 等の管理範囲・リンク表示が `AUD-118`（一部 `105`）のままだった差異 | `758220b`、`vault/{index.md,log.md}`・`vault/wiki/{index.md,audits/index.md,audits/audit-overview.md,testing/test-and-ci-matrix.md,roadmap/migration-status-and-r3-s1.md}` | **独立監査合格（`758220b`、CI #67 `52892496554` / #68 `52892503712`）** | `vault/wiki/audits/index.md` |
 | `AUD-128` | 同一 UID の種別/`is_pending` 変化と未反映入力の競合（中〜高・R4-G3c 阻止事項）: 保護置換 `Default -> Original`（同 UID）後の未反映編集を残した Undo、および Redo による編集不可種別遷移を `guard_undo/redo_for_uncommitted` が素通しし、再置換・読取専用表示と Session 乖離の恐れ | `2c0d960`・`991891b`、`rust/crates/sheet-app/src/{lib.rs,session.rs}`・`rust/crates/sheet-desktop/src/{g2_editor.rs,g3c_skills.rs,g3c_skills_view.rs}`・`scripts/verify_rust_test_results.py` | **正式合格（`991891b`、CI #69 `52895840221` / #70 `52895845778`・欠落否定 20/20 検出）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
 | `AUD-129` | 正本内部の工程状態の同期（低・文書管理）: `r4-g3-plan-and-matrix.md`（12/54/91/96 行目等）および関連 Vault ノートに残っていた旧基点・旧状態記述の同期 | `991891b`、`docs/HANDOFF.md`・`docs/rust-migration/{README.md,r4-g3-plan-and-matrix.md,v3-wasm-plan-and-report.md}`・`vault/` | **正式合格（`991891b`、Knowledge Compiler と正本整合確認済み）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
-| `782b47a` | `RUSTSEC-2026-0751`（`zgvariant 2.0.0`）・`RUSTSEC-2026-0752`（`zbus 5.19.2 / 6.10.0`）への最小限ロックファイルパッチ（`zbus 5.19.3 / 6.12.0`、`zgvariant 2.1.0`） | `782b47a`、`rust/Cargo.lock`・`experiments/wasm-gpui/Cargo.lock` | **ローカル検証済み（両ロック 0 脆弱性/5 警告、`cargo-deny` 合格、push 後 CI・GPT 独立監査待ち）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `782b47a` | `RUSTSEC-2026-0751`（`zgvariant 2.0.0`）・`RUSTSEC-2026-0752`（`zbus 5.19.2 / 6.10.0`）への最小限ロックファイルパッチ（`zbus 5.19.3 / 6.12.0`、`zgvariant 2.1.0`） | `782b47a`・`4e0db0e`、`rust/Cargo.lock`・`experiments/wasm-gpui/Cargo.lock` | **独立監査確認済み（`4e0db0e`、CI #71/#72 両ロック 0 脆弱性/5 警告、`cargo-deny` 合格）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-130` | Windows/Web 互換性の検証範囲明確化（中・R4-G3d）: `g3d_02` の比較経路と実ブラウザ全タブ統合の未実施境界を 5 層（1 Windows 原生ファイル保存 / 2 Windows 上 portable `open_bytes`/`render_draft_bytes` / 3 `wasm32` コンパイル / 4 3 ブラウザ試作試験 / 5 将来の実ブラウザ全タブ統合［未実施］）に明確分離 | `7ac582e`、`rust/crates/sheet-desktop/src/g3d_integration.rs`・`docs/rust-migration/{r4-g3-plan-and-matrix.md,v3-wasm-plan-and-report.md}`・`vault/` | **ローカル補完・検証済み（`7ac582e`、push 後 CI・GPT 独立再監査待ち）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-131` | 保存・再読込後の期待値照合補強（中・R4-G3d）: `g3d_01`・`g3d_02` に独立 `ExpectedCrossTabState` 照合ヘルパー（名前・読み仮名全文・プロフィール変更項目・ステータス値・性格 ID/件数/順序・スキル 7 枠の種別/ID/`skN` 重複なし/名前/説明/`Default` 型キー/未知・非 `skN` 保持）を 5 地点へ追加し、5 種単一項目改ざん否定試験を追加 | `7ac582e`、`rust/crates/sheet-desktop/src/g3d_integration.rs` | **ローカル補完・検証済み（`7ac582e`、Rust 144/144・実窓 13/13・変異 4/4 killed、push 後 CI・GPT 独立再監査待ち）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-132` | 正本の残存記述と試験説明の同期（低・文書管理）: `r4-g3-plan-and-matrix.md` 50 行目の旧見出し（`R4-G3d で実施予定（未実装・未承認）` → `R4-G4 以降（未承認・保留）`）および `g3d_03` 比較別窓コメントの実操作範囲整合 | `7ac582e`、`rust/crates/sheet-desktop/src/g3d_integration.rs`・`docs/rust-migration/r4-g3-plan-and-matrix.md` | **ローカル補完・検証済み（`7ac582e`、push 後 CI・GPT 独立再監査待ち）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
 
 ## 公開根拠が残る初期監査（AUD-01〜33）の要点
 

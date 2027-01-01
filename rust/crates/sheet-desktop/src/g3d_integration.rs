@@ -1,20 +1,30 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 shirogitsune-lab
 
-//! R4-G3d cross-phase integration, regression, and Windows/Web parity verification tests.
+//! R4-G3d cross-phase integration, regression, and Windows/portable-memory parity verification tests.
 //!
 //! Covers `T-G3-01`..`T-G3-11` integration seams across `R3`–`R4-G2` and `R4-G3a`/`G3b`/`G3c`:
 //! - `g3d_01`: Multi-section continuous editing (Tabs 1–4) on both legacy (no `nameReading`) and
 //!   modern (v3 `nameReading`) HTML with mixed CRLF/LF, unknown keys/attributes, non-`skN` AI IDs,
 //!   `OriginalNeedsIdRepair` + `AUD-72`, saved `Default` 2-step replacement, `Unknown` read-only
 //!   isolation, uncommitted-draft guards (`AUD-119`–`128`), simulated save failure retention,
-//!   8-stage `save_as` + original SHA-256 invariance, reload, and `SSSE-DRAFT-2` recovery round-trip.
-//! - `g3d_02`: Windows NTFS vs Web portable byte-for-byte & SHA-256 parity across ALL Tab 1–4
-//!   sections plus bidirectional round-trips (Windows -> Web -> Windows and Web -> Windows -> Web).
-//! - `g3d_03`: Windows real-window GUI-event cross-tab integration (`nameReading` below `name` visual
-//!   bounds, focus survival after mouse `tab_bar` clicks and unmounting Tab 3 catalog/replace panels,
-//!   cross-tab uncommitted draft survival, `CompareWindow` live sync & Undo/Redo + `AUD-128` hold,
-//!   `AUD-94` close/reopen lifecycle, and `AUD-95`/`123` IME close/tab guards).
+//!   8-stage `save_as` + original SHA-256 invariance, reload, `SSSE-DRAFT-2` recovery round-trip,
+//!   independent expected-value verification (`AUD-131`), and 5 negative-mutation checks.
+//! - `g3d_02` (`AUD-130` scope): Executed on Windows to compare (1) the Windows native file-save
+//!   path (`open_file` + `WindowsSaveOps::save_as`) against (2) the portable in-memory path
+//!   (`open_bytes` + `render_draft_bytes`) plus Windows -> portable -> Windows round-trips with
+//!   independent expected-value verification (`AUD-131`). Distinct from (3) `wasm32` compilation
+//!   checks, (4) Chrome/Edge/Firefox Wasm prototype checks, and (5) future full-tab live-browser
+//!   integration (unexecuted / Web production scope).
+//! - `g3d_03` (`AUD-132` scope): Windows real-window GUI-event cross-tab integration (`nameReading`
+//!   below `name` visual bounds, focus survival after mouse `tab_bar` clicks and unmounting Tab 3
+//!   catalog panel, Tab 4 keyboard add, cross-tab uncommitted draft survival + close block,
+//!   opening `CompareWindow` + verifying shared `Workspace` personality summary sync + programmatic
+//!   close cleanup, and `AUD-95`/`123` IME tab/close guards). `CompareWindow` reopen lifecycle is
+//!   covered by `aud_94_95_real_window_compare_lifecycle_and_ime_close_guard`, `CompareWindow`
+//!   `Ctrl+Z`/`Ctrl+Y` & `AUD-128` hold are covered by
+//!   `aud_125_126_real_window_protected_replace_gui_events_and_compare_undo`, and OS-native
+//!   human dialogs/close checks remain in `M-G3-02` (`未判定`).
 
 #[cfg(test)]
 mod tests {
@@ -231,6 +241,267 @@ mod tests {
         }
     }
 
+    /// Independent expected semantic state for `AUD-131` verification.
+    /// Constructed solely from known edit constants and bundled catalog lookups—never copied from
+    /// any rendered or edited test output.
+    struct ExpectedCrossTabState {
+        name: String,
+        name_reading: String,
+        profiles: Vec<(ProfileField, String)>,
+        statuses: Vec<(StatusField, StatusRank)>,
+        personality_ids: Vec<i64>,
+        skills: Vec<ExpectedSkill>,
+    }
+
+    enum ExpectedSkillId {
+        Exact(&'static str),
+        GeneratedPositiveSk,
+    }
+
+    struct ExpectedSkill {
+        kind: SkillKind,
+        id: ExpectedSkillId,
+        name: String,
+        description: String,
+        skill_type: Option<String>,
+        key: Option<String>,
+    }
+
+    impl ExpectedCrossTabState {
+        fn standard(with_other_features: bool) -> Self {
+            let def_cat = bundled_default_skill_catalog().expect("default skill catalog");
+            let def1 = def_cat.get_by_id("1").expect("default id 1");
+            let def4 = def_cat.get_by_id("4").expect("default id 4");
+            let p_cat = bundled_personality_catalog().expect("personality catalog");
+
+            let mut personality_ids = vec![p_cat.all()[0].id];
+            for rec in p_cat
+                .all()
+                .iter()
+                .filter(|k| k.keyword_type == "知恵" && k.karma == "美徳")
+                .take(2)
+            {
+                if !personality_ids.contains(&rec.id) {
+                    personality_ids.push(rec.id);
+                }
+            }
+            for rec in p_cat.all().iter().take(6) {
+                if personality_ids.len() >= 3 {
+                    break;
+                }
+                if !personality_ids.contains(&rec.id) {
+                    personality_ids.push(rec.id);
+                }
+            }
+            personality_ids.swap(0, 1);
+
+            let mut profiles = vec![
+                (
+                    ProfileField::BasicSettings,
+                    "1行目\r\n2行目 <script>alert(1)</script> & \"quote\" 'apos'".to_owned(),
+                ),
+                (ProfileField::Appearance, "銀髪・青眼・長文".repeat(12)),
+                (ProfileField::Background, "統合検証背景テキスト".to_owned()),
+                (ProfileField::SpeechStyle, "丁寧語".to_owned()),
+            ];
+            if with_other_features {
+                profiles.push((ProfileField::OtherFeatures, "Web往復追補 <>&".to_owned()));
+            }
+
+            let skills = vec![
+                ExpectedSkill {
+                    kind: SkillKind::Original,
+                    id: ExpectedSkillId::GeneratedPositiveSk,
+                    name: "保護置換後技".to_owned(),
+                    description: "置換後説明 <>&".to_owned(),
+                    skill_type: Some(String::new()),
+                    key: Some(String::new()),
+                },
+                ExpectedSkill {
+                    kind: SkillKind::Default,
+                    id: ExpectedSkillId::Exact("1"),
+                    name: def1.name.clone(),
+                    description: def1.description.clone(),
+                    skill_type: Some(def1.skill_type.clone()),
+                    key: Some(def1.key.clone()),
+                },
+                ExpectedSkill {
+                    kind: SkillKind::Original,
+                    id: ExpectedSkillId::Exact("ai_custom_alpha"),
+                    name: "独自AI技改".to_owned(),
+                    description: "AI説明 <tag>&\"ok\"".to_owned(),
+                    skill_type: Some(String::new()),
+                    key: Some(String::new()),
+                },
+                ExpectedSkill {
+                    kind: SkillKind::Original,
+                    id: ExpectedSkillId::GeneratedPositiveSk,
+                    name: "修復後スキル".to_owned(),
+                    description: "修復確認済み".to_owned(),
+                    skill_type: Some(String::new()),
+                    key: Some(String::new()),
+                },
+                ExpectedSkill {
+                    kind: SkillKind::Unknown,
+                    id: ExpectedSkillId::Exact("unk-1"),
+                    name: "不明種別技".to_owned(),
+                    description: "読取専用".to_owned(),
+                    skill_type: None,
+                    key: None,
+                },
+                ExpectedSkill {
+                    kind: SkillKind::Original,
+                    id: ExpectedSkillId::GeneratedPositiveSk,
+                    name: "派生オリジナル".to_owned(),
+                    description: "仮適用編集確定".to_owned(),
+                    skill_type: Some(String::new()),
+                    key: Some(String::new()),
+                },
+                ExpectedSkill {
+                    kind: SkillKind::Default,
+                    id: ExpectedSkillId::Exact("4"),
+                    name: def4.name.clone(),
+                    description: def4.description.clone(),
+                    skill_type: Some(def4.skill_type.clone()),
+                    key: Some(def4.key.clone()),
+                },
+            ];
+
+            Self {
+                name: "統合 試験キャラ <α>&\"'".to_owned(),
+                name_reading: format!("とうごう しけんきゃら {}", "あ".repeat(120)),
+                profiles,
+                statuses: vec![
+                    (StatusField::Strength, StatusRank::S),
+                    (StatusField::Intelligence, StatusRank::A),
+                    (StatusField::Agility, StatusRank::B),
+                    (StatusField::Luck, StatusRank::E),
+                ],
+                personality_ids,
+                skills,
+            }
+        }
+    }
+
+    fn is_positive_sk_id(id: &str) -> bool {
+        let Some(num) = id.strip_prefix("sk") else {
+            return false;
+        };
+        !num.is_empty()
+            && num.chars().all(|c| c.is_ascii_digit())
+            && num.parse::<u64>().is_ok_and(|v| v > 0)
+    }
+
+    fn assert_workspace_matches_expected(
+        ws: &SheetWorkspace,
+        expected: &ExpectedCrossTabState,
+        label: &str,
+    ) -> Result<(), String> {
+        let actual_name = ws.session().name_value().unwrap_or("");
+        if actual_name != expected.name {
+            return Err(format!(
+                "[{label}] name mismatch: got {actual_name:?}, expected {:?}",
+                expected.name
+            ));
+        }
+        let actual_reading = ws.session().name_reading_value().unwrap_or("");
+        if actual_reading != expected.name_reading {
+            return Err(format!(
+                "[{label}] nameReading mismatch: got len={}, expected len={}",
+                actual_reading.len(),
+                expected.name_reading.len()
+            ));
+        }
+        for (field, exp_val) in &expected.profiles {
+            let act_val = ws.session().profile_value(*field).unwrap_or("");
+            if act_val != exp_val {
+                return Err(format!(
+                    "[{label}] profile {field:?} mismatch: got {act_val:?}, expected {exp_val:?}"
+                ));
+            }
+        }
+        for (field, exp_rank) in &expected.statuses {
+            let act_rank = ws.session().status_rank(*field);
+            if act_rank != Some(*exp_rank) {
+                return Err(format!(
+                    "[{label}] status {field:?} mismatch: got {act_rank:?}, expected {exp_rank:?}"
+                ));
+            }
+        }
+        let actual_p_ids: Vec<i64> = ws.personalities().iter().map(|k| k.id).collect();
+        if actual_p_ids != expected.personality_ids {
+            return Err(format!(
+                "[{label}] personality IDs/order mismatch: got {actual_p_ids:?}, expected {:?}",
+                expected.personality_ids
+            ));
+        }
+        let skills = ws.skills();
+        if skills.len() != expected.skills.len() {
+            return Err(format!(
+                "[{label}] skill count mismatch: got {}, expected {}",
+                skills.len(),
+                expected.skills.len()
+            ));
+        }
+        let mut seen_ids = std::collections::BTreeSet::new();
+        for (idx, (act, exp)) in skills.iter().zip(expected.skills.iter()).enumerate() {
+            if act.kind != exp.kind {
+                return Err(format!(
+                    "[{label}] skill[{idx}] kind mismatch: got {:?}, expected {:?}",
+                    act.kind, exp.kind
+                ));
+            }
+            let act_id = act.id.as_deref().unwrap_or("");
+            match exp.id {
+                ExpectedSkillId::Exact(e) if act_id != e => {
+                    return Err(format!(
+                        "[{label}] skill[{idx}] id mismatch: got {act_id:?}, expected {e:?}"
+                    ));
+                }
+                ExpectedSkillId::GeneratedPositiveSk if !is_positive_sk_id(act_id) => {
+                    return Err(format!(
+                        "[{label}] skill[{idx}] expected positive skN id, got {act_id:?}"
+                    ));
+                }
+                _ => {}
+            }
+            if !act_id.is_empty() && !seen_ids.insert(act_id.to_owned()) {
+                return Err(format!(
+                    "[{label}] duplicate skill id {act_id:?} at index {idx}"
+                ));
+            }
+            if act.name.as_deref().unwrap_or("") != exp.name {
+                return Err(format!(
+                    "[{label}] skill[{idx}] name mismatch: got {:?}, expected {:?}",
+                    act.name, exp.name
+                ));
+            }
+            if act.description.as_deref().unwrap_or("") != exp.description {
+                return Err(format!(
+                    "[{label}] skill[{idx}] description mismatch: got {:?}, expected {:?}",
+                    act.description, exp.description
+                ));
+            }
+            if let Some(exp_type) = &exp.skill_type
+                && act.skill_type.as_deref().unwrap_or("") != exp_type
+            {
+                return Err(format!(
+                    "[{label}] skill[{idx}] type mismatch: got {:?}, expected {exp_type:?}",
+                    act.skill_type
+                ));
+            }
+            if let Some(exp_key) = &exp.key
+                && act.key.as_deref().unwrap_or("") != exp_key
+            {
+                return Err(format!(
+                    "[{label}] skill[{idx}] key mismatch: got {:?}, expected {exp_key:?}",
+                    act.key
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Runs the full cross-tab multi-section editing flow shared by `g3d_01` and `g3d_02`.
     fn apply_cross_tab_edits(
         ws: &mut SheetWorkspace,
@@ -416,9 +687,13 @@ mod tests {
 
             // By approved NR-01/NR-02 contract, both legacy (absent) and modern (present) sheets
             // allow editing/adding `nameReading` unless structurally malformed.
+            let expected = ExpectedCrossTabState::standard(false);
             assert!(ws.is_name_reading_editable(), "{label}");
             apply_cross_tab_edits(&mut ws, &mut p_tab, &mut s_tab, true);
             assert!(ws.dirty(), "{label}");
+            // Checkpoint 1: immediately after edits.
+            assert_workspace_matches_expected(&ws, &expected, &format!("{label}/after-edits"))
+                .unwrap();
 
             // Redo clearing after Undo + new edit.
             let name_after_edits = ws.session().name_value().unwrap().to_owned();
@@ -486,6 +761,13 @@ mod tests {
                 before_fail_bytes,
                 "{label}: SSSE-DRAFT-2 recovery must reproduce identical bytes"
             );
+            // Checkpoint 2: after SSSE-DRAFT-2 recovery.
+            assert_workspace_matches_expected(
+                &recovered_ws,
+                &expected,
+                &format!("{label}/after-recovery"),
+            )
+            .unwrap();
 
             // Save to a separate destination (8-stage NTFS save on Windows).
             let dest_path = dir.join(format!("{label}-saved.html"));
@@ -564,6 +846,81 @@ mod tests {
             assert_eq!(reloaded.skills().len(), 7, "{label}");
             assert_eq!(reloaded.skills()[2].id.as_deref(), Some("ai_custom_alpha"));
             assert_eq!(reloaded.skills()[4].kind, SkillKind::Unknown);
+            // Checkpoint 3: after Windows save_as reload (AUD-131).
+            assert_workspace_matches_expected(
+                &reloaded,
+                &expected,
+                &format!("{label}/after-save-reload"),
+            )
+            .unwrap();
+
+            // AUD-131 negative self-verification on isolated copies: deliberate single-field
+            // corruptions MUST all be detected by `assert_workspace_matches_expected`.
+            let saved_for_neg = std::fs::read(&dest_path).expect("read saved for negative checks");
+            {
+                let mut neg = SheetWorkspace::open_bytes(
+                    "neg-reading.html".to_owned(),
+                    saved_for_neg.clone(),
+                    ProcessSaveGate::new(),
+                )
+                .expect("open neg reading");
+                neg.edit_name_reading("誤った読み仮名").unwrap();
+                let err = assert_workspace_matches_expected(&neg, &expected, "neg-reading")
+                    .expect_err("reading tamper must fail");
+                assert!(err.contains("nameReading mismatch"), "got: {err}");
+            }
+            {
+                let mut neg = SheetWorkspace::open_bytes(
+                    "neg-status.html".to_owned(),
+                    saved_for_neg.clone(),
+                    ProcessSaveGate::new(),
+                )
+                .expect("open neg status");
+                neg.edit_status_rank(StatusField::Strength, StatusRank::E)
+                    .unwrap();
+                let err = assert_workspace_matches_expected(&neg, &expected, "neg-status")
+                    .expect_err("status tamper must fail");
+                assert!(err.contains("status Strength mismatch"), "got: {err}");
+            }
+            {
+                let mut neg = SheetWorkspace::open_bytes(
+                    "neg-p-order.html".to_owned(),
+                    saved_for_neg.clone(),
+                    ProcessSaveGate::new(),
+                )
+                .expect("open neg personality order");
+                let mut p_neg = PersonalityTabState::new().unwrap();
+                p_neg.select_slot(1);
+                p_neg.move_selected_up(&mut neg).unwrap();
+                let err = assert_workspace_matches_expected(&neg, &expected, "neg-p-order")
+                    .expect_err("personality order tamper must fail");
+                assert!(err.contains("personality IDs/order mismatch"), "got: {err}");
+            }
+            {
+                let mut neg = SheetWorkspace::open_bytes(
+                    "neg-skill-desc.html".to_owned(),
+                    saved_for_neg.clone(),
+                    ProcessSaveGate::new(),
+                )
+                .expect("open neg skill desc");
+                neg.edit_original_skill(2, "独自AI技改", "改ざん説明", false)
+                    .unwrap();
+                let err = assert_workspace_matches_expected(&neg, &expected, "neg-skill-desc")
+                    .expect_err("skill description tamper must fail");
+                assert!(err.contains("skill[2] description mismatch"), "got: {err}");
+            }
+            {
+                let mut neg = SheetWorkspace::open_bytes(
+                    "neg-skill-order.html".to_owned(),
+                    saved_for_neg,
+                    ProcessSaveGate::new(),
+                )
+                .expect("open neg skill order");
+                neg.reorder_skills(vec![1, 0, 2, 3, 4, 5, 6]).unwrap();
+                let err = assert_workspace_matches_expected(&neg, &expected, "neg-skill-order")
+                    .expect_err("skill order tamper must fail");
+                assert!(err.contains("skill[0]"), "got: {err}");
+            }
 
             // AUD-72: post-save Undo MUST reject reverting saved ID repair (guidance check).
             #[cfg(windows)]
@@ -649,7 +1006,15 @@ mod tests {
             let win_dest = dir.join(format!("{label}-win.html"));
             std::fs::write(&src_path, &src_bytes).expect("write src");
 
-            // Path A: Windows NTFS file open -> cross-tab edits -> atomic save_as.
+            // AUD-130: This test runs on Windows and compares:
+            //   (1) Windows native file-save path (`open_file` + `WindowsSaveOps::save_as`), vs.
+            //   (2) Portable in-memory path (`open_bytes` + `render_draft_bytes`).
+            // Distinct from (3) `wasm32` compilation checks, (4) Chrome/Edge/Firefox existing
+            // Wasm prototype checks, and (5) future full-tab live-browser integration (unexecuted).
+            let expected_base = ExpectedCrossTabState::standard(false);
+            let expected_roundtrip = ExpectedCrossTabState::standard(true);
+
+            // Path A: Windows native file open -> cross-tab edits -> atomic save_as.
             let mut win_ws = {
                 #[cfg(windows)]
                 {
@@ -690,7 +1055,7 @@ mod tests {
                 }
             };
 
-            // Path B: Web portable open_bytes -> identical edits -> render_draft_bytes.
+            // Path B: Portable in-memory open_bytes -> identical edits -> render_draft_bytes.
             let mut web_ws = SheetWorkspace::open_bytes(
                 format!("{label}-src.html"),
                 src_bytes,
@@ -700,24 +1065,49 @@ mod tests {
             let mut web_p = PersonalityTabState::new().unwrap();
             let mut web_s = SkillTabState::new().unwrap();
             apply_cross_tab_edits(&mut web_ws, &mut web_p, &mut web_s, true);
+            assert_workspace_matches_expected(
+                &win_ws,
+                &expected_base,
+                &format!("{label}/win-after-edits"),
+            )
+            .unwrap();
+            assert_workspace_matches_expected(
+                &web_ws,
+                &expected_base,
+                &format!("{label}/portable-after-edits"),
+            )
+            .unwrap();
             let web_bytes = web_ws.render_draft_bytes().expect("web render_draft_bytes");
 
             assert_eq!(
                 win_bytes.len(),
                 web_bytes.len(),
-                "{label}: byte length mismatch Windows vs Web"
+                "{label}: byte length mismatch Windows vs portable memory path"
             );
             assert_eq!(
                 sha256_bytes(&win_bytes),
                 sha256_bytes(&web_bytes),
-                "{label}: SHA-256 mismatch Windows vs Web"
+                "{label}: SHA-256 mismatch Windows vs portable memory path"
             );
             assert_eq!(
                 win_bytes, web_bytes,
-                "{label}: raw bytes must be 100% identical across Windows and Web"
+                "{label}: raw bytes must be 100% identical across Windows file-save and portable memory paths"
             );
+            // Checkpoint 4: reload portable memory output independently.
+            let portable_reloaded = SheetWorkspace::open_bytes(
+                format!("{label}-portable.html"),
+                web_bytes,
+                ProcessSaveGate::new(),
+            )
+            .expect("reload portable bytes");
+            assert_workspace_matches_expected(
+                &portable_reloaded,
+                &expected_base,
+                &format!("{label}/portable-reload"),
+            )
+            .unwrap();
 
-            // Bidirectional round-trip: Windows -> Web -> Windows.
+            // Bidirectional round-trip: Windows file -> portable memory -> Windows file.
             let mut web_hop = SheetWorkspace::open_bytes(
                 format!("{label}-win.html"),
                 win_bytes.clone(),
@@ -759,6 +1149,13 @@ mod tests {
             );
             assert_eq!(win_final.skills().len(), 7);
             assert_eq!(win_final.skills()[2].id.as_deref(), Some("ai_custom_alpha"));
+            // Checkpoint 5: after Windows -> portable -> Windows round-trip (AUD-131).
+            assert_workspace_matches_expected(
+                &win_final,
+                &expected_roundtrip,
+                &format!("{label}/roundtrip-final"),
+            )
+            .unwrap();
             let win_final_str = String::from_utf8(win_final.render_draft_bytes().unwrap()).unwrap();
             assert!(win_final_str.contains("\"xTopLevelUnknown\""));
             assert!(win_final_str.contains("data-extra=\"unk\""));
@@ -1026,8 +1423,11 @@ mod tests {
                     );
                 });
 
-                // 6. Real click `g2-detach-compare` -> verify CompareWindow syncs personality count,
-                //    OS-close & reopen CompareWindow (AUD-94), verify IME blocks close (AUD-95).
+                // 6. Real click `g2-detach-compare` -> verify CompareWindow opens and reflects
+                //    shared Workspace personality summary (reopen lifecycle is covered by
+                //    `aud_94_95_real_window_compare_lifecycle_and_ime_close_guard`, CompareWindow
+                //    Ctrl+Z/Ctrl+Y & AUD-128 hold by `aud_125_126_...`, and OS-native human
+                //    dialog/close checks by `M-G3-02` [`未判定`]).
                 let detach_b = view.read_with(cx, |v, _| {
                     v.test_shell_bounds
                         .borrow()

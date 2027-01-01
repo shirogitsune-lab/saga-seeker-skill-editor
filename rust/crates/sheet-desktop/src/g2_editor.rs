@@ -312,6 +312,17 @@ impl SheetWorkspace {
         !sheet.whole_sheet_read_only() && sheet.is_section_editable(SectionName::Status)
     }
 
+    pub fn status_readonly_reason(&self) -> Option<&'static str> {
+        let sheet = self.session.verified_baseline().sheet();
+        if sheet.whole_sheet_read_only() {
+            return Some("シート全体が読取専用のためステータスを編集できません。");
+        }
+        if !sheet.is_section_editable(SectionName::Status) {
+            return Some("ステータス区画は構造保護のため読取専用です。");
+        }
+        None
+    }
+
     pub fn is_personalities_editable(&self) -> bool {
         let sheet = self.session.verified_baseline().sheet();
         !sheet.whole_sheet_read_only() && sheet.is_section_editable(SectionName::Personalities)

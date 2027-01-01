@@ -79,6 +79,16 @@ pub fn build_status_row_model(
     current_rank: Option<StatusRank>,
     editable: bool,
 ) -> StatusRowModel {
+    build_status_row_model_with_reason(field, current_rank, editable, None)
+}
+
+/// Builds a [`StatusRowModel`] with an explicit read-only reason for UI & accessibility notices (AUD-134).
+pub fn build_status_row_model_with_reason(
+    field: StatusField,
+    current_rank: Option<StatusRank>,
+    editable: bool,
+    readonly_reason: Option<&str>,
+) -> StatusRowModel {
     let label = status_field_label(field);
     let lit_count = current_rank.map_or(0, StatusRank::active_count);
     let rank_badge_text = current_rank.map_or("未設定", StatusRank::as_str);
@@ -104,7 +114,9 @@ pub fn build_status_row_model(
     let aria_group_description = if editable {
         "左右キーで1段階変更、HomeでE、EndでS、クリックで直接変更".to_owned()
     } else {
-        "ステータス区画は読取専用のため変更できません".to_owned()
+        readonly_reason
+            .unwrap_or("ステータス区画は読取専用のため変更できません")
+            .to_owned()
     };
 
     StatusRowModel {
@@ -159,19 +171,19 @@ pub fn resolve_status_rank_command(
 
 /// Applies a keyboard [`StatusRankCommand`] through [`SheetWorkspace::edit_status_rank`].
 ///
+/// Short-circuits before calling `edit_status_rank` when the status section is read-only (AUD-134)
+/// so unrelated `last_error` notices, history, `generation`, and `dirty` remain strictly untouched.
+/// The underlying `Session::edit_status_rank` defense remains intact for direct callers.
+///
 /// Returns:
 /// - `Ok(true)` when a change was committed (exactly 1 Undo history entry).
-/// - `Ok(false)` when clamped/same-value/unset-decrement produced no change (0 history entries).
-/// - `Err(_)` when the status section is read-only (zero mutation to `Session`, history, or generation).
+/// - `Ok(false)` when read-only, clamped, same-value, or unset-decrement produced no edit.
 pub fn apply_status_rank_command(
     ws: &mut SheetWorkspace,
     field: StatusField,
     cmd: StatusRankCommand,
 ) -> Result<bool, AppError> {
     if !ws.is_status_editable() {
-        let probe_target = resolve_status_rank_command(ws.session().status_rank(field), cmd)
-            .unwrap_or(StatusRank::E);
-        ws.edit_status_rank(field, probe_target)?;
         return Ok(false);
     }
     let current = ws.session().status_rank(field);
@@ -179,6 +191,22 @@ pub fn apply_status_rank_command(
         return Ok(false);
     };
     ws.edit_status_rank(field, next)?;
+    Ok(true)
+}
+
+/// Applies a direct bar click through [`SheetWorkspace::edit_status_rank`].
+///
+/// Short-circuits without touching `edit_status_rank` (or `last_error`) when the status section
+/// is read-only (AUD-134) or when the clicked rank already matches the current value.
+pub fn apply_status_rank_click(
+    ws: &mut SheetWorkspace,
+    field: StatusField,
+    rank: StatusRank,
+) -> Result<bool, AppError> {
+    if !ws.is_status_editable() || ws.session().status_rank(field) == Some(rank) {
+        return Ok(false);
+    }
+    ws.edit_status_rank(field, rank)?;
     Ok(true)
 }
 
@@ -500,23 +528,93 @@ mod tests {
                 .is_err()
         );
         assert!(
-            apply_status_rank_command(
+            !apply_status_rank_command(
                 &mut ro_ws,
                 StatusField::Strength,
                 StatusRankCommand::Increment
             )
-            .is_err()
+            .expect("readonly command short-circuits")
         );
         assert!(
-            apply_status_rank_command(
+            !apply_status_rank_command(
                 &mut ro_ws,
                 StatusField::Strength,
                 StatusRankCommand::Decrement
             )
-            .is_err()
+            .expect("readonly command short-circuits")
         );
         assert_eq!(ro_ws.generation(), ro_gen);
         assert!(ro_ws.session().peek_undo_skill_slot_uids().is_none());
         assert!(!ro_ws.dirty());
+    }
+
+    #[::core::prelude::v1::test]
+    fn aud_134_readonly_status_blocks_edit_without_error_pollution_and_preserves_other_sections() {
+        let ro_html = build_html(true, "C");
+        let mut ws = SheetWorkspace::open_bytes(
+            "aud134-ro.html".to_owned(),
+            ro_html,
+            ProcessSaveGate::new(),
+        )
+        .expect("open status-only readonly sheet");
+        assert!(!ws.is_status_editable());
+        let ro_reason = ws
+            .status_readonly_reason()
+            .expect("status readonly reason must be present");
+        assert!(ro_reason.contains("読取専用"));
+        assert!(ws.is_name_editable());
+        assert!(ws.is_profile_editable());
+
+        // Pre-seed an unrelated error notice (Profile detached-compare abort) to confirm
+        // read-only status interactions NEVER overwrite or clear unrelated `last_error`.
+        let tok = ws.begin_open_detached_compare().expect("compare token");
+        ws.abort_open_detached_compare(tok, "テスト用の無関係エラー");
+        let seeded_err = ws.last_error().cloned().expect("seeded unrelated error");
+        let gen0 = ws.generation();
+        let rank0 = ws.session().status_rank(StatusField::Strength);
+
+        assert!(!apply_status_rank_click(&mut ws, StatusField::Strength, StatusRank::S).unwrap());
+        for cmd in [
+            StatusRankCommand::Decrement,
+            StatusRankCommand::Increment,
+            StatusRankCommand::Min,
+            StatusRankCommand::Max,
+        ] {
+            assert!(!apply_status_rank_command(&mut ws, StatusField::Strength, cmd).unwrap());
+        }
+        assert_eq!(ws.session().status_rank(StatusField::Strength), rank0);
+        assert_eq!(ws.generation(), gen0);
+        assert!(!ws.dirty());
+        assert!(ws.session().peek_undo_skill_slot_uids().is_none());
+        assert!(ws.session().peek_redo_skill_slot_uids().is_none());
+        assert_eq!(
+            ws.last_error(),
+            Some(&seeded_err),
+            "read-only status click/keys must not alter unrelated last_error"
+        );
+
+        // Verify read-only ARIA metadata carries exact reason.
+        let model = build_status_row_model_with_reason(
+            StatusField::Strength,
+            rank0,
+            false,
+            Some(ro_reason),
+        );
+        assert!(!model.editable);
+        assert!(model.aria_group_label.contains("読取専用"));
+        assert_eq!(model.aria_group_description, ro_reason);
+
+        // Direct Session / Workspace edit defense MUST remain intact.
+        assert!(
+            ws.edit_status_rank(StatusField::Strength, StatusRank::S)
+                .is_err()
+        );
+        assert_eq!(ws.session().status_rank(StatusField::Strength), rank0);
+        assert!(!ws.dirty());
+
+        // Other sections (Name, Profile) MUST remain editable on the same sheet.
+        ws.edit_name("他区画編集OK").unwrap();
+        assert_eq!(ws.session().name_value(), Some("他区画編集OK"));
+        assert!(ws.dirty());
     }
 }

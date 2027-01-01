@@ -28,8 +28,8 @@ use sheet_core::StatusField;
 
 use crate::g2_status::{
     STATUS_CELL_HEIGHT_PX, STATUS_EDITOR_MAX_WIDTH_PX, STATUS_RANKS, StatusLayoutMode,
-    StatusRankCommand, apply_status_rank_command, build_status_row_model,
-    select_status_layout_mode,
+    StatusRankCommand, apply_status_rank_click, apply_status_rank_command,
+    build_status_row_model_with_reason, select_status_layout_mode,
 };
 use crate::shell::TabId;
 use crate::theme::ThemePalette;
@@ -76,6 +76,11 @@ impl MainWindow {
             return;
         }
         if let Some(ws) = &self.workspace {
+            if !ws.read(cx).is_status_editable() {
+                // AUD-134: Short-circuit before edit path so read-only rows never touch
+                // edit_status_rank, history, generation, dirty, or unrelated last_error.
+                return;
+            }
             ws.update(cx, |w, cx| {
                 let _ = apply_status_rank_command(w, field, cmd);
                 cx.notify();
@@ -101,6 +106,7 @@ impl MainWindow {
 
         let w = ws.read(cx);
         let editable = w.is_status_editable();
+        let readonly_reason = w.status_readonly_reason();
         let hc = pal.high_contrast;
         let viewport_width = f32::from(window.viewport_size().width);
         let layout_mode = select_status_layout_mode(viewport_width);
@@ -120,7 +126,7 @@ impl MainWindow {
                     .child(Label::new(if editable {
                         "棒をクリック、または Tab で項目移動・← → で変更・Home / End で E / S"
                     } else {
-                        "ステータス区画は構造保護のため読取専用です"
+                        readonly_reason.unwrap_or("ステータス区画は構造保護のため読取専用です。")
                     })),
             )
             .when(!editable, |d| {
@@ -203,7 +209,8 @@ impl MainWindow {
 
         for (row_idx, field) in StatusField::ALL.into_iter().enumerate() {
             let current = w.session().status_rank(field);
-            let model = build_status_row_model(field, current, editable);
+            let model =
+                build_status_row_model_with_reason(field, current, editable, readonly_reason);
             #[cfg(test)]
             {
                 let selected_idx = model.cells.iter().position(|c| c.selected);
@@ -280,11 +287,21 @@ impl MainWindow {
                     format!("{}: 読取専用", model.label)
                 };
                 let aria_label = format!(
-                    "{} {}{}",
+                    "{} {}{}{}",
                     model.label,
                     rank.as_str(),
-                    if cell.selected { "（選択中）" } else { "" }
+                    if cell.selected { "（選択中）" } else { "" },
+                    if editable { "" } else { "（読取専用）" }
                 );
+                let cell_ro_desc = if editable {
+                    None
+                } else {
+                    Some(
+                        readonly_reason
+                            .unwrap_or("ステータス区画は構造保護のため読取専用です。")
+                            .to_owned(),
+                    )
+                };
 
                 // Encode rank state with bar height + fill + outline + selected cell frame (never color alone).
                 let bar_visual = if cell.selected {
@@ -332,8 +349,14 @@ impl MainWindow {
                     .when(editable && !cell.selected, |d| {
                         d.hover(|s| s.bg(pal.status_hover_bg).border_color(pal.border))
                     })
+                    // Note: gpui 0.3.0's StatefulInteractiveElement exposes role, accessibility_id,
+                    // aria_label, aria_description, aria_selected, aria_toggled, aria_value,
+                    // aria_position_in_set, and aria_size_of_set, but does NOT expose aria_disabled
+                    // or aria_readonly. Read-only state and reason are therefore conveyed through
+                    // aria_label and aria_description on both the row group and each bar cell (AUD-134).
                     .role(Role::RadioButton)
                     .aria_label(aria_label)
+                    .when_some(cell_ro_desc, |d, desc| d.aria_description(desc))
                     .aria_selected(cell.selected)
                     .aria_toggled(if cell.selected {
                         Toggled::True
@@ -349,10 +372,14 @@ impl MainWindow {
                         if this.is_any_input_composing(cx) {
                             return;
                         }
+                        // Always allow focusing for inspection & Tab traversal, even when read-only.
                         window.focus(&cell_focus, cx);
+                        if !editable {
+                            return;
+                        }
                         if let Some(ws) = &this.workspace {
                             ws.update(cx, |w, cx| {
-                                let _ = w.edit_status_rank(field, rank);
+                                let _ = apply_status_rank_click(w, field, rank);
                                 cx.notify();
                             });
                         }
@@ -1081,7 +1108,9 @@ mod tests {
                 }
                 maybe_capture_png("after-narrow-540x720-light.png", cx).await;
 
-                // 6. Read-only status sheet rejects real mouse click & keyboard with zero mutation.
+                // 6. Read-only status sheet rejects real mouse click & keyboard with zero mutation,
+                //    zero last_error pollution, preserves focus traversal, exposes a11y reason,
+                //    and keeps other sections editable (AUD-134).
                 main_win
                     .update(cx, |_, window, cx| {
                         view.update(cx, |v, cx| {
@@ -1098,27 +1127,80 @@ mod tests {
                     })
                     .unwrap();
                 pump(&main_win, cx).await;
-                let (ro_gen0, ro_cell) = view.read_with(cx, |v, cx| {
-                    (
-                        v.workspace.as_ref().unwrap().read(cx).generation(),
-                        v.test_status_bounds.borrow().row_cells[&(0, 5)],
-                    )
-                });
+                let (ro_gen0, ro_cell, ro_rank0, ro_err0, ro_rendered0) =
+                    view.read_with(cx, |v, cx| {
+                        let w = v.workspace.as_ref().unwrap().read(cx);
+                        let src = v.test_status_bounds.borrow();
+                        (
+                            w.generation(),
+                            src.row_cells[&(0, 5)],
+                            w.session().status_rank(StatusField::Strength),
+                            w.last_error().cloned(),
+                            src.rendered_rows[&0].clone(),
+                        )
+                    });
+                assert!(ro_err0.is_none());
+                assert!(!ro_rendered0.editable);
+                assert!(ro_rendered0.aria_group_label.contains("読取専用"));
+                assert!(ro_rendered0.aria_group_description.contains("読取専用"));
+
                 main_win
                     .update(cx, |_, window, cx| {
                         click_bounds(window, ro_cell, cx);
+                        send_key(window, "left", cx);
                         send_key(window, "right", cx);
-                        send_key(window, "end", cx);
                         send_key(window, "home", cx);
+                        send_key(window, "end", cx);
                     })
                     .unwrap();
                 pump(&main_win, cx).await;
-                let (ro_gen1, ro_dirty) = view.read_with(cx, |v, cx| {
-                    let w = v.workspace.as_ref().unwrap().read(cx);
-                    (w.generation(), w.dirty())
-                });
+                let (ro_gen1, ro_rank1, ro_dirty, ro_err1, ro_undo, ro_redo) =
+                    view.read_with(cx, |v, cx| {
+                        let w = v.workspace.as_ref().unwrap().read(cx);
+                        (
+                            w.generation(),
+                            w.session().status_rank(StatusField::Strength),
+                            w.dirty(),
+                            w.last_error().cloned(),
+                            w.session().peek_undo_skill_slot_uids().is_some(),
+                            w.session().peek_redo_skill_slot_uids().is_some(),
+                        )
+                    });
                 assert_eq!(ro_gen1, ro_gen0, "read-only status must ignore click & keys");
+                assert_eq!(ro_rank1, ro_rank0);
                 assert!(!ro_dirty);
+                assert!(!ro_undo);
+                assert!(!ro_redo);
+                assert!(
+                    ro_err1.is_none(),
+                    "AUD-134: read-only status click/keys must not populate last_error"
+                );
+
+                // Tab traversal MUST still work when status is read-only.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        send_key(window, "tab", cx);
+                    })
+                    .unwrap();
+                pump(&main_win, cx).await;
+                let ro_row1_focused = main_win
+                    .update(cx, |_, window, cx| {
+                        view.read(cx).status_row_focuses[1].is_focused(window)
+                    })
+                    .unwrap();
+                assert!(ro_row1_focused, "AUD-134: Tab must still traverse read-only rows");
+
+                // Another section (Name) MUST remain editable on the same status-only read-only sheet.
+                view.update(cx, |v, cx| {
+                    v.workspace.as_ref().unwrap().update(cx, |w, cx| {
+                        w.edit_name("読取専用ステータスでも名前編集可").unwrap();
+                        cx.notify();
+                    });
+                    assert_eq!(
+                        v.workspace.as_ref().unwrap().read(cx).session().name_value(),
+                        Some("読取専用ステータスでも名前編集可")
+                    );
+                });
 
                 println!(
                     "[R4-G3-TAB2] real-window Tab 2 wide/normal/narrow bounds + click + keyboard + Undo/Redo + readonly PASS"

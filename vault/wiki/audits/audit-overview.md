@@ -1,5 +1,5 @@
 ---
-title: "AUD-01〜132 全体台帳"
+title: "AUD-01〜136 全体台帳"
 type: concept
 status: active
 generated: 2026-12-26
@@ -15,9 +15,9 @@ sources:
     resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/135d070"
 ---
 
-# AUD-01〜132 全体台帳
+# AUD-01〜136 全体台帳
 
-確認日: 2027-01-01（R4-G2 `022bb07`・R4-G3a `139885d`・R4-G3b `5212645`・R4-G3c `991891b`・R4-G3d 自動統合検証合格／R4-G3 条件付き合格維持 `4e0db0e` → **`AUD-130`〜`132` 独立再監査合格 `3b935787185ee220eb1dcf5b44648a86e60af5d1`**［PR 検証 SHA `b5575066`、CI #73 `53107889565` / #74 `53107893743` / #127 `53107893712`］・Tab 2 改善 `fffa6f3` ローカル検証済み）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
+確認日: 2027-01-01（前回監査基点 `958b559775a4c598b9196da768c85ab04d2be25d`［CI #75 `53141609291` / #76 `53141613002` / #128 `53141612985` 全成功］・開発者実機報告 `fffa6f3`・`AUD-133`〜`136` 最終是正 `9c44a45`/`ae9588d`/`e92a792` ローカル検証済み［push 後 CI・独立再監査・`AUD-136` 追試待ち］）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
 
 ## 監査フェーズ別サマリー
 
@@ -90,6 +90,10 @@ sources:
 | `AUD-130` | Windows/Web 互換性の検証範囲明確化（中・R4-G3d）: `g3d_02` の比較経路と実ブラウザ全タブ統合の未実施境界を 5 層（1 Windows 原生ファイル保存 / 2 Windows 上 portable `open_bytes`/`render_draft_bytes` / 3 `wasm32` コンパイル / 4 3 ブラウザ試作試験 / 5 将来の実ブラウザ全タブ統合［未実施］）に明確分離 | `7ac582e`・`3b93578`、`rust/crates/sheet-desktop/src/g3d_integration.rs`・`docs/rust-migration/{r4-g3-plan-and-matrix.md,v3-wasm-plan-and-report.md}`・`vault/` | **独立再監査合格（`3b93578`、CI #73 `53107889565` / #74 `53107893743`）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
 | `AUD-131` | 保存・再読込後の期待値照合補強（中・R4-G3d）: `g3d_01`・`g3d_02` に独立 `ExpectedCrossTabState` 照合ヘルパー（名前・読み仮名全文・プロフィール変更項目・ステータス値・性格 ID/件数/順序・スキル 7 枠の種別/ID/`skN` 重複なし/名前/説明/`Default` 型キー/未知・非 `skN` 保持）を 5 地点へ追加し、5 種単一項目改ざん否定試験を追加 | `7ac582e`・`3b93578`、`rust/crates/sheet-desktop/src/g3d_integration.rs` | **独立再監査合格（`3b93578`、CI #73 `53107889565` / #74 `53107893743`・欠落否定 6/6）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
 | `AUD-132` | 正本の残存記述と試験説明の同期（低・文書管理）: `r4-g3-plan-and-matrix.md` 50 行目の旧見出し（`R4-G3d で実施予定（未実装・未承認）` → `R4-G4 以降（未承認・保留）`）および `g3d_03` 比較別窓コメントの実操作範囲整合 | `7ac582e`・`3b93578`、`rust/crates/sheet-desktop/src/g3d_integration.rs`・`docs/rust-migration/r4-g3-plan-and-matrix.md` | **独立再監査合格（`3b93578`、CI #73 `53107889565` / #74 `53107893743`）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-133` | `tab2_02` 実窓経路での `Ctrl+Y`（Redo）および再描画後行表示検証の補強 | `ae9588d`、`rust/crates/sheet-desktop/src/g2_status_view.rs` | **ローカル実装・検証済み（実窓 `2.12s`・CI スキップ時 `PASS` 非出力）。push 後 CI・独立再監査待ち（未クローズ）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-134` | 読取専用ステータス区画のマウス/キーボード操作早期遮断・エラー汚染防止・フォーカス/`gpui 0.3.0` 範囲内の a11y 通知維持 | `e92a792`、`rust/crates/sheet-desktop/src/{g2_editor.rs,g2_status.rs,g2_status_view.rs}`・`scripts/verify_rust_test_results.py` | **ローカル実装・検証済み（Rust **148/148**・自己試験 **94/94**・`aria_disabled`/`aria_readonly` は非公開のため `aria_label`/`aria_description` 使用）。push 後 CI・独立再監査待ち（未クローズ）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-135` | `R4-G4a` 思い出・ボイス・追加アイコンの `SSSE-DRAFT-2`・`rebuild_draft` 4 段階復旧契約の設計補強（現行 `session.rs` 固定長制約の反映） | 本 Commit #4、`docs/rust-migration/r4-g4-plan-and-matrix.md` | **設計補強のみ完了（`R4-G4a` 実装未承認・未着手・未クローズ）** | `docs/rust-migration/r4-g4-plan-and-matrix.md` |
+| `AUD-136` | Windows Release EXE の空コンソール（PE Subsystem `3`/`CUI`）と連動終了（最優先・R4-G3 正式合格阻止） | `9c44a45`、`rust/crates/sheet-desktop/src/{main.rs,lib.rs}`・`scripts/{collect_rust_binary_report.py,verify_rust_test_results.py}`・`.github/workflows/rust-product.yml` | **ローカル再現・修正・検証済み（Release PE=`2`・直接起動 `CHILD_COUNT=0`・終了保護実窓 `0.34s`・PE `--self-test` 4/4）。push 後 CI・独立再監査・開発者短時間追試待ち（未クローズ）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
 
 ## 公開根拠が残る初期監査（AUD-01〜33）の要点
 

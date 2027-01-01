@@ -2,7 +2,7 @@
 
 作成日: 2027-01-01（基点 `3b935787185ee220eb1dcf5b44648a86e60af5d1`、互換性基準 Python v2.3.0 `27b38bf9e85b216e183fd66ac2367c9b1ce6e4cd`）。
 
-> **承認境界（重要）**: **本書は計画・既存実装調査のみであり、`R4-G4`（Tab 5・Tab 6）の本格実装は未承認・未着手である。** 着手には、(1) 改善版 Tab 2 の開発者実機再確認、(2) `R4-G3` 正式合格（`M-G3-05`〜`08` 判定含む）、(3) 本詳細計画のレビュー、および (4) 開発者による明示的な着手承認を必要とする。R4-G5（保存・新規作成・Markdown プレビュー・画像切抜ダイアログ）、Web 本格実装、公開方針（案 A / 案 B）、非公開素材同梱も未承認・保留維持とする。
+> **承認境界（重要）**: **本書は計画・既存実装調査のみであり、`R4-G4`（Tab 5・Tab 6）の本格実装は未承認・未着手である。** **`AUD-135` に伴う設計補強は完了したが、実装合格・着手承認とは厳密に区別する。** 着手には、(1) `AUD-136` 修正版 Release の開発者短時間追試、(2) 独立再監査、(3) `R4-G3` 正式合格、および (4) 開発者による `R4-G4a` 着手承認を必要とする。R4-G5（保存・新規作成・Markdown プレビュー・画像切抜ダイアログ）、Web 本格実装、公開方針（案 A / 案 B）、非公開素材同梱も未承認・保留維持とする。
 
 ---
 
@@ -33,6 +33,23 @@
 | `sheet-core` | `CharacterSheet::memories()`、`MAX_MEMORIES`、`MemoryRecord`、`MemoryField`、`CharacterSheetDraft::{set_memory_field, set_memory_tags, move_memory, add_normal_memory, remove_memory, convert_placeholder_to_normal, replace_memory_with_placeholder, memory_count, memory_record}`、`patch_memory_json_object`、`build_patched_memory_li`、`build_new_memory_li`、`encode_memory_json` | `fill_placeholder_memories(&mut self, baseline)`（15 件まで空白保持枠を一括補充し、追加件数を返す薄い補助関数） |
 | `sheet-app` | `Session::{memories, edit_memory_field, move_memory}`、`SSSE-DRAFT-2` の基本思い出往復（既存 `memories` 分の範囲を確認済み） | `Session::{set_memory_tags, add_normal_memory, fill_placeholder_memories, remove_memory, convert_placeholder_to_normal, replace_memory_with_placeholder}` のコマンド追加、可変長思い出の `EditSnapshot`・`rebuild_draft`・`SSSE-DRAFT-2` 復旧往復の完全検証、一意な `memory_id` 生成シーム（テスト決定性確保） |
 | `sheet-desktop` | `TabId::Memories` 骨格、`ime_safe_textarea`、終了・切替未反映ガードの設計基盤（`AUD-119`〜`128`） | `g4b_memories.rs` / `g4b_memories_view.rs`: 非永続 `memory_uid` キー付き未反映バッファ（HTML/JSON/復旧形式無変更）、一覧＋5 項目フォーム＋タグ編集、6 枠境界バッジ（`[1〜6 表示枠]` / `[7〜15 JSONのみ]`）・プレースホルダー識別、`Alt+Up`/`Alt+Down`・`Delete`・IME 変換ロック・削除確認 |
+
+---
+
+## 2.3 `SSSE-DRAFT-2` 復旧・`rebuild_draft` 4 段階契約（`AUD-135` 設計補強）
+
+> **重要（現行実装制約の確認結果）**: 現行 `rust/crates/sheet-app/src/session.rs` の `apply_recovery_payload()` および `rebuild_draft()` は、**`memories.count` を必須キーとし、`memories_count != baseline.memories().len()` を拒否**する固定長制約を持つ。また、未知の復旧キーは原子的に拒否され、`voice` / `sub_icons` は `SSSE-DRAFT-2` へ未出力である。したがって **「任意キーを追加するだけ」では完了にならない**。`R4-G4a` 実装時は以下の 4 段階（読取・検証・適用・保存後 `rebuild_draft`）を一貫して更新する。
+
+| 段階 | 思い出（`memories`、0..=15 件） | ボイス（`voiceId`）・追加アイコン（`subIcons`、0..=8 件） |
+|---|---|---|
+| **1. 読取（export / parse）** | `memories.count=0..=15` および `memory.{idx}.*` を厳格読取。`tags.count`・各 `tag.{t_idx}` は JSON 文字列符号化（`|`・空文字・順序・重複を損なわず保持） | 任意セクションとして `voice.state=absent\|present`（`present` 時のみ `voice.id=<json_str>`）および `sub_icons.present=true\|false`＋`sub_icons.count=0..=8`＋`sub_icon.{idx}.{source_index,label,data_ref}` 相当を定義（**非永続 `sub_icon_uid` は HTML/JSON へ出さない**） |
+| **2. 検証（validate・割当前上限検査）** | 既存 `AUD-86` の割当前検査を維持し、`memories.count <= 15` かつ `<= kv.len()`、`tags.count <= kv.len()`、欠落・重複・不正値・範囲外・未知キーを全件原子的に拒否（検査の単純削除は禁止） | `sub_icons.count <= 8` かつ `<= kv.len()`、`label` の空白のみ/20 UTF-16 超拒否、重複キー・不正値・`voice.state` と `voice.id` 矛盾・未知キーを原子的に拒否。**旧形式（キー省略＝基準継承）と明示的な空/全削除（`memories.count=0`、`voice.state=absent`、`sub_icons.present=false`）を明確に区別** |
+| **3. 適用（apply・部分適用禁止）** | 一時 `CharacterSheetDraft` 上で追加・削除・空白保持枠変換・6↔7 横断並替・5 項目・タグ（ADR 0012 パイプ区切り／JSON 配列両対応）を再構成し、`render_and_verify()` 通過後にのみ実 `Session` を置換。失敗時は既存状態不変 | 一時 `CharacterSheetDraft` 上で `voice_id` / `sub_icons`（`source_index` 追従により同名でも並替・削除後の未知 JSON 属性を正しい画像に保持）を適用し、`AUD-74` 同時削除整合と読取専用隔離（未変更の読取専用区画が他区画復旧を妨げない）を検証した上で確定 |
+| **4. 保存後 `rebuild_draft`** | `EditSnapshot` の可変長 `memories` と新 `VerifiedBaseline` を照合し、`0→15→0` や `6↔7` を含む保存後 Undo/Redo・複数回保存・復旧往復を安全に再構築 | `EditSnapshot` の `voice`/`sub_icons` 状態と一時識別子（`sub_icon_uid`）を新 `VerifiedBaseline` に整合させて再構築し、保存後 Undo/Redo・同時削除の取消・復旧往復を保証 |
+
+**前後方互換契約（設計確定・未実装）**:
+- **新実装が旧 `SSSE-DRAFT-2` を読む場合**: `voice.*` / `sub_icons.*` キーが未指定なら **基準（`VerifiedBaseline`）の値を継承**し、明示的な空・全削除とは混同しない。既存の `memories.count` ありの旧 payload は引き続き読込可能とする。
+- **旧実装が新 `SSSE-DRAFT-2` を読む場合**: `memories.count` の基準件数不一致、または未知キー（`voice.*` / `sub_icons.*`）の検出により **部分適用せず安全に拒否**（fail-closed）される。
 
 ---
 
@@ -102,7 +119,7 @@
 | `T-G4-05` | 追加アイコン 正常/上限 | 0..=8 件表示・ラベル編集・並替・削除・未保存復元、9 件目拒否、20 UTF-16 境界（絵文字 2 単位）、空白のみ拒否、未知キー保持（`AUD-75`） | `sheet-core` / `sheet-app` / `sheet-desktop` | 未実施（未承認） |
 | `T-G4-06` | 同時削除整合（`AUD-74`） | `Session` 経由で `voiceId` と最後の `subIcons` を同時削除・Undo/Redo・保存後再読込・未編集バイト一致 | `sheet-app` | 未実施（未承認） |
 | `T-G4-07` | 読取専用隔離 | 思い出のみ／ボイスのみ／追加アイコンのみ読取専用時に他区画編集・復旧を妨げない | `sheet-app` / `sheet-desktop` | 未実施（未承認） |
-| `T-G4-08` | Undo/Redo・`SSSE-DRAFT-2` 復旧 | 可変長思い出・ボイス・追加アイコンの Undo/Redo、保存後 `rebuild_draft`、異常終了復旧往復、旧 `SSSE-DRAFT-2` 後方互換 | `sheet-app` | 未実施（未承認） |
+| `T-G4-08` | Undo/Redo・`SSSE-DRAFT-2` 復旧・`rebuild_draft`（`AUD-135`） | **思い出**: `0→15→0`、`6↔7` 横断、16 件拒否、空白保持枠、先頭 6 件 HTML＋JSON／7 件目以降 JSON、ADR 0012 パイプ区切り＋JSON 配列、タグ内 `|`・空文字・順序・重複、未編集バイト保持。<br>**ボイス・追加アイコン**: 未導入・未知 ID・解除、0〜8 件と 9 件拒否、同名でも並替・削除後に未知属性が正しい画像に残ること、最後のアイコン＋ボイスの同時削除（`AUD-74`）、読取専用隔離、保存後 Undo/Redo と復旧往復。<br>**互換/異常系**: 新実装での旧 `SSSE-DRAFT-2` 継承（未指定 vs 明示空/全削除）、旧実装での新形式安全拒否、上限/欠落/重複/不正値/未知キーの部分適用禁止 | `sheet-core` / `sheet-app` | 設計補強済み（**未実装・未承認**） |
 | `T-G4-09` | 未反映保護・IME・閉窓 | `memory_uid` / `subIcon` 未反映入力が他タブ切替・並替・Undo で消失せず終了/切替をガード。IME 変換中の入力欄維持・誤確定抑止 | `sheet-desktop`（実窓含む） | 未実施（未承認） |
 | `T-G4-10` | キーボード・スクロール | `Alt+Up`/`Down`、ボイス候補一覧のフラット `ScrollHandle` 実境界追従（`AUD-118` 準拠）、`Esc` 閉鎖、タブ復帰フォーカス | `sheet-desktop`（実窓含む） | 未実施（未承認） |
 | `T-G4-11` | U05 非公開境界 | 公開ビルド/CI/Git 追跡対象に非公開ボイス CSV・実画像・個人パスが混入しないこと | CI / 検査スクリプト | 未実施（未承認） |
@@ -115,6 +132,6 @@
 | ID | 論点 | 選択肢・提案 |
 |---|---|---|
 | `D-G4-1` | `R4-G4a` 着手承認 | `[要決裁]` 改善版 Tab 2 実機確認および `R4-G3` 正式合格後に `R4-G4a` から着手するか |
-| `D-G4-2` | `SSSE-DRAFT-2` 復旧控え拡張 | `[提案]` 既存の任意キー後方互換（`AUD-107` 方式）を踏襲し、旧 `SSSE-DRAFT-2` を読めるまま `memories`/`voice`/`sub_icons` の任意行を追加（非互換形式変更は避ける） |
+| `D-G4-2` | `SSSE-DRAFT-2` 復旧・`rebuild_draft` 契約（`AUD-135`） | `[提案・設計補強済み]` §2.3 の 4 段階契約を採用し、固定長 `memories.count` 制約を可変長 `0..=15` へ段階的に拡張する。任意キー追加だけで完了扱いせず、新→旧（未指定は基準継承／明示空・全削除と区別）および旧→新（fail-closed 安全拒否）、割当前上限検査・未知キー拒否・一時 `sub_icon_uid` 追従を `R4-G4a` で TDD 実装・必須試験登録する |
 | `D-G4-3` | Tab 6 画像追加・差替の時期 | `[提案]` `r2-ui-and-plan.md` どおり、`ImageCropDialog`・新規 WebP 符号化は `R4-G5` へ分離し、`R4-G4c` は既存サムネイル表示・用途編集・並替・削除・未保存復元に限定 |
 | `D-G4-4` | 非公開ボイス CSV（U05）の扱い | `[要決裁]` 配布版での同梱有無・任意配置仕様・権利確認は `R6` 前の個別承認とし、開発/CI 中は合成 CSV のみ使用 |

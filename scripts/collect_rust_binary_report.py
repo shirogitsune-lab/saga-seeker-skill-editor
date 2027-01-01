@@ -17,7 +17,117 @@ import re
 import struct
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+
+IMAGE_SUBSYSTEM_WINDOWS_GUI = 2
+IMAGE_SUBSYSTEM_WINDOWS_CUI = 3
+PE_SUBSYSTEM_NAMES: dict[int, str] = {
+    IMAGE_SUBSYSTEM_WINDOWS_GUI: "IMAGE_SUBSYSTEM_WINDOWS_GUI",
+    IMAGE_SUBSYSTEM_WINDOWS_CUI: "IMAGE_SUBSYSTEM_WINDOWS_CUI",
+}
+
+
+def parse_pe_subsystem(path: Path) -> tuple[int, str]:
+    """Parse Windows PE32+ Optional Header Subsystem field (offset opt+68) using pure stdlib."""
+    data = path.read_bytes()
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        raise ValueError(f"{path.name}: not a valid MZ/PE binary")
+    pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+    if pe_off + 24 + 70 > len(data) or data[pe_off : pe_off + 4] != b"PE\0\0":
+        raise ValueError(f"{path.name}: missing or truncated PE header")
+    opt_off = pe_off + 24
+    magic = struct.unpack_from("<H", data, opt_off)[0]
+    if magic != 0x20B:
+        raise ValueError(f"{path.name}: expected PE32+ (0x20b), got {magic:#x}")
+    subsystem = struct.unpack_from("<H", data, opt_off + 68)[0]
+    name = PE_SUBSYSTEM_NAMES.get(subsystem, f"UNKNOWN_SUBSYSTEM_{subsystem}")
+    return subsystem, name
+
+
+def validate_product_subsystem(
+    *, binary_name: str, subsystem: int, expected: int, profile_label: str
+) -> None:
+    if subsystem != expected:
+        actual_name = PE_SUBSYSTEM_NAMES.get(subsystem, f"UNKNOWN_{subsystem}")
+        expected_name = PE_SUBSYSTEM_NAMES.get(expected, f"UNKNOWN_{expected}")
+        raise ValueError(
+            f"{binary_name} ({profile_label}): expected PE Subsystem {expected} "
+            f"({expected_name}), got {subsystem} ({actual_name})"
+        )
+
+
+def _make_minimal_pe32plus(subsystem: int) -> bytes:
+    """Build a minimal valid PE32+ byte sequence for --self-test (zero imports)."""
+    pe_off = 0x40
+    opt_size = 0xF0
+    buf = bytearray(pe_off + 24 + opt_size)
+    buf[0:2] = b"MZ"
+    struct.pack_into("<I", buf, 0x3C, pe_off)
+    buf[pe_off : pe_off + 4] = b"PE\0\0"
+    struct.pack_into("<H", buf, pe_off + 6, 0)  # NumberOfSections
+    struct.pack_into("<H", buf, pe_off + 20, opt_size)  # SizeOfOptionalHeader
+    opt_off = pe_off + 24
+    struct.pack_into("<H", buf, opt_off, 0x20B)  # PE32+
+    struct.pack_into("<H", buf, opt_off + 68, subsystem)
+    return bytes(buf)
+
+
+def run_self_test() -> int:
+    with tempfile.TemporaryDirectory(prefix="pe-subsys-selftest-") as td:
+        base = Path(td)
+        gui_exe = base / "gui.exe"
+        cui_exe = base / "cui.exe"
+        gui_exe.write_bytes(_make_minimal_pe32plus(IMAGE_SUBSYSTEM_WINDOWS_GUI))
+        cui_exe.write_bytes(_make_minimal_pe32plus(IMAGE_SUBSYSTEM_WINDOWS_CUI))
+
+        # (a) release GUI passes
+        s_gui, n_gui = parse_pe_subsystem(gui_exe)
+        assert (s_gui, n_gui) == (2, "IMAGE_SUBSYSTEM_WINDOWS_GUI")
+        validate_product_subsystem(
+            binary_name="gui.exe",
+            subsystem=s_gui,
+            expected=IMAGE_SUBSYSTEM_WINDOWS_GUI,
+            profile_label="release",
+        )
+        # (b) release CUI rejected
+        s_cui, n_cui = parse_pe_subsystem(cui_exe)
+        assert (s_cui, n_cui) == (3, "IMAGE_SUBSYSTEM_WINDOWS_CUI")
+        try:
+            validate_product_subsystem(
+                binary_name="cui.exe",
+                subsystem=s_cui,
+                expected=IMAGE_SUBSYSTEM_WINDOWS_GUI,
+                profile_label="release",
+            )
+        except ValueError:
+            pass
+        else:
+            print("COLLECT_BINARY_REPORT_SELFTEST_FAILED: release CUI was accepted", file=sys.stderr)
+            return 1
+        # (c) debug CUI passes
+        validate_product_subsystem(
+            binary_name="cui.exe",
+            subsystem=s_cui,
+            expected=IMAGE_SUBSYSTEM_WINDOWS_CUI,
+            profile_label="debug",
+        )
+        # (d) debug GUI rejected
+        try:
+            validate_product_subsystem(
+                binary_name="gui.exe",
+                subsystem=s_gui,
+                expected=IMAGE_SUBSYSTEM_WINDOWS_CUI,
+                profile_label="debug",
+            )
+        except ValueError:
+            pass
+        else:
+            print("COLLECT_BINARY_REPORT_SELFTEST_FAILED: debug GUI was accepted", file=sys.stderr)
+            return 1
+
+    print("COLLECT_BINARY_REPORT_SELFTEST_OK (4/4 PE Subsystem cases passed)")
+    return 0
 
 WEBP_SIZE_RE = re.compile(
     r"S3-09 measured WebP q90 sizes:\s*png_quadrants_512=(\d+)\s*bytes,\s*cropped_webp_512=(\d+)\s*bytes"
@@ -104,13 +214,23 @@ def is_standard_windows_dll(dll: str) -> bool:
     )
 
 
-def inspect_binary(path: Path, *, role: str) -> dict:
+def inspect_binary(path: Path, *, role: str, expected_subsystem: int | None = None) -> dict:
     dlls = parse_pe_imports(path)
+    pe_subsystem, pe_subsystem_name = parse_pe_subsystem(path)
+    if expected_subsystem is not None:
+        validate_product_subsystem(
+            binary_name=path.name,
+            subsystem=pe_subsystem,
+            expected=expected_subsystem,
+            profile_label=role,
+        )
     non_standard = [d for d in dlls if not is_standard_windows_dll(d)]
     return {
         "binary_name": path.name,
         "role": role,
         "size_bytes": path.stat().st_size,
+        "pe_subsystem": pe_subsystem,
+        "pe_subsystem_name": pe_subsystem_name,
         "imported_dlls": dlls,
         "non_standard_third_party_dlls": non_standard,
     }
@@ -131,16 +251,30 @@ def find_latest_matching(patterns: list[str]) -> Path | None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Collect anonymized Windows PE imports and S3-09 WebP size metrics (AUD-78)"
+        description="Collect anonymized Windows PE imports, PE Subsystem, and S3-09 WebP size metrics (AUD-78 / AUD-136)"
     )
-    parser.add_argument("--rust-dir", type=Path, required=True, help="Path to rust/ workspace")
-    parser.add_argument("--out", type=Path, required=True, help="Output JSON path")
+    parser.add_argument("--rust-dir", type=Path, help="Path to rust/ workspace")
+    parser.add_argument("--out", type=Path, help="Output JSON path")
     parser.add_argument(
         "--run-size-probe",
         action="store_true",
         help="Run `cargo test -p sheet-core --test s3_image_pipeline --locked -- --nocapture` to capture S3-09 sizes",
     )
+    parser.add_argument(
+        "--require-release",
+        action="store_true",
+        help="Fail if target/release/SagaSeekerCharacterSheetEditor.exe is missing (AUD-136)",
+    )
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+        help="Run PE Subsystem validator self-test and exit",
+    )
     args = parser.parse_args()
+    if args.self_test:
+        return run_self_test()
+    if args.rust_dir is None or args.out is None:
+        parser.error("--rust-dir and --out are required unless --self-test is specified")
 
     rust_dir = args.rust_dir.resolve()
     webp_sizes: dict[str, int] | None = None
@@ -184,7 +318,8 @@ def main() -> int:
         binaries.append(
             inspect_binary(
                 prod_debug,
-                role="product_binary_debug (v3 Desktop; re-verify release binary before distribution)",
+                role="product_binary_debug (v3 Desktop; CUI console preserved for dev diagnostics)",
+                expected_subsystem=IMAGE_SUBSYSTEM_WINDOWS_CUI,
             )
         )
     prod_release = rust_dir / "target" / "release" / "SagaSeekerCharacterSheetEditor.exe"
@@ -192,9 +327,16 @@ def main() -> int:
         binaries.append(
             inspect_binary(
                 prod_release,
-                role="product_binary_release (v3 Desktop; re-verify release binary before distribution)",
+                role="product_binary_release (v3 Desktop; GUI subsystem required per AUD-136)",
+                expected_subsystem=IMAGE_SUBSYSTEM_WINDOWS_GUI,
             )
         )
+    elif args.require_release:
+        print(
+            "COLLECT_BINARY_REPORT_FAILED: --require-release set but target/release/SagaSeekerCharacterSheetEditor.exe not found",
+            file=sys.stderr,
+        )
+        return 1
     if not binaries:
         print(
             "COLLECT_BINARY_REPORT_FAILED: renamed product binary SagaSeekerCharacterSheetEditor.exe not found",

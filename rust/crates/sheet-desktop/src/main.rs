@@ -2,6 +2,10 @@
 // Copyright (c) 2026 shirogitsune-lab
 
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
 //! Windows Desktop entry point for Saga & Seeker Character Sheet Editor Desktop (v3).
 
 fn main() {

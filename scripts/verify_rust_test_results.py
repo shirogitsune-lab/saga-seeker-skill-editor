@@ -206,6 +206,7 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "g3d_integration::tests::g3d_03_real_window_cross_tab_compare_window_and_focus_integration",
         "g2_status::tests::tab2_01_status_bar_model_keyboard_bounds_unset_readonly_and_invariance",
         "g2_status_view::tests::tab2_02_real_window_status_bars_bounds_click_keyboard_and_undo",
+        "tests::aud_136_close_guard_saved_edited_uncommitted_and_ime_recovery",
     ),
 }
 
@@ -534,6 +535,7 @@ def run_self_test() -> int:
         ("g3d_03_real_window_cross_tab_compare_window_and_focus_integration", "R4-G3D"),
         ("tab2_01_status_bar_model_keyboard_bounds_unset_readonly_and_invariance", "R4-G3D"),
         ("tab2_02_real_window_status_bars_bounds_click_keyboard_and_undo", "R4-G3D"),
+        ("aud_136_close_guard_saved_edited_uncommitted_and_ime_recovery", "R4-G3D"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -542,7 +544,7 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (92/92 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (93/93 cases passed)")
     return 0
 
 

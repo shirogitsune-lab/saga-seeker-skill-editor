@@ -3226,10 +3226,13 @@ pub fn run_desktop() {
         G1ShellState::load(&settings_store, &legacy_reader, background_asset.is_some());
     let options = build_window_options(initial_state.settings().startup_display);
 
+    let startup_log_path = default_v3_settings_path()
+        .parent()
+        .map(|p| p.join("startup-error.log"));
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
         bind_shell_keys(cx);
-        gpui_kit::open_window(options, cx, move |window, cx| {
+        let open_task = gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| {
                 MainWindow::with_state(
                     initial_state,
@@ -3240,8 +3243,23 @@ pub fn run_desktop() {
                     cx,
                 )
             })
+        });
+        cx.spawn(async move |cx| {
+            if let Err(err) = open_task.await {
+                let msg = format!(
+                    "Saga & Seeker キャラクターシートエディタ Desktop の起動に失敗しました: {err}"
+                );
+                eprintln!("{msg}");
+                if let Some(path) = startup_log_path {
+                    if let Some(parent) = path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let _ = std::fs::write(path, format!("{msg}\n"));
+                }
+                cx.update(|cx| cx.quit());
+            }
         })
-        .detach_and_log_err(cx);
+        .detach();
     });
 }
 
@@ -4897,6 +4915,251 @@ mod tests {
         });
 
         assert!(completed.get(), "R4-G3b real-window test must complete");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[::core::prelude::v1::test]
+    fn aud_136_close_guard_saved_edited_uncommitted_and_ime_recovery() {
+        // Always-on CI model check for MainCloseGuardState across all 4 states.
+        let mut g = MainCloseGuardState::default();
+        assert_eq!(g.evaluate(false, false), CloseRequestDecision::AllowClose);
+        assert_eq!(
+            g.evaluate(true, false),
+            CloseRequestDecision::BlockImeComposing
+        );
+        assert_eq!(
+            g.evaluate(false, true),
+            CloseRequestDecision::ConfirmUnsavedDiscard
+        );
+        assert!(g.begin_unsaved_confirm());
+        assert_eq!(
+            g.evaluate(false, true),
+            CloseRequestDecision::IgnoreDuplicateInFlight
+        );
+        assert!(!g.resolve_unsaved_confirm(false, false));
+        assert_eq!(
+            g.evaluate(false, true),
+            CloseRequestDecision::ConfirmUnsavedDiscard
+        );
+        assert!(g.begin_unsaved_confirm());
+        assert!(g.resolve_unsaved_confirm(true, false));
+
+        if std::env::var_os("SAGA_SEEKER_RUN_REAL_GPUI_WINDOW").is_none() {
+            println!(
+                "[AUD-136] CI_SKIPPED_REAL_WINDOW: aud_136 real GPUI window close-guard test not executed (SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1 unset; NOT counted as real-window pass)."
+            );
+            return;
+        }
+
+        let dir = temp_dir("aud136-close-guard");
+        let store = SettingsStore::new(dir.join("settings.ini"));
+        let state = G1ShellState::from_settings(
+            AppSettings {
+                theme: ThemeMode::Light,
+                basic_background: BackgroundMode::None,
+                ..AppSettings::default()
+            },
+            false,
+        );
+        let sheet_html = Session::create_blank_sheet_html(
+            DEFAULT_MINIMAL_WEBP_ICON,
+            &NewSheetInputs {
+                character_id: "aud136".to_owned(),
+                exported_at: "2027-01-01T00:00:00.0000000Z".to_owned(),
+            },
+        )
+        .expect("blank sheet");
+        let sheet_html_2 = Session::create_blank_sheet_html(
+            DEFAULT_MINIMAL_WEBP_ICON,
+            &NewSheetInputs {
+                character_id: "aud136-b".to_owned(),
+                exported_at: "2027-01-01T00:00:00.0000000Z".to_owned(),
+            },
+        )
+        .expect("blank sheet 2");
+
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done_flag = done.clone();
+        let opts = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                point(px(60.0), px(60.0)),
+                size(px(1180.0), px(800.0)),
+            ))),
+            titlebar: Some(TitlebarOptions {
+                title: Some(V3_DESKTOP_WINDOW_TITLE.into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        gpui_kit::application().run(move |cx| {
+            gpui_kit::init(cx);
+            bind_shell_keys(cx);
+            let task = gpui_kit::open_window(opts, cx, move |window, cx| {
+                cx.new(|cx| {
+                    let mut mw = MainWindow::with_state(state, store, None, None, window, cx);
+                    mw.open_sheet_from_bytes("aud136.html".to_owned(), sheet_html, window, cx)
+                        .expect("open sheet");
+                    mw
+                })
+            });
+            cx.spawn(async move |cx| {
+                let (main_win, view) = task.await.expect("open main window");
+                // 1. Saved (clean) state: X / Alt+F4 both evaluate AllowClose.
+                main_win
+                    .update(cx, |_, _, cx| {
+                        let v = view.read(cx);
+                        assert_eq!(
+                            v.evaluate_close_request(cx),
+                            CloseRequestDecision::AllowClose
+                        );
+                    })
+                    .unwrap();
+
+                // 2. Edited (dirty) state: close blocked -> cancel preserves -> undo cleans -> close allowed.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        view.update(cx, |v, cx| {
+                            v.workspace.as_ref().unwrap().update(cx, |w, cx| {
+                                w.edit_name("AUD136変更名").unwrap();
+                                cx.notify();
+                            });
+                            assert_eq!(
+                                v.evaluate_close_request(cx),
+                                CloseRequestDecision::ConfirmUnsavedDiscard
+                            );
+                            assert!(v.close_guard.begin_unsaved_confirm());
+                            assert!(!v.apply_unsaved_close_confirmation(false, window, cx));
+                            assert_eq!(
+                                v.workspace
+                                    .as_ref()
+                                    .unwrap()
+                                    .read(cx)
+                                    .session()
+                                    .name_value(),
+                                Some("AUD136変更名")
+                            );
+                            assert_eq!(
+                                v.evaluate_close_request(cx),
+                                CloseRequestDecision::ConfirmUnsavedDiscard
+                            );
+                            // Undo back to clean.
+                            v.workspace.as_ref().unwrap().update(cx, |w, cx| {
+                                assert!(w.undo().unwrap());
+                                cx.notify();
+                            });
+                            assert_eq!(
+                                v.evaluate_close_request(cx),
+                                CloseRequestDecision::AllowClose
+                            );
+                        });
+                    })
+                    .unwrap();
+
+                // 3. Skill-uncommitted-only state (ws.dirty() == false): X / Alt+F4 & open-sheet blocked,
+                //    cancel preserves draft, discard recovers & allows close.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        view.update(cx, |v, cx| {
+                            let ws_ref = v.workspace.as_ref().unwrap().clone();
+                            assert!(!ws_ref.read(cx).dirty());
+                            v.skill_tab.update_detail_draft(
+                                0,
+                                "未反映スキル",
+                                "未反映説明",
+                                ws_ref.read(cx),
+                            );
+                            assert!(v.skill_tab.has_gui_uncommitted_changes());
+                            assert!(!ws_ref.read(cx).dirty());
+                            assert_eq!(
+                                v.evaluate_close_request(cx),
+                                CloseRequestDecision::ConfirmUnsavedDiscard
+                            );
+                            let open_err = v
+                                .open_sheet_from_bytes(
+                                    "aud136-b.html".to_owned(),
+                                    sheet_html_2.clone(),
+                                    window,
+                                    cx,
+                                )
+                                .unwrap_err();
+                            assert!(
+                                open_err.contains("未反映"),
+                                "expected uncommitted block message, got: {open_err}"
+                            );
+                            assert!(v.close_guard.begin_unsaved_confirm());
+                            assert!(!v.apply_unsaved_close_confirmation(false, window, cx));
+                            assert!(v.skill_tab.has_gui_uncommitted_changes());
+
+                            // Discard clears uncommitted draft and recovers open/close.
+                            v.skill_tab.discard_all_uncommitted_drafts();
+                            assert!(!v.skill_tab.has_gui_uncommitted_changes());
+                            assert_eq!(
+                                v.evaluate_close_request(cx),
+                                CloseRequestDecision::AllowClose
+                            );
+                        });
+                    })
+                    .unwrap();
+
+                // 4. IME composing state: blocks X / Alt+F4 with Japanese guidance, recovers when ended.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        view.update(cx, |v, cx| {
+                            let ws_ref = v.workspace.as_ref().unwrap().clone();
+                            ws_ref.update(cx, |w, cx| {
+                                w.begin_ime_composition("へんかんちゅう");
+                                cx.notify();
+                            });
+                            assert_eq!(
+                                v.evaluate_close_request(cx),
+                                CloseRequestDecision::BlockImeComposing
+                            );
+                            assert!(!v.request_close_or_quit(window, cx));
+                            assert!(
+                                v.open_error
+                                    .as_deref()
+                                    .is_some_and(|m| m.contains("変換を確定または取り消してから"))
+                            );
+                            ws_ref.update(cx, |w, cx| {
+                                w.cancel_ime_composition();
+                                cx.notify();
+                            });
+                            assert_eq!(
+                                v.evaluate_close_request(cx),
+                                CloseRequestDecision::AllowClose
+                            );
+                        });
+                    })
+                    .unwrap();
+
+                // 5. Intentional discard path on edited sheet actually closes the main window cleanly.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        view.update(cx, |v, cx| {
+                            v.workspace.as_ref().unwrap().update(cx, |w, cx| {
+                                w.edit_name("破棄して閉じる確認").unwrap();
+                                cx.notify();
+                            });
+                            assert!(v.close_guard.begin_unsaved_confirm());
+                            assert!(v.apply_unsaved_close_confirmation(true, window, cx));
+                        });
+                    })
+                    .unwrap();
+
+                println!(
+                    "[AUD-136] real-window close guard (saved/edited/uncommitted/IME/discard) PASS"
+                );
+                done_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+
+        assert!(
+            done.load(std::sync::atomic::Ordering::SeqCst),
+            "aud_136 real-window test must complete"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

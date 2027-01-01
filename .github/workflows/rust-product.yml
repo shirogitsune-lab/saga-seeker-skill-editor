@@ -158,6 +158,7 @@ jobs:
             Move-Item "crates/$c/r3-s1.json" (Join-Path $rawDir "$c.cdx.json") -Force
           }
           cargo about generate --locked --fail --config about.toml -o (Join-Path $rawDir 'notices.txt') ..\experiments\notices.hbs
+          python ..\scripts\collect_rust_binary_report.py --self-test
           python ..\scripts\collect_rust_binary_report.py --rust-dir . --run-size-probe --out (Join-Path $rawDir 'binary-and-size-report.json')
           python ..\scripts\run_r3_s5_mutation_audit.py --self-test
           python ..\scripts\run_r3_s5_mutation_audit.py --rust-dir . --out (Join-Path $rawDir 'r3-s5-fault-and-mutation-report.json')

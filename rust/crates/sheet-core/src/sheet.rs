@@ -1813,6 +1813,55 @@ impl CharacterSheetDraft {
         Ok(items.len() - 1)
     }
 
+    /// Appends a blank placeholder memory (`isPlaceholder: true`) while enforcing the 15-item limit.
+    ///
+    /// Validates read-only state and capacity BEFORE allocating draft state (AUD-112 invariance).
+    pub fn add_placeholder_memory(
+        &mut self,
+        baseline: &CharacterSheet,
+    ) -> Result<usize, CoreError> {
+        if baseline.whole_sheet_read_only() {
+            return Err(CoreError::WholeSheetReadOnly);
+        }
+        if !baseline.is_section_editable(SectionName::Memories) {
+            return Err(CoreError::SectionReadOnly(SectionName::Memories));
+        }
+        if self.memory_count(baseline) >= MAX_MEMORIES {
+            return Err(CoreError::InvalidEdit(format!(
+                "cannot add memory beyond {MAX_MEMORIES}-item limit"
+            )));
+        }
+        let items = self.ensure_memory_items(baseline)?;
+        items.push(MemoryDraftItem::New(MemoryRecord::empty_placeholder()));
+        Ok(items.len() - 1)
+    }
+
+    /// Fills remaining memory slots up to [`MAX_MEMORIES`] (15) with blank placeholders.
+    ///
+    /// Returns the number of placeholder entries added. When the draft already has 15 or more
+    /// memories, returns `Ok(0)` without mutating the draft (preserving `has_changes()`).
+    pub fn fill_placeholder_memories(
+        &mut self,
+        baseline: &CharacterSheet,
+    ) -> Result<usize, CoreError> {
+        if baseline.whole_sheet_read_only() {
+            return Err(CoreError::WholeSheetReadOnly);
+        }
+        if !baseline.is_section_editable(SectionName::Memories) {
+            return Err(CoreError::SectionReadOnly(SectionName::Memories));
+        }
+        let current_len = self.memory_count(baseline);
+        if current_len >= MAX_MEMORIES {
+            return Ok(0);
+        }
+        let added = MAX_MEMORIES - current_len;
+        let items = self.ensure_memory_items(baseline)?;
+        for _ in 0..added {
+            items.push(MemoryDraftItem::New(MemoryRecord::empty_placeholder()));
+        }
+        Ok(added)
+    }
+
     /// Removes the memory at `pos`.
     pub fn remove_memory(
         &mut self,
@@ -2044,6 +2093,37 @@ impl CharacterSheetDraft {
         self.sub_icons_items = Some(next_items);
         self.prune_sub_icons_if_unchanged(baseline);
         Ok(())
+    }
+
+    /// Appends one validated `subIcons` entry (up to [`MAX_ADDITIONAL_ICONS`] = 8).
+    ///
+    /// Validates read-only state, capacity, WebP URI, and 20 UTF-16 label BEFORE allocating
+    /// draft state so rejected calls never leave `has_changes() == true` (AUD-112 invariance).
+    pub fn add_sub_icon(
+        &mut self,
+        baseline: &CharacterSheet,
+        icon: SubIconInfo,
+    ) -> Result<usize, CoreError> {
+        if baseline.whole_sheet_read_only() {
+            return Err(CoreError::WholeSheetReadOnly);
+        }
+        if !baseline.is_section_editable(SectionName::SubIcons) {
+            return Err(CoreError::SectionReadOnly(SectionName::SubIcons));
+        }
+        let current_len = self
+            .sub_icons_items
+            .as_ref()
+            .map_or_else(|| baseline.sub_icons().len(), Vec::len);
+        if current_len >= MAX_ADDITIONAL_ICONS {
+            return Err(CoreError::InvalidEdit(format!(
+                "at most {MAX_ADDITIONAL_ICONS} additional icons are allowed"
+            )));
+        }
+        validate_webp_data_uri(&icon.data_uri)?;
+        validate_additional_icon_label(&icon.label)?;
+        let items = self.ensure_sub_icon_items(baseline)?;
+        items.push(SubIconDraftItem::New(icon));
+        Ok(items.len() - 1)
     }
 
     /// Edits the label of one `subIcons` entry in-place while preserving all unknown keys (AUD-75).

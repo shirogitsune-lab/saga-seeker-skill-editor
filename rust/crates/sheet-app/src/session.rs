@@ -10,14 +10,21 @@ use std::sync::{Arc, Mutex};
 
 use sheet_core::{
     CharacterSheet, CharacterSheetDraft, CoreError, DefaultSkillRecord, MemoryField, MemoryRecord,
-    PersonalityKeywordRecord, ProfileField, SkillKind, StatusField, StatusRank,
-    load_character_sheet, render_and_verify,
+    PersonalityKeywordRecord, ProfileField, SkillKind, StatusField, StatusRank, SubIconInfo,
+    VoiceState, load_character_sheet, render_and_verify,
 };
 
 use crate::identity::{
     InitialOriginalPin, SaveDestination, Sha256Digest, TargetProbe, TargetSnapshot,
 };
 use crate::ops::{SaveOps, SaveStage};
+use crate::session_g4a::{
+    MemoryHistoryMeta, SubIconHistoryMeta, emit_memory_recovery_lines,
+    emit_voice_and_sub_icon_recovery_lines, parse_memory_recovery_lines,
+    parse_sub_icons_recovery_lines, parse_voice_recovery_lines, rebuild_memories_draft,
+    rebuild_sub_icons_draft, replay_memories_into_draft, replay_sub_icons_into_draft,
+    replay_voice_into_draft, snapshot_memory_meta, snapshot_sub_icon_meta,
+};
 use crate::session_skills::{
     PendingSkillBackup, SkillHistoryMeta, SkillOpKind, emit_skill_recovery_lines,
     normalize_newlines, parse_optional_skill_meta, rebuild_skills_draft, replay_skills_into_draft,
@@ -353,12 +360,17 @@ struct SemanticState {
     skills: Vec<SkillSnapshot>,
     personalities: Vec<PersonalityKeywordRecord>,
     memories: Vec<MemoryRecord>,
+    voice: VoiceState,
+    sub_icons: Vec<SubIconInfo>,
+    has_sub_icons_key: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct EditSnapshot {
     semantic: SemanticState,
     skill_meta: Vec<SkillHistoryMeta>,
+    memory_meta: Vec<MemoryHistoryMeta>,
+    sub_icon_meta: Vec<SubIconHistoryMeta>,
     baseline_sha: Sha256Digest,
     draft: CharacterSheetDraft,
 }
@@ -386,12 +398,30 @@ pub struct Session {
     /// Never serialized to HTML/JSON or `SSSE-DRAFT-2`.
     baseline_slot_uids: Vec<u64>,
     next_skill_slot_uid: u64,
+    /// Ephemeral session-internal IDs aligned with `verified_baseline.sheet().memories()`
+    /// and `sub_icons()` (R4-G4a / AUD-135). Never serialized to HTML/JSON or `SSSE-DRAFT-2`.
+    baseline_memory_uids: Vec<u64>,
+    next_memory_uid: u64,
+    baseline_sub_icon_uids: Vec<u64>,
+    next_sub_icon_uid: u64,
 }
 
 impl Session {
     fn alloc_skill_slot_uid(&mut self) -> u64 {
         let uid = self.next_skill_slot_uid;
         self.next_skill_slot_uid = self.next_skill_slot_uid.saturating_add(1);
+        uid
+    }
+
+    fn alloc_memory_uid(&mut self) -> u64 {
+        let uid = self.next_memory_uid;
+        self.next_memory_uid = self.next_memory_uid.saturating_add(1);
+        uid
+    }
+
+    fn alloc_sub_icon_uid(&mut self) -> u64 {
+        let uid = self.next_sub_icon_uid;
+        self.next_sub_icon_uid = self.next_sub_icon_uid.saturating_add(1);
         uid
     }
 
@@ -409,10 +439,21 @@ impl Session {
         let initial_original = InitialOriginalPin::new(path.clone(), snapshot);
         let baseline_slot_uids: Vec<u64> = (1..=(sheet.skills().len() as u64)).collect();
         let next_skill_slot_uid = (sheet.skills().len() as u64) + 1;
-        let (semantic, skill_meta) = snapshot_semantic_and_meta(&sheet, &baseline_slot_uids);
+        let baseline_memory_uids: Vec<u64> = (1..=(sheet.memories().len() as u64)).collect();
+        let next_memory_uid = (sheet.memories().len() as u64) + 1;
+        let baseline_sub_icon_uids: Vec<u64> = (1..=(sheet.sub_icons().len() as u64)).collect();
+        let next_sub_icon_uid = (sheet.sub_icons().len() as u64) + 1;
+        let (semantic, skill_meta, memory_meta, sub_icon_meta) = snapshot_semantic_and_meta(
+            &sheet,
+            &baseline_slot_uids,
+            &baseline_memory_uids,
+            &baseline_sub_icon_uids,
+        );
         let current = EditSnapshot {
             semantic,
             skill_meta,
+            memory_meta,
+            sub_icon_meta,
             baseline_sha: sha256,
             draft: CharacterSheetDraft::new(),
         };
@@ -437,6 +478,10 @@ impl Session {
             stale_published_state: None,
             baseline_slot_uids,
             next_skill_slot_uid,
+            baseline_memory_uids,
+            next_memory_uid,
+            baseline_sub_icon_uids,
+            next_sub_icon_uid,
         })
     }
 
@@ -464,10 +509,21 @@ impl Session {
         let initial_original = InitialOriginalPin::new(path.clone(), snapshot);
         let baseline_slot_uids: Vec<u64> = (1..=(sheet.skills().len() as u64)).collect();
         let next_skill_slot_uid = (sheet.skills().len() as u64) + 1;
-        let (semantic, skill_meta) = snapshot_semantic_and_meta(&sheet, &baseline_slot_uids);
+        let baseline_memory_uids: Vec<u64> = (1..=(sheet.memories().len() as u64)).collect();
+        let next_memory_uid = (sheet.memories().len() as u64) + 1;
+        let baseline_sub_icon_uids: Vec<u64> = (1..=(sheet.sub_icons().len() as u64)).collect();
+        let next_sub_icon_uid = (sheet.sub_icons().len() as u64) + 1;
+        let (semantic, skill_meta, memory_meta, sub_icon_meta) = snapshot_semantic_and_meta(
+            &sheet,
+            &baseline_slot_uids,
+            &baseline_memory_uids,
+            &baseline_sub_icon_uids,
+        );
         let current = EditSnapshot {
             semantic,
             skill_meta,
+            memory_meta,
+            sub_icon_meta,
             baseline_sha: sha256,
             draft: CharacterSheetDraft::new(),
         };
@@ -492,6 +548,10 @@ impl Session {
             stale_published_state: None,
             baseline_slot_uids,
             next_skill_slot_uid,
+            baseline_memory_uids,
+            next_memory_uid,
+            baseline_sub_icon_uids,
+            next_sub_icon_uid,
         })
     }
 
@@ -654,6 +714,18 @@ impl Session {
         &self.current.semantic.memories
     }
 
+    pub fn voice_state(&self) -> &VoiceState {
+        &self.current.semantic.voice
+    }
+
+    pub fn sub_icons(&self) -> &[SubIconInfo] {
+        &self.current.semantic.sub_icons
+    }
+
+    pub fn has_sub_icons_key(&self) -> bool {
+        self.current.semantic.has_sub_icons_key
+    }
+
     /// Exports the current in-memory draft (including unsaved edits) as UTF-8 AI Markdown v2
     /// without altering `VerifiedBaseline`, `dirty`, Undo/Redo history, recovery state, or disk (R3-S4).
     pub fn export_markdown_v2(&self) -> Result<Vec<u8>, AppError> {
@@ -755,41 +827,20 @@ impl Session {
             ));
         }
 
-        lines.push(format!(
-            "memories.count={}",
-            self.current.semantic.memories.len()
-        ));
-        for (idx, m) in self.current.semantic.memories.iter().enumerate() {
-            lines.push(format!("memory.{idx}.placeholder={}", m.is_placeholder));
-            lines.push(format!("memory.{idx}.id={}", encode_recovery_str(&m.id)));
-            lines.push(format!(
-                "memory.{idx}.title={}",
-                encode_recovery_str(&m.title)
-            ));
-            lines.push(format!(
-                "memory.{idx}.summary={}",
-                encode_recovery_str(&m.summary)
-            ));
-            lines.push(format!(
-                "memory.{idx}.location={}",
-                encode_recovery_str(&m.location)
-            ));
-            lines.push(format!(
-                "memory.{idx}.intent={}",
-                encode_recovery_str(&m.intent)
-            ));
-            lines.push(format!(
-                "memory.{idx}.outcome={}",
-                encode_recovery_str(&m.outcome)
-            ));
-            lines.push(format!("memory.{idx}.tags.count={}", m.tags.len()));
-            for (t_idx, tag) in m.tags.iter().enumerate() {
-                lines.push(format!(
-                    "memory.{idx}.tag.{t_idx}={}",
-                    encode_recovery_str(tag)
-                ));
-            }
-        }
+        emit_memory_recovery_lines(
+            &mut lines,
+            &self.current.semantic.memories,
+            &self.current.memory_meta,
+        );
+        emit_voice_and_sub_icon_recovery_lines(
+            &mut lines,
+            &self.current.semantic.voice,
+            baseline.is_section_editable(sheet_core::SectionName::VoiceId),
+            &self.current.semantic.sub_icons,
+            self.current.semantic.has_sub_icons_key,
+            baseline.is_section_editable(sheet_core::SectionName::SubIcons),
+            &self.current.sub_icon_meta,
+        );
 
         lines.join("\n")
     }
@@ -966,59 +1017,10 @@ impl Session {
             });
         }
 
-        let memories_count: usize = take(&mut kv, "memories.count")?
-            .parse()
-            .map_err(|_| AppError::Io("invalid memories.count in recovery draft".to_owned()))?;
-        // AUD-86: Validate against baseline & remaining payload lines BEFORE allocation.
-        if memories_count != baseline.memories().len() || memories_count > kv.len() {
-            return Err(AppError::Core(CoreError::InvalidEdit(format!(
-                "recovery memories.count ({memories_count}) exceeds allowed/baseline count ({})",
-                baseline.memories().len()
-            ))));
-        }
-        let mut parsed_memories: Vec<MemoryRecord> = Vec::with_capacity(memories_count);
-        for idx in 0..memories_count {
-            let is_placeholder =
-                parse_recovery_bool(take(&mut kv, &format!("memory.{idx}.placeholder"))?)?;
-            let id = decode_recovery_json_string(take(&mut kv, &format!("memory.{idx}.id"))?)?;
-            let title =
-                decode_recovery_json_string(take(&mut kv, &format!("memory.{idx}.title"))?)?;
-            let summary =
-                decode_recovery_json_string(take(&mut kv, &format!("memory.{idx}.summary"))?)?;
-            let location =
-                decode_recovery_json_string(take(&mut kv, &format!("memory.{idx}.location"))?)?;
-            let intent =
-                decode_recovery_json_string(take(&mut kv, &format!("memory.{idx}.intent"))?)?;
-            let outcome =
-                decode_recovery_json_string(take(&mut kv, &format!("memory.{idx}.outcome"))?)?;
-            let tags_count: usize = take(&mut kv, &format!("memory.{idx}.tags.count"))?
-                .parse()
-                .map_err(|_| AppError::Io(format!("invalid memory.{idx}.tags.count")))?;
-            // AUD-86: Bound tags_count by actual remaining payload keys BEFORE allocation.
-            if tags_count > kv.len() {
-                return Err(AppError::Core(CoreError::InvalidEdit(format!(
-                    "recovery memory.{idx}.tags.count ({tags_count}) exceeds payload entries"
-                ))));
-            }
-            let mut tags = Vec::with_capacity(tags_count);
-            for t_idx in 0..tags_count {
-                let tag = decode_recovery_json_string(take(
-                    &mut kv,
-                    &format!("memory.{idx}.tag.{t_idx}"),
-                )?)?;
-                tags.push(tag);
-            }
-            parsed_memories.push(MemoryRecord {
-                id,
-                title,
-                summary,
-                location,
-                intent,
-                outcome,
-                tags,
-                is_placeholder,
-            });
-        }
+        let (parsed_memories, parsed_memory_sources) =
+            parse_memory_recovery_lines(&mut kv, baseline)?;
+        let parsed_voice = parse_voice_recovery_lines(&mut kv)?;
+        let parsed_sub_icons = parse_sub_icons_recovery_lines(&mut kv, baseline)?;
 
         if let Some((unknown_key, _)) = kv.into_iter().next() {
             return Err(AppError::Io(format!(
@@ -1029,8 +1031,12 @@ impl Session {
         // 3. Stage full CharacterSheetDraft and SemanticState against VerifiedBaseline;
         //    validate everything before mutating live Session state.
         let mut draft = CharacterSheetDraft::new();
-        let (mut staged_semantic, _) =
-            snapshot_semantic_and_meta(baseline, &self.baseline_slot_uids);
+        let (mut staged_semantic, _, _, _) = snapshot_semantic_and_meta(
+            baseline,
+            &self.baseline_slot_uids,
+            &self.baseline_memory_uids,
+            &self.baseline_sub_icon_uids,
+        );
 
         if parsed_name != staged_semantic.name {
             let Some(new_name) = parsed_name else {
@@ -1089,60 +1095,34 @@ impl Session {
             staged_semantic.personalities = parsed_personalities;
         }
 
-        if parsed_memories != staged_semantic.memories {
-            let mut working = staged_semantic.memories.clone();
-            if working.len() != parsed_memories.len() {
-                return Err(AppError::Core(CoreError::InvalidEdit(
-                    "recovery memory count does not match baseline".to_owned(),
-                )));
-            }
-            for (pos, target) in parsed_memories.iter().enumerate() {
-                let src_pos = (pos..working.len())
-                    .find(|&i| {
-                        if target.is_placeholder {
-                            working[i].is_placeholder
-                        } else {
-                            !working[i].is_placeholder && working[i].id == target.id
-                        }
-                    })
-                    .ok_or_else(|| {
-                        AppError::Core(CoreError::InvalidEdit(format!(
-                            "cannot locate recovered memory '{}' in baseline",
-                            target.id
-                        )))
-                    })?;
-                if src_pos != pos {
-                    draft.move_memory(baseline, src_pos, pos)?;
-                    let item = working.remove(src_pos);
-                    working.insert(pos, item);
-                }
-            }
-            const ALL_MEM_FIELDS: [MemoryField; 5] = [
-                MemoryField::Title,
-                MemoryField::Summary,
-                MemoryField::Location,
-                MemoryField::Intent,
-                MemoryField::Outcome,
-            ];
-            for (pos, target) in parsed_memories.iter().enumerate() {
-                if !working[pos].is_placeholder && !target.is_placeholder {
-                    for field in ALL_MEM_FIELDS {
-                        if working[pos].field_value(field) != target.field_value(field) {
-                            draft.set_memory_field(
-                                baseline,
-                                pos,
-                                field,
-                                target.field_value(field).to_owned(),
-                            )?;
-                        }
-                    }
-                    if working[pos].tags != target.tags {
-                        draft.set_memory_tags(baseline, pos, target.tags.clone())?;
-                    }
-                }
-            }
-            staged_semantic.memories = parsed_memories;
+        replay_memories_into_draft(
+            baseline,
+            &mut draft,
+            &parsed_memories,
+            &parsed_memory_sources,
+        )?;
+        staged_semantic.memories = parsed_memories;
+
+        if let Some(target_voice) = parsed_voice {
+            replay_voice_into_draft(baseline, &mut draft, &target_voice)?;
+            staged_semantic.voice = target_voice;
         }
+
+        let staged_sub_icon_sources: Option<Vec<Option<usize>>> =
+            if let Some(parsed) = parsed_sub_icons {
+                replay_sub_icons_into_draft(
+                    baseline,
+                    &mut draft,
+                    parsed.has_key,
+                    &parsed.icons,
+                    &parsed.sources,
+                )?;
+                staged_semantic.has_sub_icons_key = parsed.has_key;
+                staged_semantic.sub_icons = parsed.icons;
+                Some(parsed.sources)
+            } else {
+                None
+            };
 
         // Verify the staged draft renders cleanly before committing.
         if draft != CharacterSheetDraft::new() {
@@ -1178,14 +1158,69 @@ impl Session {
         }
         self.next_skill_slot_uid = next_uid;
 
+        // Assign ephemeral session-internal memory_uid / sub_icon_uid (R4-G4a / AUD-135).
+        let mut next_mem_uid = self.next_memory_uid;
+        let mut alloc_mem_uid = || {
+            let u = next_mem_uid;
+            next_mem_uid = next_mem_uid.saturating_add(1);
+            u
+        };
+        let staged_memory_meta: Vec<MemoryHistoryMeta> = parsed_memory_sources
+            .into_iter()
+            .map(|src| {
+                let uid = match src.and_then(|si| self.baseline_memory_uids.get(si)) {
+                    Some(&u) => u,
+                    None => alloc_mem_uid(),
+                };
+                MemoryHistoryMeta {
+                    source_index: src,
+                    memory_uid: uid,
+                }
+            })
+            .collect();
+        self.next_memory_uid = next_mem_uid;
+
+        let staged_sub_icon_meta: Vec<SubIconHistoryMeta> = match staged_sub_icon_sources {
+            Some(sources) => {
+                let mut next_icon_uid = self.next_sub_icon_uid;
+                let mut alloc_icon_uid = || {
+                    let u = next_icon_uid;
+                    next_icon_uid = next_icon_uid.saturating_add(1);
+                    u
+                };
+                let meta = sources
+                    .into_iter()
+                    .map(|src| {
+                        let uid = match src.and_then(|si| self.baseline_sub_icon_uids.get(si)) {
+                            Some(&u) => u,
+                            None => alloc_icon_uid(),
+                        };
+                        SubIconHistoryMeta {
+                            source_index: src,
+                            sub_icon_uid: uid,
+                        }
+                    })
+                    .collect();
+                self.next_sub_icon_uid = next_icon_uid;
+                meta
+            }
+            None => snapshot_sub_icon_meta(baseline, &self.baseline_sub_icon_uids),
+        };
+
         // 4. Commit atomically.
         let next = EditSnapshot {
             semantic: staged_semantic,
             skill_meta: staged_skill_meta,
+            memory_meta: staged_memory_meta,
+            sub_icon_meta: staged_sub_icon_meta,
             baseline_sha: self.verified_baseline.sha256,
             draft,
         };
-        if next.semantic != self.current.semantic || next.skill_meta != self.current.skill_meta {
+        if next.semantic != self.current.semantic
+            || next.skill_meta != self.current.skill_meta
+            || next.memory_meta != self.current.memory_meta
+            || next.sub_icon_meta != self.current.sub_icon_meta
+        {
             self.commit_edit(next);
         }
         self.recovery_retained = true;
@@ -1221,11 +1256,17 @@ impl Session {
         &mut self,
         store: &mut crate::RecoveryStore,
     ) -> Result<(), AppError> {
-        let (semantic, skill_meta) =
-            snapshot_semantic_and_meta(&self.verified_baseline.sheet, &self.baseline_slot_uids);
+        let (semantic, skill_meta, memory_meta, sub_icon_meta) = snapshot_semantic_and_meta(
+            &self.verified_baseline.sheet,
+            &self.baseline_slot_uids,
+            &self.baseline_memory_uids,
+            &self.baseline_sub_icon_uids,
+        );
         self.current = EditSnapshot {
             semantic,
             skill_meta,
+            memory_meta,
+            sub_icon_meta,
             baseline_sha: self.verified_baseline.sha256,
             draft: CharacterSheetDraft::new(),
         };
@@ -1895,6 +1936,235 @@ impl Session {
             .move_memory(self.verified_baseline.sheet(), from_pos, to_pos)?;
         let moved = next.semantic.memories.remove(from_pos);
         next.semantic.memories.insert(to_pos, moved);
+        let moved_meta = next.memory_meta.remove(from_pos);
+        next.memory_meta.insert(to_pos, moved_meta);
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Replaces the tag list of a normal memory at `pos` (ADR 0012 exact preservation).
+    pub fn set_memory_tags(&mut self, pos: usize, tags: Vec<String>) -> Result<(), AppError> {
+        let mut next = self.current.clone();
+        next.draft
+            .set_memory_tags(self.verified_baseline.sheet(), pos, tags.clone())?;
+        if next.draft == self.current.draft {
+            return Ok(());
+        }
+        if let Some(rec) = next.semantic.memories.get_mut(pos) {
+            rec.tags = tags;
+        }
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Appends a new normal memory with `id` (up to `MAX_MEMORIES = 15`), recording Undo history.
+    pub fn add_normal_memory(&mut self, id: impl Into<String>) -> Result<usize, AppError> {
+        let id = id.into();
+        let mut next = self.current.clone();
+        let pos = next
+            .draft
+            .add_normal_memory(self.verified_baseline.sheet(), id.clone())?;
+        next.semantic.memories.push(MemoryRecord::new_normal(id));
+        let memory_uid = self.alloc_memory_uid();
+        next.memory_meta.push(MemoryHistoryMeta {
+            source_index: None,
+            memory_uid,
+        });
+        self.commit_edit(next);
+        Ok(pos)
+    }
+
+    /// Appends empty placeholder memories until `MAX_MEMORIES` (15), returning count added.
+    pub fn fill_placeholder_memories(&mut self) -> Result<usize, AppError> {
+        let mut next = self.current.clone();
+        let added = next
+            .draft
+            .fill_placeholder_memories(self.verified_baseline.sheet())?;
+        if added == 0 {
+            return Ok(0);
+        }
+        for _ in 0..added {
+            next.semantic
+                .memories
+                .push(MemoryRecord::empty_placeholder());
+            let memory_uid = self.alloc_memory_uid();
+            next.memory_meta.push(MemoryHistoryMeta {
+                source_index: None,
+                memory_uid,
+            });
+        }
+        self.commit_edit(next);
+        Ok(added)
+    }
+
+    /// Removes the memory entry at `pos`, shifting subsequent entries and recording Undo history.
+    pub fn remove_memory(&mut self, pos: usize) -> Result<(), AppError> {
+        let mut next = self.current.clone();
+        next.draft
+            .remove_memory(self.verified_baseline.sheet(), pos)?;
+        next.semantic.memories.remove(pos);
+        next.memory_meta.remove(pos);
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Converts a placeholder memory at `pos` into a normal memory with `id`.
+    pub fn convert_placeholder_to_normal(
+        &mut self,
+        pos: usize,
+        id: impl Into<String>,
+    ) -> Result<(), AppError> {
+        let id = id.into();
+        let mut next = self.current.clone();
+        next.draft.convert_placeholder_to_normal(
+            self.verified_baseline.sheet(),
+            pos,
+            id.clone(),
+        )?;
+        next.semantic.memories[pos] = MemoryRecord::new_normal(id);
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Replaces a normal memory at `pos` with an empty placeholder slot.
+    pub fn replace_memory_with_placeholder(&mut self, pos: usize) -> Result<(), AppError> {
+        let mut next = self.current.clone();
+        next.draft
+            .replace_memory_with_placeholder(self.verified_baseline.sheet(), pos)?;
+        next.semantic.memories[pos] = MemoryRecord::empty_placeholder();
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Sets `data.voiceId`, recording Undo history.
+    pub fn set_voice_id(&mut self, voice_id: impl Into<String>) -> Result<(), AppError> {
+        let voice_id = voice_id.into();
+        let mut next = self.current.clone();
+        next.draft
+            .set_voice_id(self.verified_baseline.sheet(), voice_id.clone())?;
+        if next.draft == self.current.draft {
+            return Ok(());
+        }
+        next.semantic.voice = VoiceState::Set(voice_id);
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Removes `data.voiceId` (`VoiceState::Absent`), recording Undo history.
+    pub fn clear_voice_id(&mut self) -> Result<(), AppError> {
+        let mut next = self.current.clone();
+        next.draft.clear_voice_id(self.verified_baseline.sheet())?;
+        if next.draft == self.current.draft {
+            return Ok(());
+        }
+        next.semantic.voice = VoiceState::Absent;
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Replaces the additional icons list (`0..=8`), recording Undo history.
+    pub fn set_sub_icons(&mut self, icons: Vec<SubIconInfo>) -> Result<(), AppError> {
+        let mut next = self.current.clone();
+        next.draft
+            .set_sub_icons(self.verified_baseline.sheet(), icons.clone())?;
+        if next.draft == self.current.draft {
+            return Ok(());
+        }
+        let mut next_meta = Vec::with_capacity(icons.len());
+        for (i, icon) in icons.iter().enumerate() {
+            if self
+                .current
+                .semantic
+                .sub_icons
+                .get(i)
+                .is_some_and(|old| old.data_uri == icon.data_uri)
+            {
+                next_meta.push(self.current.sub_icon_meta[i].clone());
+            } else {
+                let uid = self.alloc_sub_icon_uid();
+                next_meta.push(SubIconHistoryMeta {
+                    source_index: None,
+                    sub_icon_uid: uid,
+                });
+            }
+        }
+        next.semantic.has_sub_icons_key =
+            !icons.is_empty() || self.verified_baseline.sheet().has_sub_icons_key();
+        next.semantic.sub_icons = icons;
+        next.sub_icon_meta = next_meta;
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Appends one validated additional icon (`MAX_ADDITIONAL_ICONS = 8`), recording Undo history.
+    pub fn add_sub_icon(&mut self, icon: SubIconInfo) -> Result<usize, AppError> {
+        let mut next = self.current.clone();
+        let pos = next
+            .draft
+            .add_sub_icon(self.verified_baseline.sheet(), icon.clone())?;
+        next.semantic.sub_icons.push(icon);
+        next.semantic.has_sub_icons_key = true;
+        let sub_icon_uid = self.alloc_sub_icon_uid();
+        next.sub_icon_meta.push(SubIconHistoryMeta {
+            source_index: None,
+            sub_icon_uid,
+        });
+        self.commit_edit(next);
+        Ok(pos)
+    }
+
+    /// Edits the label of the additional icon at `index` (1..=20 UTF-16 code units).
+    pub fn edit_sub_icon_label(
+        &mut self,
+        index: usize,
+        label: impl Into<String>,
+    ) -> Result<(), AppError> {
+        let label = label.into();
+        let mut next = self.current.clone();
+        next.draft
+            .edit_sub_icon_label(self.verified_baseline.sheet(), index, label.clone())?;
+        if next.draft == self.current.draft {
+            return Ok(());
+        }
+        if let Some(icon) = next.semantic.sub_icons.get_mut(index) {
+            icon.label = label;
+        }
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Reorders additional icons by permutation while preserving unknown JSON attributes.
+    pub fn reorder_sub_icons(&mut self, new_order: Vec<usize>) -> Result<(), AppError> {
+        let identity: Vec<usize> = (0..self.current.semantic.sub_icons.len()).collect();
+        if new_order == identity {
+            return Ok(());
+        }
+        let mut next = self.current.clone();
+        next.draft
+            .reorder_sub_icons(self.verified_baseline.sheet(), new_order.clone())?;
+        next.semantic.sub_icons = new_order
+            .iter()
+            .map(|&i| self.current.semantic.sub_icons[i].clone())
+            .collect();
+        next.sub_icon_meta = new_order
+            .iter()
+            .map(|&i| self.current.sub_icon_meta[i].clone())
+            .collect();
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Removes the additional icon at `index`, deleting the `"subIcons"` key when the last icon
+    /// is removed (`AUD-74`).
+    pub fn remove_sub_icon(&mut self, index: usize) -> Result<(), AppError> {
+        let mut next = self.current.clone();
+        next.draft
+            .remove_sub_icon(self.verified_baseline.sheet(), index)?;
+        next.semantic.sub_icons.remove(index);
+        next.sub_icon_meta.remove(index);
+        if next.semantic.sub_icons.is_empty() {
+            next.semantic.has_sub_icons_key = false;
+        }
         self.commit_edit(next);
         Ok(())
     }
@@ -1906,19 +2176,23 @@ impl Session {
         let Some(prev) = self.undo_stack.last() else {
             return Ok(false);
         };
-        let (next_draft, next_skill_meta) = rebuild_draft(
+        let rebuilt = rebuild_draft(
             self.verified_baseline.sheet(),
             self.verified_baseline.sha256,
             &self.baseline_slot_uids,
+            &self.baseline_memory_uids,
+            &self.baseline_sub_icon_uids,
             prev,
         )?;
         let prev = self.undo_stack.pop().expect("undo_stack checked non-empty");
         self.redo_stack.push(self.current.clone());
         self.current = EditSnapshot {
             semantic: prev.semantic,
-            skill_meta: next_skill_meta,
+            skill_meta: rebuilt.skill_meta,
+            memory_meta: rebuilt.memory_meta,
+            sub_icon_meta: rebuilt.sub_icon_meta,
             baseline_sha: self.verified_baseline.sha256,
-            draft: next_draft,
+            draft: rebuilt.draft,
         };
         self.generation = self.generation.next();
         self.recovery_retained = self.dirty() || !self.gate.is_available();
@@ -1932,19 +2206,23 @@ impl Session {
         let Some(next) = self.redo_stack.last() else {
             return Ok(false);
         };
-        let (next_draft, next_skill_meta) = rebuild_draft(
+        let rebuilt = rebuild_draft(
             self.verified_baseline.sheet(),
             self.verified_baseline.sha256,
             &self.baseline_slot_uids,
+            &self.baseline_memory_uids,
+            &self.baseline_sub_icon_uids,
             next,
         )?;
         let next = self.redo_stack.pop().expect("redo_stack checked non-empty");
         self.undo_stack.push(self.current.clone());
         self.current = EditSnapshot {
             semantic: next.semantic,
-            skill_meta: next_skill_meta,
+            skill_meta: rebuilt.skill_meta,
+            memory_meta: rebuilt.memory_meta,
+            sub_icon_meta: rebuilt.sub_icon_meta,
             baseline_sha: self.verified_baseline.sha256,
-            draft: next_draft,
+            draft: rebuilt.draft,
         };
         self.generation = self.generation.next();
         self.recovery_retained = self.dirty() || !self.gate.is_available();
@@ -2096,13 +2374,68 @@ impl Session {
             next_baseline_uids.truncate(reloaded_len);
             self.next_skill_slot_uid = next_uid;
             self.baseline_slot_uids = next_baseline_uids;
-            let (semantic, skill_meta) = snapshot_semantic_and_meta(
+
+            let reloaded_mem_len = self.verified_baseline.sheet().memories().len();
+            let mut next_mem_uid = self.next_memory_uid;
+            let mut next_baseline_mem_uids: Vec<u64> = self
+                .current
+                .memory_meta
+                .iter()
+                .map(|m| {
+                    if m.memory_uid != 0 {
+                        m.memory_uid
+                    } else {
+                        let u = next_mem_uid;
+                        next_mem_uid = next_mem_uid.saturating_add(1);
+                        u
+                    }
+                })
+                .collect();
+            while next_baseline_mem_uids.len() < reloaded_mem_len {
+                let u = next_mem_uid;
+                next_mem_uid = next_mem_uid.saturating_add(1);
+                next_baseline_mem_uids.push(u);
+            }
+            next_baseline_mem_uids.truncate(reloaded_mem_len);
+            self.next_memory_uid = next_mem_uid;
+            self.baseline_memory_uids = next_baseline_mem_uids;
+
+            let reloaded_icon_len = self.verified_baseline.sheet().sub_icons().len();
+            let mut next_icon_uid = self.next_sub_icon_uid;
+            let mut next_baseline_icon_uids: Vec<u64> = self
+                .current
+                .sub_icon_meta
+                .iter()
+                .map(|m| {
+                    if m.sub_icon_uid != 0 {
+                        m.sub_icon_uid
+                    } else {
+                        let u = next_icon_uid;
+                        next_icon_uid = next_icon_uid.saturating_add(1);
+                        u
+                    }
+                })
+                .collect();
+            while next_baseline_icon_uids.len() < reloaded_icon_len {
+                let u = next_icon_uid;
+                next_icon_uid = next_icon_uid.saturating_add(1);
+                next_baseline_icon_uids.push(u);
+            }
+            next_baseline_icon_uids.truncate(reloaded_icon_len);
+            self.next_sub_icon_uid = next_icon_uid;
+            self.baseline_sub_icon_uids = next_baseline_icon_uids;
+
+            let (semantic, skill_meta, memory_meta, sub_icon_meta) = snapshot_semantic_and_meta(
                 self.verified_baseline.sheet(),
                 &self.baseline_slot_uids,
+                &self.baseline_memory_uids,
+                &self.baseline_sub_icon_uids,
             );
             self.current = EditSnapshot {
                 semantic,
                 skill_meta,
+                memory_meta,
+                sub_icon_meta,
                 baseline_sha: self.verified_baseline.sha256,
                 draft: CharacterSheetDraft::new(),
             };
@@ -2683,13 +3016,20 @@ fn snapshot_skill_history_summaries(snapshot: &EditSnapshot) -> Vec<SkillHistory
 }
 
 fn snapshot_semantic(sheet: &CharacterSheet) -> SemanticState {
-    snapshot_semantic_and_meta(sheet, &[]).0
+    snapshot_semantic_and_meta(sheet, &[], &[], &[]).0
 }
 
 fn snapshot_semantic_and_meta(
     sheet: &CharacterSheet,
     baseline_slot_uids: &[u64],
-) -> (SemanticState, Vec<SkillHistoryMeta>) {
+    baseline_memory_uids: &[u64],
+    baseline_sub_icon_uids: &[u64],
+) -> (
+    SemanticState,
+    Vec<SkillHistoryMeta>,
+    Vec<MemoryHistoryMeta>,
+    Vec<SubIconHistoryMeta>,
+) {
     let mut profile = BTreeMap::new();
     for &field in &ProfileField::ALL {
         if let Some(val) = sheet.profile_value(field) {
@@ -2703,6 +3043,8 @@ fn snapshot_semantic_and_meta(
         }
     }
     let (skills, skill_meta) = snapshot_skills_from_baseline(sheet, baseline_slot_uids);
+    let memory_meta = snapshot_memory_meta(sheet, baseline_memory_uids);
+    let sub_icon_meta = snapshot_sub_icon_meta(sheet, baseline_sub_icon_uids);
     (
         SemanticState {
             name: sheet.name_value().map(str::to_owned),
@@ -2716,19 +3058,38 @@ fn snapshot_semantic_and_meta(
                 .map(|e| e.keyword.clone())
                 .collect(),
             memories: sheet.memories().iter().map(|e| e.record.clone()).collect(),
+            voice: sheet.voice_state().clone(),
+            sub_icons: sheet.sub_icons().to_vec(),
+            has_sub_icons_key: sheet.has_sub_icons_key(),
         },
         skill_meta,
+        memory_meta,
+        sub_icon_meta,
     )
+}
+
+struct RebuiltDraft {
+    draft: CharacterSheetDraft,
+    skill_meta: Vec<SkillHistoryMeta>,
+    memory_meta: Vec<MemoryHistoryMeta>,
+    sub_icon_meta: Vec<SubIconHistoryMeta>,
 }
 
 fn rebuild_draft(
     baseline: &CharacterSheet,
     baseline_sha: Sha256Digest,
     baseline_slot_uids: &[u64],
+    baseline_memory_uids: &[u64],
+    baseline_sub_icon_uids: &[u64],
     snapshot: &EditSnapshot,
-) -> Result<(CharacterSheetDraft, Vec<SkillHistoryMeta>), AppError> {
+) -> Result<RebuiltDraft, AppError> {
     if snapshot.baseline_sha == baseline_sha {
-        return Ok((snapshot.draft.clone(), snapshot.skill_meta.clone()));
+        return Ok(RebuiltDraft {
+            draft: snapshot.draft.clone(),
+            skill_meta: snapshot.skill_meta.clone(),
+            memory_meta: snapshot.memory_meta.clone(),
+            sub_icon_meta: snapshot.sub_icon_meta.clone(),
+        });
     }
     let mut draft = CharacterSheetDraft::new();
     if let Some(name) = &snapshot.semantic.name
@@ -2771,69 +3132,33 @@ fn rebuild_draft(
         draft.set_personalities(baseline, snapshot.semantic.personalities.clone())?;
     }
 
-    // Reconstruct memory order, field edits, and tag edits against the updated baseline (AUD-69).
-    let target_mems = &snapshot.semantic.memories;
-    let mut working: Vec<MemoryRecord> = baseline
-        .memories()
-        .iter()
-        .map(|e| e.record.clone())
-        .collect();
-    if working != *target_mems {
-        if working.len() != target_mems.len() {
-            return Err(AppError::Core(CoreError::InvalidEdit(
-                "cannot rebuild memory draft across differing memory counts".to_owned(),
-            )));
-        }
-        for (pos, target) in target_mems.iter().enumerate() {
-            let src_pos = (pos..working.len())
-                .find(|&i| {
-                    if target.is_placeholder {
-                        working[i].is_placeholder
-                    } else {
-                        !working[i].is_placeholder && working[i].id == target.id
-                    }
-                })
-                .ok_or_else(|| {
-                    AppError::Core(CoreError::InvalidEdit(format!(
-                        "cannot locate memory '{}' in updated baseline",
-                        target.id
-                    )))
-                })?;
-            if src_pos != pos {
-                draft.move_memory(baseline, src_pos, pos)?;
-                let item = working.remove(src_pos);
-                working.insert(pos, item);
-            }
-        }
-        const ALL_MEM_FIELDS: [MemoryField; 5] = [
-            MemoryField::Title,
-            MemoryField::Summary,
-            MemoryField::Location,
-            MemoryField::Intent,
-            MemoryField::Outcome,
-        ];
-        for (pos, target) in target_mems.iter().enumerate() {
-            if !working[pos].is_placeholder && !target.is_placeholder {
-                for field in ALL_MEM_FIELDS {
-                    if working[pos].field_value(field) != target.field_value(field) {
-                        draft.set_memory_field(
-                            baseline,
-                            pos,
-                            field,
-                            target.field_value(field).to_owned(),
-                        )?;
-                    }
-                }
-                if working[pos].tags != target.tags {
-                    draft.set_memory_tags(baseline, pos, target.tags.clone())?;
-                }
-            }
-        }
-    }
-    Ok((draft, rebuilt_skill_meta))
+    // Reconstruct variable-length memories, voiceId, and subIcons against updated baseline (R4-G4a / AUD-135).
+    let rebuilt_memory_meta = rebuild_memories_draft(
+        baseline,
+        &mut draft,
+        &snapshot.semantic.memories,
+        &snapshot.memory_meta,
+        baseline_memory_uids,
+    )?;
+    replay_voice_into_draft(baseline, &mut draft, &snapshot.semantic.voice)?;
+    let rebuilt_sub_icon_meta = rebuild_sub_icons_draft(
+        baseline,
+        &mut draft,
+        snapshot.semantic.has_sub_icons_key,
+        &snapshot.semantic.sub_icons,
+        &snapshot.sub_icon_meta,
+        baseline_sub_icon_uids,
+    )?;
+
+    Ok(RebuiltDraft {
+        draft,
+        skill_meta: rebuilt_skill_meta,
+        memory_meta: rebuilt_memory_meta,
+        sub_icon_meta: rebuilt_sub_icon_meta,
+    })
 }
 
-fn encode_recovery_str(s: &str) -> String {
+pub(crate) fn encode_recovery_str(s: &str) -> String {
     String::from_utf8(sheet_core::encode_script_safe_json_string(s)).expect("utf-8")
 }
 
@@ -2873,7 +3198,7 @@ pub(crate) fn parse_skill_kind(raw: &str) -> Result<SkillKind, AppError> {
     }
 }
 
-fn parse_recovery_bool(raw: &str) -> Result<bool, AppError> {
+pub(crate) fn parse_recovery_bool(raw: &str) -> Result<bool, AppError> {
     match raw {
         "true" => Ok(true),
         "false" => Ok(false),
@@ -2881,7 +3206,7 @@ fn parse_recovery_bool(raw: &str) -> Result<bool, AppError> {
     }
 }
 
-fn decode_recovery_json_string(raw: &str) -> Result<String, AppError> {
+pub(crate) fn decode_recovery_json_string(raw: &str) -> Result<String, AppError> {
     let bytes = raw.as_bytes();
     if bytes.len() < 2 || bytes[0] != b'"' || bytes[bytes.len() - 1] != b'"' {
         return Err(AppError::Io("invalid recovery string token".to_owned()));

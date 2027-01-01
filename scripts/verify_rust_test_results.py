@@ -209,6 +209,13 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "tests::aud_136_close_guard_saved_edited_uncommitted_and_ime_recovery",
         "g2_status::tests::aud_134_readonly_status_blocks_edit_without_error_pollution_and_preserves_other_sections",
     ),
+    "R4-G4A": (
+        "g4a_01_core_fill_placeholder_memories_bounds_and_invariance",
+        "g4a_02_session_memory_6_commands_0_to_15_to_0_and_6_7_boundary",
+        "g4a_03_session_voice_and_sub_icons_commands_aud74_aud75_and_utf16",
+        "g4a_04_aud135_ssse_draft2_recovery_compatibility_and_atomic_rejection",
+        "g4a_05_aud135_post_save_undo_redo_multi_save_recovery_and_readonly_isolation",
+    ),
 }
 
 S1_GROUPS = ("S1-01", "S1-02", "S1-03", "S1-04", "S1-05", "S1-06", "S1-07")
@@ -231,7 +238,7 @@ S2_GROUPS = (
 S3_GROUPS = ("S3-01", "S3-03", "S3-04", "S3-05", "S3-06", "S3-07", "S3-08", "S3-09")
 S4_GROUPS = ("S4-01", "S4-02", "S4-03", "S4-04", "S4-05")
 S5_GROUPS = ("S5-01", "S5-02", "S5-03")
-R4_GROUPS = ("R4-INIT", "R4-G1", "R4-G2", "V3-NR", "R4-G3-INIT", "R4-G3A", "R4-G3B", "R4-G3C", "R4-G3D")
+R4_GROUPS = ("R4-INIT", "R4-G1", "R4-G2", "V3-NR", "R4-G3-INIT", "R4-G3A", "R4-G3B", "R4-G3C", "R4-G3D", "R4-G4A")
 
 REQUIRED_COMPILE_FAIL_DOCTESTS = 3
 DOCTEST_COMPILE_FAIL_RE = re.compile(
@@ -538,6 +545,11 @@ def run_self_test() -> int:
         ("tab2_02_real_window_status_dropdown_expand_select_esc_undo_readonly_and_bottom_popup", "R4-G3D"),
         ("aud_136_close_guard_saved_edited_uncommitted_and_ime_recovery", "R4-G3D"),
         ("aud_134_readonly_status_blocks_edit_without_error_pollution_and_preserves_other_sections", "R4-G3D"),
+        ("g4a_01_core_fill_placeholder_memories_bounds_and_invariance", "R4-G4A"),
+        ("g4a_02_session_memory_6_commands_0_to_15_to_0_and_6_7_boundary", "R4-G4A"),
+        ("g4a_03_session_voice_and_sub_icons_commands_aud74_aud75_and_utf16", "R4-G4A"),
+        ("g4a_04_aud135_ssse_draft2_recovery_compatibility_and_atomic_rejection", "R4-G4A"),
+        ("g4a_05_aud135_post_save_undo_redo_multi_save_recovery_and_readonly_isolation", "R4-G4A"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -546,7 +558,7 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (94/94 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (99/99 cases passed)")
     return 0
 
 

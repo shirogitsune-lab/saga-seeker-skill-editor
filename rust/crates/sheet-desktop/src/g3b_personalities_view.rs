@@ -915,6 +915,10 @@ mod tests {
                 "SkillCatalog",
             ),
             ("escape", "g1_shell::CloseSkillCatalog", "SkillCatalog"),
+            ("left", "g1_shell::StatusRankDecrement", "StatusRow"),
+            ("right", "g1_shell::StatusRankIncrement", "StatusRow"),
+            ("home", "g1_shell::StatusRankMin", "StatusRow"),
+            ("end", "g1_shell::StatusRankMax", "StatusRow"),
         ];
         assert_eq!(bindings.len(), expected.len());
         for (binding, (key, action, ctx_name)) in bindings.iter().zip(expected.iter()) {

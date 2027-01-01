@@ -126,7 +126,69 @@ def run_self_test() -> int:
             print("COLLECT_BINARY_REPORT_SELFTEST_FAILED: debug GUI was accepted", file=sys.stderr)
             return 1
 
-    print("COLLECT_BINARY_REPORT_SELFTEST_OK (4/4 PE Subsystem cases passed)")
+        # (e) CLI --require-release rejects missing release binary
+        rust_root = base / "rust_e"
+        (rust_root / "target" / "debug" / "deps").mkdir(parents=True)
+        (rust_root / "target" / "release").mkdir(parents=True)
+        (rust_root / "target" / "debug" / "SagaSeekerCharacterSheetEditor.exe").write_bytes(
+            _make_minimal_pe32plus(IMAGE_SUBSYSTEM_WINDOWS_CUI)
+        )
+        (rust_root / "target" / "debug" / "deps" / "s3_image_pipeline-test.exe").write_bytes(
+            _make_minimal_pe32plus(IMAGE_SUBSYSTEM_WINDOWS_CUI)
+        )
+        out_e = base / "out_e.json"
+        rc_e = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "--rust-dir", str(rust_root), "--require-release", "--out", str(out_e)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if rc_e.returncode == 0 or out_e.exists():
+            print("COLLECT_BINARY_REPORT_SELFTEST_FAILED: missing release with --require-release was accepted", file=sys.stderr)
+            return 1
+
+        # (f) CLI --require-release rejects release binary with CUI subsystem (3)
+        rel_exe = rust_root / "target" / "release" / "SagaSeekerCharacterSheetEditor.exe"
+        rel_exe.write_bytes(_make_minimal_pe32plus(IMAGE_SUBSYSTEM_WINDOWS_CUI))
+        out_f = base / "out_f.json"
+        rc_f = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "--rust-dir", str(rust_root), "--require-release", "--out", str(out_f)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if rc_f.returncode == 0 or out_f.exists():
+            print("COLLECT_BINARY_REPORT_SELFTEST_FAILED: release CUI with --require-release was accepted", file=sys.stderr)
+            return 1
+
+        # (g) CLI --require-release accepts debug(3) + release(2) + encoder(3) and writes report fields
+        rel_exe.write_bytes(_make_minimal_pe32plus(IMAGE_SUBSYSTEM_WINDOWS_GUI))
+        out_g = base / "out_g.json"
+        rc_g = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "--rust-dir", str(rust_root), "--require-release", "--out", str(out_g)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if rc_g.returncode != 0 or not out_g.is_file():
+            print(
+                f"COLLECT_BINARY_REPORT_SELFTEST_FAILED: valid release+debug failed rc={rc_g.returncode} stderr={rc_g.stderr}",
+                file=sys.stderr,
+            )
+            return 1
+        rep_g = json.loads(out_g.read_text(encoding="utf-8"))
+        assert rep_g["release_pe_verified"] is True, rep_g
+        assert rep_g["require_release_enforced"] is True, rep_g
+        assert rep_g["verified_profiles"] == ["debug", "release"], rep_g
+        assert rep_g["expected_subsystems"] == {
+            "product_binary_debug": IMAGE_SUBSYSTEM_WINDOWS_CUI,
+            "product_binary_release": IMAGE_SUBSYSTEM_WINDOWS_GUI,
+        }, rep_g
+        subsystems = {b["role"].split(" ", 1)[0]: b["pe_subsystem"] for b in rep_g["binaries"]}
+        assert subsystems["product_binary_debug"] == IMAGE_SUBSYSTEM_WINDOWS_CUI, subsystems
+        assert subsystems["product_binary_release"] == IMAGE_SUBSYSTEM_WINDOWS_GUI, subsystems
+
+    print("COLLECT_BINARY_REPORT_SELFTEST_OK (7/7 PE Subsystem cases passed)")
     return 0
 
 WEBP_SIZE_RE = re.compile(
@@ -313,6 +375,8 @@ def main() -> int:
         }
 
     binaries: list[dict] = []
+    verified_profiles: list[str] = []
+    release_pe_verified = False
     prod_debug = rust_dir / "target" / "debug" / "SagaSeekerCharacterSheetEditor.exe"
     if prod_debug.is_file():
         binaries.append(
@@ -322,6 +386,7 @@ def main() -> int:
                 expected_subsystem=IMAGE_SUBSYSTEM_WINDOWS_CUI,
             )
         )
+        verified_profiles.append("debug")
     prod_release = rust_dir / "target" / "release" / "SagaSeekerCharacterSheetEditor.exe"
     if prod_release.is_file():
         binaries.append(
@@ -331,6 +396,8 @@ def main() -> int:
                 expected_subsystem=IMAGE_SUBSYSTEM_WINDOWS_GUI,
             )
         )
+        verified_profiles.append("release")
+        release_pe_verified = True
     elif args.require_release:
         print(
             "COLLECT_BINARY_REPORT_FAILED: --require-release set but target/release/SagaSeekerCharacterSheetEditor.exe not found",
@@ -375,9 +442,17 @@ def main() -> int:
         "schema": "aud-78-binary-and-size-report-v1",
         "reproduce_commands": [
             "cd rust && cargo build --workspace --locked",
-            "python scripts/collect_rust_binary_report.py --rust-dir rust --run-size-probe --out work/binary-and-size-report.json",
+            "cd rust && cargo build --release -p sheet-desktop --bin SagaSeekerCharacterSheetEditor --locked",
+            "python scripts/collect_rust_binary_report.py --rust-dir rust --run-size-probe --require-release --out work/binary-and-size-report.json",
         ],
         "pre_release_note": "Product binary must be re-verified after R4 GUI and release packaging link all final crates.",
+        "release_pe_verified": release_pe_verified,
+        "require_release_enforced": bool(args.require_release),
+        "verified_profiles": verified_profiles,
+        "expected_subsystems": {
+            "product_binary_debug": IMAGE_SUBSYSTEM_WINDOWS_CUI,
+            "product_binary_release": IMAGE_SUBSYSTEM_WINDOWS_GUI,
+        },
         "binaries": binaries,
         "synthetic_webp_q90_sizes": webp_sizes,
     }

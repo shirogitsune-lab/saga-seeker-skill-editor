@@ -38,6 +38,12 @@ on:
       - 'docs/adr/0016-v3-rust-workspace-and-core-architecture.md'
       - 'src/saga_seeker_skill_editor/core/**'
   workflow_dispatch:
+    inputs:
+      verify_release_pe:
+        description: 'Build Desktop Release EXE and enforce --require-release PE Subsystem 2 check (AUD-137)'
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -159,7 +165,12 @@ jobs:
           }
           cargo about generate --locked --fail --config about.toml -o (Join-Path $rawDir 'notices.txt') ..\experiments\notices.hbs
           python ..\scripts\collect_rust_binary_report.py --self-test
-          python ..\scripts\collect_rust_binary_report.py --rust-dir . --run-size-probe --out (Join-Path $rawDir 'binary-and-size-report.json')
+          if ('${{ github.event_name }}' -eq 'workflow_dispatch' -and '${{ inputs.verify_release_pe }}' -eq 'true') {
+            cargo build --release -p sheet-desktop --bin SagaSeekerCharacterSheetEditor --locked
+            python ..\scripts\collect_rust_binary_report.py --rust-dir . --run-size-probe --require-release --out (Join-Path $rawDir 'binary-and-size-report.json')
+          } else {
+            python ..\scripts\collect_rust_binary_report.py --rust-dir . --run-size-probe --out (Join-Path $rawDir 'binary-and-size-report.json')
+          }
           python ..\scripts\run_r3_s5_mutation_audit.py --self-test
           python ..\scripts\run_r3_s5_mutation_audit.py --rust-dir . --out (Join-Path $rawDir 'r3-s5-fault-and-mutation-report.json')
 
@@ -302,6 +313,21 @@ jobs:
             $auditVulnLine = '結果取得不能'
           }
 
+          $peScopeLine = '未実行'
+          $binReportPath = Join-Path $rawDir 'binary-and-size-report.json'
+          if (Test-Path $binReportPath) {
+            try {
+              $br = Get-Content -Raw -Encoding UTF8 $binReportPath | ConvertFrom-Json
+              if ($br.release_pe_verified) {
+                $peScopeLine = "Debug Subsystem 3 + Release Subsystem 2 (require_release_enforced=$($br.require_release_enforced), profiles=$($br.verified_profiles -join ','))"
+              } else {
+                $peScopeLine = "Debug Subsystem 3 only on push/PR (profiles=$($br.verified_profiles -join ',')); Release Subsystem 2 enforced via workflow_dispatch (verify_release_pe=true) and pre-release/R6 CI or local --require-release"
+              }
+            } catch {
+              $peScopeLine = '結果取得不能（JSON解析失敗）'
+            }
+          }
+
           $stToolchain = Format-Outcome $env:OUTCOME_TOOLCHAIN
           $stTests = Format-Outcome $env:OUTCOME_TESTS
           $stSupply = Format-Outcome $env:OUTCOME_SUPPLY
@@ -324,6 +350,7 @@ jobs:
           - **Required R4 & V3-NR Groups (R4-INIT / R4-G1 / R4-G2 / V3-NR / R4-G3-INIT / R4-G3A / R4-G3B / R4-G3C / R4-G3D)**: $r4GroupsLine
           - **AUD-94/95 Execution Scope**: CI runs pure state-transition and ``Alt+F4`` keybinding checks only. Real GPUI window checks require ``SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1`` on a desktop host (not executed on CI). Windows manual OS-window, physical Japanese IME, and standalone ``QuitApp`` UI/shortcut (currently unconnected) remain ``未判定``/未接続.
           - **Supply Chain (cargo audit / cargo deny / SBOM / NOTICE)**: $stSupply (``cargo audit``: $auditVulnLine)
+          - **PE Subsystem Verification (AUD-136 / AUD-137)**: $peScopeLine
           - **Vault Consistency & Self-Test**: $stVault (OKF v0.3 strict ``vault-lint`` runs locally and is recorded in ``vault/log.md``)
           - **Audit Sanitizer (AUD-55 / AUD-61)**: $stSanitize
           - **Sanitized Audit Artifact Upload**: $stUpload (``rust-product-audit-$sha``)

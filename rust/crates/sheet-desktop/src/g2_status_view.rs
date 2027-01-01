@@ -105,15 +105,9 @@ impl MainWindow {
                             .text_color(pal.status_warning)
                             .child(Label::new("[読取専用]")),
                     )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(pal.muted)
-                            .child(Label::new(
-                                readonly_reason
-                                    .unwrap_or("ステータス区画は構造保護のため読取専用です。"),
-                            )),
-                    ),
+                    .child(div().text_sm().text_color(pal.muted).child(Label::new(
+                        readonly_reason.unwrap_or("ステータス区画は構造保護のため読取専用です。"),
+                    ))),
             );
         }
 
@@ -137,9 +131,7 @@ impl MainWindow {
             }
 
             let label_el = div()
-                .when(is_wide, |d| {
-                    d.w(px(STATUS_LABEL_WIDTH_PX)).flex_shrink_0()
-                })
+                .when(is_wide, |d| d.w(px(STATUS_LABEL_WIDTH_PX)).flex_shrink_0())
                 .when(!is_wide, |d| d.w_full())
                 .text_base()
                 .font_semibold()
@@ -178,11 +170,7 @@ impl MainWindow {
                         .flex()
                         .items_center()
                         .text_sm()
-                        .text_color(if editable {
-                            pal.foreground
-                        } else {
-                            pal.muted
-                        })
+                        .text_color(if editable { pal.foreground } else { pal.muted })
                         .child("▾"),
                 );
 
@@ -198,9 +186,7 @@ impl MainWindow {
                         .aria_label(model.aria_label)
                         .aria_description(model.aria_description)
                 })
-                .when(is_wide, |d| {
-                    d.flex().flex_row().items_center().gap_3()
-                })
+                .when(is_wide, |d| d.flex().flex_row().items_center().gap_3())
                 .when(!is_wide, |d| d.flex().flex_col().gap_1())
                 .child(self.wrap_status_label_bounds(row_idx, label_el, is_wide))
                 .child(select_host);
@@ -269,9 +255,7 @@ impl MainWindow {
     ) -> impl IntoElement {
         let store = self.test_status_bounds.clone();
         div()
-            .when(is_wide, |d| {
-                d.w(px(STATUS_LABEL_WIDTH_PX)).flex_shrink_0()
-            })
+            .when(is_wide, |d| d.w(px(STATUS_LABEL_WIDTH_PX)).flex_shrink_0())
             .when(!is_wide, |d| d.w_full())
             .on_children_prepainted(move |bounds, _, _| {
                 if let Some(b) = bounds.first().copied() {
@@ -952,6 +936,9 @@ mod tests {
             })
             .detach();
         });
-        assert!(done.load(Ordering::Acquire), "tab2_02 real-window test did not finish");
+        assert!(
+            done.load(Ordering::Acquire),
+            "tab2_02 real-window test did not finish"
+        );
     }
 }

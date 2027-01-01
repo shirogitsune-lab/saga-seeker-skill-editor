@@ -171,8 +171,8 @@ pub fn apply_status_rank_selection(
 mod tests {
     use super::*;
     use crate::g3c_skills::SkillTabState;
-    use crate::theme::ThemePalette;
     use crate::theme;
+    use crate::theme::ThemePalette;
     use sheet_app::{ProcessSaveGate, Session, ThemeMode};
     use sheet_core::{DEFAULT_MINIMAL_WEBP_ICON, NewSheetInputs};
 
@@ -293,28 +293,53 @@ mod tests {
         );
 
         // Same rank selection -> no-op (zero Undo entry, unchanged generation).
-        assert!(!apply_status_rank_selection(&mut ws, StatusField::Strength, StatusRank::C).unwrap());
+        assert!(
+            !apply_status_rank_selection(&mut ws, StatusField::Strength, StatusRank::C).unwrap()
+        );
         assert_eq!(ws.generation(), gen0);
         assert!(ws.session().peek_undo_skill_slot_uids().is_none());
 
         // C -> B -> S -> E.
-        assert!(apply_status_rank_selection(&mut ws, StatusField::Strength, StatusRank::B).unwrap());
+        assert!(
+            apply_status_rank_selection(&mut ws, StatusField::Strength, StatusRank::B).unwrap()
+        );
         let gen_b = ws.generation();
-        assert!(apply_status_rank_selection(&mut ws, StatusField::Strength, StatusRank::S).unwrap());
-        assert!(apply_status_rank_selection(&mut ws, StatusField::Strength, StatusRank::E).unwrap());
-        assert!(!apply_status_rank_selection(&mut ws, StatusField::Strength, StatusRank::E).unwrap());
-        assert_eq!(ws.session().status_rank(StatusField::Strength), Some(StatusRank::E));
+        assert!(
+            apply_status_rank_selection(&mut ws, StatusField::Strength, StatusRank::S).unwrap()
+        );
+        assert!(
+            apply_status_rank_selection(&mut ws, StatusField::Strength, StatusRank::E).unwrap()
+        );
+        assert!(
+            !apply_status_rank_selection(&mut ws, StatusField::Strength, StatusRank::E).unwrap()
+        );
+        assert_eq!(
+            ws.session().status_rank(StatusField::Strength),
+            Some(StatusRank::E)
+        );
 
         // Undo step by step: E -> S -> B -> C; Redo -> B.
         assert!(ws.undo().unwrap());
-        assert_eq!(ws.session().status_rank(StatusField::Strength), Some(StatusRank::S));
+        assert_eq!(
+            ws.session().status_rank(StatusField::Strength),
+            Some(StatusRank::S)
+        );
         assert!(ws.undo().unwrap());
-        assert_eq!(ws.session().status_rank(StatusField::Strength), Some(StatusRank::B));
+        assert_eq!(
+            ws.session().status_rank(StatusField::Strength),
+            Some(StatusRank::B)
+        );
         assert!(ws.undo().unwrap());
-        assert_eq!(ws.session().status_rank(StatusField::Strength), Some(StatusRank::C));
+        assert_eq!(
+            ws.session().status_rank(StatusField::Strength),
+            Some(StatusRank::C)
+        );
         assert!(ws.session().peek_undo_skill_slot_uids().is_none());
         assert!(ws.redo().unwrap());
-        assert_eq!(ws.session().status_rank(StatusField::Strength), Some(StatusRank::B));
+        assert_eq!(
+            ws.session().status_rank(StatusField::Strength),
+            Some(StatusRank::B)
+        );
         assert_ne!(gen_b, gen0);
 
         // Uncommitted Tab 3 skill buffer survives Tab 2 status edits.
@@ -326,9 +351,16 @@ mod tests {
         .expect("open ws");
         let mut st = SkillTabState::new().expect("skill catalog");
         st.select_slot(0, &ws_uncomm);
-        st.update_detail_draft(0, "未反映名".to_owned(), "未反映説明".to_owned(), &ws_uncomm);
+        st.update_detail_draft(
+            0,
+            "未反映名".to_owned(),
+            "未反映説明".to_owned(),
+            &ws_uncomm,
+        );
         assert!(st.has_uncommitted_drafts());
-        assert!(apply_status_rank_selection(&mut ws_uncomm, StatusField::Luck, StatusRank::A).unwrap());
+        assert!(
+            apply_status_rank_selection(&mut ws_uncomm, StatusField::Luck, StatusRank::A).unwrap()
+        );
         st.reconcile_with_workspace(&ws_uncomm);
         assert!(
             st.has_uncommitted_drafts(),
@@ -404,7 +436,10 @@ mod tests {
         assert_eq!(model.aria_description, ro_reason);
 
         // Direct Session / Workspace edit defense MUST remain intact.
-        assert!(ws.edit_status_rank(StatusField::Strength, StatusRank::S).is_err());
+        assert!(
+            ws.edit_status_rank(StatusField::Strength, StatusRank::S)
+                .is_err()
+        );
         assert_eq!(ws.session().status_rank(StatusField::Strength), rank0);
         assert!(!ws.dirty());
 

@@ -46,9 +46,9 @@ use gpui_kit::{
 use sheet_app::{ProcessSaveGate, SettingsStore, StartupDisplayMode, ThemeMode};
 #[cfg(windows)]
 use sheet_app::{WindowsHkcuReader, WindowsSaveOps};
-use sheet_core::{ProfileField, StatusField};
 #[cfg(test)]
 use sheet_core::StatusRank;
+use sheet_core::{ProfileField, StatusField};
 
 use crate::background::{BackgroundAsset, BackgroundRenderTarget, select_background_target};
 #[cfg(windows)]
@@ -850,9 +850,7 @@ impl MainWindow {
         let skill_catalog_scroll = ScrollHandle::new();
         let status_selects: [Entity<SelectState<SearchableVec<g2_status::StatusRankSelectItem>>>;
             6] = std::array::from_fn(|_| {
-            cx.new(|cx| {
-                SelectState::new(g2_status::status_rank_select_items(), None, window, cx)
-            })
+            cx.new(|cx| SelectState::new(g2_status::status_rank_select_items(), None, window, cx))
         });
         let status_row_focuses = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
         let skill_tab =
@@ -1632,7 +1630,11 @@ impl MainWindow {
             let sub = cx.subscribe_in(
                 &status_selects[idx],
                 window,
-                move |this, _, event: &SelectEvent<SearchableVec<g2_status::StatusRankSelectItem>>, window, cx| {
+                move |this,
+                      _,
+                      event: &SelectEvent<SearchableVec<g2_status::StatusRankSelectItem>>,
+                      window,
+                      cx| {
                     if this.syncing_status_selects || this.is_any_input_composing(cx) {
                         return;
                     }
@@ -2312,10 +2314,7 @@ impl MainWindow {
         }
         self.syncing_status_selects = true;
         for (idx, target) in status_ranks.into_iter().enumerate() {
-            let current_selected = self.status_selects[idx]
-                .read(cx)
-                .selected_value()
-                .copied();
+            let current_selected = self.status_selects[idx].read(cx).selected_value().copied();
             if current_selected != target {
                 let target_ix =
                     target.map(|r| IndexPath::default().row(g2_status::status_rank_index(r)));

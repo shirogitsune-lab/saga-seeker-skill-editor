@@ -200,6 +200,11 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "g3c_skills_view::tests::aud_125_126_real_window_protected_replace_gui_events_and_compare_undo",
         "g3c_skills::tests::aud_128_same_uid_kind_transition_and_uncommitted_draft_guard",
     ),
+    "R4-G3D": (
+        "g3d_integration::tests::g3d_01_cross_tab_multi_section_edit_save_reload_recovery_and_byte_preservation",
+        "g3d_integration::tests::g3d_02_windows_web_all_tab1_to_4_parity_and_roundtrip",
+        "g3d_integration::tests::g3d_03_real_window_cross_tab_compare_window_and_focus_integration",
+    ),
 }
 
 S1_GROUPS = ("S1-01", "S1-02", "S1-03", "S1-04", "S1-05", "S1-06", "S1-07")
@@ -222,7 +227,7 @@ S2_GROUPS = (
 S3_GROUPS = ("S3-01", "S3-03", "S3-04", "S3-05", "S3-06", "S3-07", "S3-08", "S3-09")
 S4_GROUPS = ("S4-01", "S4-02", "S4-03", "S4-04", "S4-05")
 S5_GROUPS = ("S5-01", "S5-02", "S5-03")
-R4_GROUPS = ("R4-INIT", "R4-G1", "R4-G2", "V3-NR", "R4-G3-INIT", "R4-G3A", "R4-G3B", "R4-G3C")
+R4_GROUPS = ("R4-INIT", "R4-G1", "R4-G2", "V3-NR", "R4-G3-INIT", "R4-G3A", "R4-G3B", "R4-G3C", "R4-G3D")
 
 REQUIRED_COMPILE_FAIL_DOCTESTS = 3
 DOCTEST_COMPILE_FAIL_RE = re.compile(
@@ -522,6 +527,9 @@ def run_self_test() -> int:
         ("aud_126_protected_replace_step2_draft_preserved_against_competing_ops", "R4-G3C"),
         ("aud_125_126_real_window_protected_replace_gui_events_and_compare_undo", "R4-G3C"),
         ("aud_128_same_uid_kind_transition_and_uncommitted_draft_guard", "R4-G3C"),
+        ("g3d_01_cross_tab_multi_section_edit_save_reload_recovery_and_byte_preservation", "R4-G3D"),
+        ("g3d_02_windows_web_all_tab1_to_4_parity_and_roundtrip", "R4-G3D"),
+        ("g3d_03_real_window_cross_tab_compare_window_and_focus_integration", "R4-G3D"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -530,7 +538,7 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (87/87 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (90/90 cases passed)")
     return 0
 
 

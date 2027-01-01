@@ -837,6 +837,12 @@ impl MainWindow {
                                                     cx.notify();
                                                 });
                                                 this.sync_skill_detail_inputs(window, cx);
+                                                if !this
+                                                    .skill_tab
+                                                    .has_active_protected_replace_step2()
+                                                {
+                                                    window.focus(&this.skill_slots_focus, cx);
+                                                }
                                             }
                                             cx.notify();
                                         })),
@@ -854,6 +860,7 @@ impl MainWindow {
                                                 window,
                                                 cx,
                                             );
+                                            window.focus(&this.skill_slots_focus, cx);
                                             cx.notify();
                                         })),
                                 )),
@@ -1240,6 +1247,9 @@ impl MainWindow {
                             });
                             this.sync_skill_detail_inputs(window, cx);
                         }
+                        if !this.skill_tab.is_catalog_open() {
+                            window.focus(&this.skill_slots_focus, cx);
+                        }
                         cx.notify();
                     }),
                 )
@@ -1301,6 +1311,9 @@ impl MainWindow {
                                                         cx.notify();
                                                     });
                                                     this.sync_skill_detail_inputs(window, cx);
+                                                }
+                                                if !this.skill_tab.is_catalog_open() {
+                                                    window.focus(&this.skill_slots_focus, cx);
                                                 }
                                                 cx.notify();
                                             })),

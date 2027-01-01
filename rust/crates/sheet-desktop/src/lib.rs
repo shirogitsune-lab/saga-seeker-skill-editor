@@ -18,6 +18,8 @@ pub mod g3b_personalities;
 pub mod g3b_personalities_view;
 pub mod g3c_skills;
 pub mod g3c_skills_view;
+#[cfg(test)]
+mod g3d_integration;
 pub mod shell;
 pub mod theme;
 
@@ -769,6 +771,9 @@ pub struct MainWindow {
     #[cfg(test)]
     test_skill_button_bounds:
         Rc<std::cell::RefCell<std::collections::BTreeMap<&'static str, Bounds<Pixels>>>>,
+    #[cfg(test)]
+    test_shell_bounds:
+        Rc<std::cell::RefCell<std::collections::BTreeMap<&'static str, Bounds<Pixels>>>>,
     ime_name_target: Option<ImeEditTarget>,
     ime_name_reading_target: Option<ImeEditTarget>,
     ime_profile_target: Option<ImeEditTarget>,
@@ -879,6 +884,8 @@ impl MainWindow {
             test_skill_button_bounds: Rc::new(std::cell::RefCell::new(
                 std::collections::BTreeMap::new(),
             )),
+            #[cfg(test)]
+            test_shell_bounds: Rc::new(std::cell::RefCell::new(std::collections::BTreeMap::new())),
             ime_name_target: None,
             ime_name_reading_target: None,
             ime_profile_target: None,
@@ -1468,6 +1475,9 @@ impl MainWindow {
                                 cx.notify();
                             });
                             this.sync_skill_detail_inputs(window, cx);
+                            if !this.skill_tab.is_catalog_open() {
+                                window.focus(&this.skill_slots_focus, cx);
+                            }
                             cx.notify();
                         }
                     }
@@ -2375,6 +2385,26 @@ impl MainWindow {
         .detach();
     }
 
+    fn wrap_test_shell_bounds(&self, id: &'static str, child: impl IntoElement) -> AnyElement {
+        #[cfg(test)]
+        {
+            let map = self.test_shell_bounds.clone();
+            div()
+                .on_children_prepainted(move |bounds, _, _| {
+                    if let Some(b) = bounds.first().copied() {
+                        map.borrow_mut().insert(id, b);
+                    }
+                })
+                .child(child)
+                .into_any_element()
+        }
+        #[cfg(not(test))]
+        {
+            let _ = id;
+            child.into_any_element()
+        }
+    }
+
     fn render_basic_info_tab(&self, pal: ThemePalette, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(ws) = self.workspace.as_ref() else {
             return div()
@@ -2479,80 +2509,87 @@ impl MainWindow {
             .flex_col()
             .gap_3()
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(div().font_bold().child(Label::new("名前")))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(220.))
-                            .when(name_editable, |d| {
-                                d.child(shared_undo_input(
-                                    &self.name_input,
-                                    ws_handle.clone(),
-                                    mw_handle.clone(),
-                                    "名前",
-                                ))
-                            })
-                            .when(!name_editable, |d| d.child(Label::new("（読取専用）"))),
-                    )
-                    .child(
-                        Button::new("g2-undo")
-                            .label("元に戻す (Ctrl+Z)")
-                            .on_click(cx.listener(|this, _, _, cx| {
+                self.wrap_test_shell_bounds(
+                    "row-name",
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().font_bold().child(Label::new("名前")))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(220.))
+                                .when(name_editable, |d| {
+                                    d.child(shared_undo_input(
+                                        &self.name_input,
+                                        ws_handle.clone(),
+                                        mw_handle.clone(),
+                                        "名前",
+                                    ))
+                                })
+                                .when(!name_editable, |d| d.child(Label::new("（読取専用）"))),
+                        )
+                        .child(Button::new("g2-undo").label("元に戻す (Ctrl+Z)").on_click(
+                            cx.listener(|this, _, _, cx| {
                                 let _ = this.try_undo(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("g2-redo")
-                            .label("やり直す (Ctrl+Y)")
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            }),
+                        ))
+                        .child(Button::new("g2-redo").label("やり直す (Ctrl+Y)").on_click(
+                            cx.listener(|this, _, _, cx| {
                                 let _ = this.try_redo(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("g2-toggle-compare")
-                            .label("比較表示 (Ctrl+Shift+P)")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.handle_toggle_inline_compare(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("g2-detach-compare")
-                            .label("別窓で比較…")
-                            .disabled(detach_disabled)
-                            .on_click(cx.listener(|this, _, _, cx| this.open_compare_window(cx))),
-                    ),
+                            }),
+                        ))
+                        .child(
+                            Button::new("g2-toggle-compare")
+                                .label("比較表示 (Ctrl+Shift+P)")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.handle_toggle_inline_compare(cx);
+                                })),
+                        )
+                        .child(
+                            self.wrap_test_shell_bounds(
+                                "g2-detach-compare",
+                                Button::new("g2-detach-compare")
+                                    .label("別窓で比較…")
+                                    .disabled(detach_disabled)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.open_compare_window(cx)),
+                                    ),
+                            ),
+                        ),
+                ),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(div().font_bold().child(Label::new("読み仮名（任意）")))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(220.))
-                            .when(name_reading_editable, |d| {
-                                d.child(shared_undo_input(
-                                    &self.name_reading_input,
-                                    ws_handle.clone(),
-                                    mw_handle.clone(),
-                                    "読み仮名（任意）",
-                                ))
-                            })
-                            .when(!name_reading_editable, |d| {
-                                d.child(Label::new(
-                                    name_reading_ro_reason
-                                        .unwrap_or_else(|| "（読取専用）".to_owned()),
-                                ))
-                            }),
-                    ),
+                self.wrap_test_shell_bounds(
+                    "row-name-reading",
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().font_bold().child(Label::new("読み仮名（任意）")))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(220.))
+                                .when(name_reading_editable, |d| {
+                                    d.child(shared_undo_input(
+                                        &self.name_reading_input,
+                                        ws_handle.clone(),
+                                        mw_handle.clone(),
+                                        "読み仮名（任意）",
+                                    ))
+                                })
+                                .when(!name_reading_editable, |d| {
+                                    d.child(Label::new(
+                                        name_reading_ro_reason
+                                            .unwrap_or_else(|| "（読取専用）".to_owned()),
+                                    ))
+                                }),
+                        ),
+                ),
             )
             .child(accordion_bar)
             .child(
@@ -2834,15 +2871,19 @@ impl Render for MainWindow {
                     .rounded_md()
                     .when(is_active, |d| d.border_2().border_color(pal.accent))
                     .child(
-                        Button::new(tab.element_id())
-                            .label(tab.tab_bar_label())
-                            .when(is_active, |b| b.primary())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if !this.is_any_input_composing(cx) {
-                                    this.state.select_tab(tab);
-                                    cx.notify();
-                                }
-                            })),
+                        self.wrap_test_shell_bounds(
+                            tab.element_id(),
+                            Button::new(tab.element_id())
+                                .label(tab.tab_bar_label())
+                                .when(is_active, |b| b.primary())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if !this.is_any_input_composing(cx) {
+                                        this.state.select_tab(tab);
+                                        window.focus(&this.focus_handle, cx);
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
                     ),
             );
         }

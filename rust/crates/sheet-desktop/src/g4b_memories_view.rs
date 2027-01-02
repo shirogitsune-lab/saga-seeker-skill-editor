@@ -39,8 +39,9 @@ use crate::g4b_memories::{
 use crate::shell::TabId;
 use crate::theme::ThemePalette;
 use crate::{
-    DeleteSelectedMemory, DismissMemoryConfirm, DismissMemoryTagConfirm, MainWindow,
-    SelectNextMemorySlot, SelectPrevMemorySlot,
+    DeleteSelectedMemory, DeleteSelectedMemoryTag, DismissMemoryConfirm, DismissMemoryTagConfirm,
+    MainWindow, SelectNextMemorySlot, SelectNextMemoryTag, SelectPrevMemorySlot,
+    SelectPrevMemoryTag,
 };
 
 /// Provisional available-content-width breakpoint (in logical px) below which Tab 5 switches
@@ -170,6 +171,20 @@ fn badge(label: impl Into<SharedString>, color: Rgba, border_color: Rgba) -> imp
         .text_xs()
         .text_color(color)
         .child(Label::new(label))
+}
+
+/// Tab 5-only disabled button styling using `ThemePalette` tokens so disabled labels remain
+/// clearly legible in Dark theme without altering other tabs.
+fn style_tab5_button(btn: Button, is_disabled: bool, pal: ThemePalette) -> Button {
+    if is_disabled {
+        btn.disabled(true)
+            .bg(pal.inner_bg)
+            .border_1()
+            .border_color(pal.status_divider)
+            .text_color(pal.muted)
+    } else {
+        btn
+    }
 }
 
 impl MainWindow {
@@ -347,37 +362,51 @@ impl MainWindow {
         let any_uncommitted = self.memory_tab.has_uncommitted_drafts();
         let orphaned_conflicts = self.memory_tab.orphaned_conflict_drafts(w);
 
+        let active_confirm = self.memory_tab.confirm_flow().clone();
+        let confirm_active = self.memory_tab.has_active_confirm();
+        let confirm_copy = active_confirm.dialog_copy();
+        let is_delete_confirm = matches!(active_confirm, MemoryConfirmFlow::Delete { .. });
+
         // AUD-123: Mount Input/Textarea based on structural editability ONLY so transient IME
         // composition never unmounts the focused input widget during re-render.
         let can_mount_detail =
             selected_slot.is_some_and(|s| self.memory_tab.can_mount_detail_inputs(w, s));
-        let can_add_normal = !composing && self.memory_tab.can_add_normal_memory(w).is_ok();
-        let can_fill = !composing && self.memory_tab.can_fill_placeholders(w).is_ok();
+        let can_add_normal =
+            !composing && !confirm_active && self.memory_tab.can_add_normal_memory(w).is_ok();
+        let can_fill =
+            !composing && !confirm_active && self.memory_tab.can_fill_placeholders(w).is_ok();
 
         let elig = selected_slot.map(|s| self.memory_tab.action_eligibility(w, s));
-        let can_move_up = !composing && elig.as_ref().is_some_and(|e| e.can_move_up.is_ok());
-        let can_move_down = !composing && elig.as_ref().is_some_and(|e| e.can_move_down.is_ok());
+        let can_move_up =
+            !composing && !confirm_active && elig.as_ref().is_some_and(|e| e.can_move_up.is_ok());
+        let can_move_down =
+            !composing && !confirm_active && elig.as_ref().is_some_and(|e| e.can_move_down.is_ok());
         let can_convert = !composing
+            && !confirm_active
             && section_editable
             && selected_row.as_ref().is_some_and(|r| r.is_placeholder);
         let can_replace = !composing
+            && !confirm_active
             && selected_row.as_ref().is_some_and(|r| !r.is_placeholder)
             && elig
                 .as_ref()
                 .is_some_and(|e| e.can_replace_placeholder.is_ok());
-        let can_delete = !composing && elig.as_ref().is_some_and(|e| e.can_remove.is_ok());
-        let can_apply =
-            !composing && can_mount_detail && selected_has_uncommitted && !selected_has_conflict;
-        let can_discard = !composing && selected_has_uncommitted;
-        let active_confirm = self.memory_tab.confirm_flow().clone();
-        let confirm_copy = active_confirm.dialog_copy();
-        let is_delete_confirm = matches!(active_confirm, MemoryConfirmFlow::Delete { .. });
+        let can_delete =
+            !composing && !confirm_active && elig.as_ref().is_some_and(|e| e.can_remove.is_ok());
+        let can_apply = !composing
+            && !confirm_active
+            && can_mount_detail
+            && selected_has_uncommitted
+            && !selected_has_conflict;
+        let can_discard = !composing && !confirm_active && selected_has_uncommitted;
         let feedback = self
             .memory_tab
             .last_feedback()
             .map(|(m, is_err)| (m.to_owned(), is_err));
         let selected_tag_ix = self.memory_tab.selected_tag_index();
-        let can_edit_tags = !composing && can_mount_detail && !selected_has_conflict;
+        let can_edit_tags =
+            !composing && !confirm_active && can_mount_detail && !selected_has_conflict;
+        let can_clear_tag = can_edit_tags && self.memory_tab.can_clear_tag_input();
         let tag_count = selected_detail.as_ref().map_or(0, |r| r.tags.len());
         let can_tag_up = can_edit_tags && selected_tag_ix.is_some_and(|ix| ix > 0);
         let can_tag_down = can_edit_tags && selected_tag_ix.is_some_and(|ix| ix + 1 < tag_count);
@@ -641,43 +670,49 @@ impl MainWindow {
                     .child(
                         self.wrap_test_memory_btn(
                             "memory-btn-add",
-                            Button::new("memory-btn-add")
-                                .small()
-                                .label("通常思い出を追加")
-                                .disabled(!can_add_normal)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if let Some(ws) = &this.workspace {
-                                        let res = ws.update(cx, |w, cx| {
-                                            let r = this.memory_tab.add_normal_memory(w);
-                                            cx.notify();
-                                            r
-                                        });
-                                        if let Ok(pos) = res {
-                                            this.scroll_memory_list_to(pos);
-                                        }
-                                        this.sync_memory_detail_inputs(window, cx);
+                            style_tab5_button(
+                                Button::new("memory-btn-add")
+                                    .small()
+                                    .label("通常思い出を追加"),
+                                !can_add_normal,
+                                pal,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(ws) = &this.workspace {
+                                    let res = ws.update(cx, |w, cx| {
+                                        let r = this.memory_tab.add_normal_memory(w);
+                                        cx.notify();
+                                        r
+                                    });
+                                    if let Ok(pos) = res {
+                                        this.scroll_memory_list_to(pos);
                                     }
-                                    cx.notify();
-                                })),
+                                    this.sync_memory_detail_inputs(window, cx);
+                                }
+                                cx.notify();
+                            })),
                         ),
                     )
                     .child(
                         self.wrap_test_memory_btn(
                             "memory-btn-fill",
-                            Button::new("memory-btn-fill")
-                                .small()
-                                .label("空白保持枠を補充")
-                                .disabled(!can_fill)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if let Some(ws) = &this.workspace {
-                                        ws.update(cx, |w, cx| {
-                                            let _ = this.memory_tab.fill_placeholder_memories(w);
-                                            cx.notify();
-                                        });
-                                        this.sync_memory_detail_inputs(window, cx);
-                                    }
-                                    cx.notify();
-                                })),
+                            style_tab5_button(
+                                Button::new("memory-btn-fill")
+                                    .small()
+                                    .label("空白保持枠を補充"),
+                                !can_fill,
+                                pal,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(ws) = &this.workspace {
+                                    ws.update(cx, |w, cx| {
+                                        let _ = this.memory_tab.fill_placeholder_memories(w);
+                                        cx.notify();
+                                    });
+                                    this.sync_memory_detail_inputs(window, cx);
+                                }
+                                cx.notify();
+                            })),
                         ),
                     ),
             )
@@ -689,109 +724,119 @@ impl MainWindow {
                     .child(
                         self.wrap_test_memory_btn(
                             "memory-btn-up",
-                            Button::new("memory-btn-up")
-                                .small()
-                                .label("上へ")
-                                .disabled(!can_move_up)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if let Some(ws) = &this.workspace {
-                                        let moved_ix = ws.update(cx, |w, cx| {
-                                            let _ = this.memory_tab.move_selected_up(w);
-                                            let ix = this.memory_tab.selected_slot_index(w);
-                                            cx.notify();
-                                            ix
-                                        });
-                                        if let Some(ix) = moved_ix {
-                                            this.scroll_memory_list_to(ix);
-                                        }
-                                        this.sync_memory_detail_inputs(window, cx);
+                            style_tab5_button(
+                                Button::new("memory-btn-up").small().label("上へ"),
+                                !can_move_up,
+                                pal,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(ws) = &this.workspace {
+                                    let moved_ix = ws.update(cx, |w, cx| {
+                                        let _ = this.memory_tab.move_selected_up(w);
+                                        let ix = this.memory_tab.selected_slot_index(w);
+                                        cx.notify();
+                                        ix
+                                    });
+                                    if let Some(ix) = moved_ix {
+                                        this.scroll_memory_list_to(ix);
                                     }
-                                    cx.notify();
-                                })),
+                                    this.sync_memory_detail_inputs(window, cx);
+                                }
+                                cx.notify();
+                            })),
                         ),
                     )
                     .child(
                         self.wrap_test_memory_btn(
                             "memory-btn-down",
-                            Button::new("memory-btn-down")
-                                .small()
-                                .label("下へ")
-                                .disabled(!can_move_down)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if let Some(ws) = &this.workspace {
-                                        let moved_ix = ws.update(cx, |w, cx| {
-                                            let _ = this.memory_tab.move_selected_down(w);
-                                            let ix = this.memory_tab.selected_slot_index(w);
-                                            cx.notify();
-                                            ix
-                                        });
-                                        if let Some(ix) = moved_ix {
-                                            this.scroll_memory_list_to(ix);
-                                        }
-                                        this.sync_memory_detail_inputs(window, cx);
+                            style_tab5_button(
+                                Button::new("memory-btn-down").small().label("下へ"),
+                                !can_move_down,
+                                pal,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(ws) = &this.workspace {
+                                    let moved_ix = ws.update(cx, |w, cx| {
+                                        let _ = this.memory_tab.move_selected_down(w);
+                                        let ix = this.memory_tab.selected_slot_index(w);
+                                        cx.notify();
+                                        ix
+                                    });
+                                    if let Some(ix) = moved_ix {
+                                        this.scroll_memory_list_to(ix);
                                     }
-                                    cx.notify();
-                                })),
+                                    this.sync_memory_detail_inputs(window, cx);
+                                }
+                                cx.notify();
+                            })),
                         ),
                     )
                     .child(
                         self.wrap_test_memory_btn(
                             "memory-btn-convert",
-                            Button::new("memory-btn-convert")
-                                .small()
-                                .label("通常へ変換")
-                                .disabled(!can_convert)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if let Some(ws) = &this.workspace {
-                                        this.memory_confirm_return_focus =
-                                            Some(this.memory_list_focus.clone());
-                                        let _ = this
-                                            .memory_tab
-                                            .request_convert_selected_to_normal(ws.read(cx));
-                                        window.focus(&this.memory_list_focus, cx);
-                                    }
-                                    cx.notify();
-                                })),
+                            style_tab5_button(
+                                Button::new("memory-btn-convert")
+                                    .small()
+                                    .label("通常へ変換"),
+                                !can_convert,
+                                pal,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(ws) = &this.workspace {
+                                    this.memory_confirm_return_focus =
+                                        Some(this.memory_list_focus.clone());
+                                    let _ = this
+                                        .memory_tab
+                                        .request_convert_selected_to_normal(ws.read(cx));
+                                    window.focus(&this.memory_list_focus, cx);
+                                }
+                                cx.notify();
+                            })),
                         ),
                     )
                     .child(
                         self.wrap_test_memory_btn(
                             "memory-btn-replace",
-                            Button::new("memory-btn-replace")
-                                .small()
-                                .label("空白枠へ置換")
-                                .disabled(!can_replace)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if let Some(ws) = &this.workspace {
-                                        this.memory_confirm_return_focus =
-                                            Some(this.memory_list_focus.clone());
-                                        let _ = this
-                                            .memory_tab
-                                            .request_replace_selected_with_placeholder(ws.read(cx));
-                                        window.focus(&this.memory_list_focus, cx);
-                                    }
-                                    cx.notify();
-                                })),
+                            style_tab5_button(
+                                Button::new("memory-btn-replace")
+                                    .small()
+                                    .label("空白枠へ置換"),
+                                !can_replace,
+                                pal,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(ws) = &this.workspace {
+                                    this.memory_confirm_return_focus =
+                                        Some(this.memory_list_focus.clone());
+                                    let _ = this
+                                        .memory_tab
+                                        .request_replace_selected_with_placeholder(ws.read(cx));
+                                    window.focus(&this.memory_list_focus, cx);
+                                }
+                                cx.notify();
+                            })),
                         ),
                     )
                     .child(
                         self.wrap_test_memory_btn(
                             "memory-btn-delete",
-                            Button::new("memory-btn-delete")
-                                .small()
-                                .danger()
-                                .label("一覧から削除")
-                                .disabled(!can_delete)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if let Some(ws) = &this.workspace {
-                                        this.memory_confirm_return_focus =
-                                            Some(this.memory_list_focus.clone());
-                                        let _ =
-                                            this.memory_tab.request_delete_selected(ws.read(cx));
-                                        window.focus(&this.memory_list_focus, cx);
-                                    }
-                                    cx.notify();
-                                })),
+                            style_tab5_button(
+                                Button::new("memory-btn-delete")
+                                    .small()
+                                    .danger()
+                                    .label("一覧から削除"),
+                                !can_delete,
+                                pal,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(ws) = &this.workspace {
+                                    this.memory_confirm_return_focus =
+                                        Some(this.memory_list_focus.clone());
+                                    let _ = this.memory_tab.request_delete_selected(ws.read(cx));
+                                    window.focus(&this.memory_list_focus, cx);
+                                }
+                                cx.notify();
+                            })),
                         ),
                     ),
             )
@@ -925,18 +970,19 @@ impl MainWindow {
                                     .child(Label::new(orphan_reason)),
                             ),
                     )
-                    .child(
+                    .child(style_tab5_button(
                         Button::new(("memory-orphan-discard", orphan_uid))
                             .small()
                             .outline()
-                            .label("この未反映入力を破棄")
-                            .disabled(composing)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let _ = this.memory_tab.discard_uncommitted_by_uid(orphan_uid);
-                                this.sync_memory_detail_inputs(window, cx);
-                                cx.notify();
-                            })),
-                    ),
+                            .label("この未反映入力を破棄"),
+                        composing || confirm_active,
+                        pal,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let _ = this.memory_tab.discard_uncommitted_by_uid(orphan_uid);
+                        this.sync_memory_detail_inputs(window, cx);
+                        cx.notify();
+                    }))),
             );
         }
 
@@ -995,13 +1041,17 @@ impl MainWindow {
                             .child(
                                 self.wrap_test_memory_btn(
                                     "memory-confirm-ok",
-                                    Button::new("memory-confirm-ok")
-                                        .small()
-                                        .when(is_delete_confirm, |b| b.danger())
-                                        .when(!is_delete_confirm, |b| b.primary())
-                                        .label(confirm_label)
-                                        .disabled(composing)
-                                        .on_click(cx.listener(|this, _, window, cx| {
+                                    style_tab5_button(
+                                        Button::new("memory-confirm-ok")
+                                            .small()
+                                            .when(is_delete_confirm, |b| b.danger())
+                                            .when(!is_delete_confirm, |b| b.primary())
+                                            .label(confirm_label),
+                                        composing,
+                                        pal,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
                                             if let Some(ws) = &this.workspace {
                                                 ws.update(cx, |w, cx| {
                                                     let _ = this.memory_tab.confirm_active_flow(w);
@@ -1017,7 +1067,8 @@ impl MainWindow {
                                                 window.focus(&target, cx);
                                             }
                                             cx.notify();
-                                        })),
+                                        },
+                                    )),
                                 ),
                             )
                             .child(
@@ -1112,11 +1163,37 @@ impl MainWindow {
                             .bg(pal.card_bg)
                             .flex()
                             .flex_col()
-                            .gap_1()
+                            .gap_2()
                             .child(div().text_sm().font_bold().child(Label::new("空白保持枠です")))
                             .child(div().text_xs().text_color(pal.muted).child(Label::new(
-                                "この枠は位置を保持するための空白枠であり、直接編集できません。編集するには左の「通常へ変換」を実行してください。",
-                            ))),
+                                "この枠は位置を保持するための空白枠であり、直接編集できません。編集するには「通常へ変換」を実行してください。",
+                            )))
+                            .child(
+                                div().flex().flex_wrap().gap_2().child(
+                                    self.wrap_test_memory_btn(
+                                        "memory-btn-convert-detail",
+                                        style_tab5_button(
+                                            Button::new("memory-btn-convert-detail")
+                                                .small()
+                                                .primary()
+                                                .label("通常へ変換"),
+                                            !can_convert,
+                                            pal,
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            if let Some(ws) = &this.workspace {
+                                                this.memory_confirm_return_focus =
+                                                    Some(this.memory_list_focus.clone());
+                                                let _ = this
+                                                    .memory_tab
+                                                    .request_convert_selected_to_normal(ws.read(cx));
+                                                window.focus(&this.memory_list_focus, cx);
+                                            }
+                                            cx.notify();
+                                        })),
+                                    ),
+                                ),
+                            ),
                     );
                 } else {
                     let (title_cnt, title_over) = format_memory_char_count(&rec.title);
@@ -1335,7 +1412,9 @@ impl MainWindow {
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         if let Some(ws) = &this.workspace {
-                                            this.memory_tab.select_tag(Some(tag_idx), ws.read(cx));
+                                            let _ = this
+                                                .memory_tab
+                                                .select_tag(Some(tag_idx), ws.read(cx));
                                             this.sync_memory_detail_inputs(window, cx);
                                             window.focus(&this.memory_tags_focus, cx);
                                         }
@@ -1372,12 +1451,20 @@ impl MainWindow {
                         }
                     }
 
+                    // AUD-149: keep empty tag lists out of the Tab order while focused controls
+                    // (or non-empty tag lists) remain reachable via Tab / Shift+Tab.
+                    let tag_list_focus = self
+                        .memory_tags_focus
+                        .clone()
+                        .tab_stop(!rec.tags.is_empty() || tags_focused);
                     let tag_list = div()
                         .id("memory-tags-scroll")
-                        .tab_stop(true)
-                        .track_focus(&self.memory_tags_focus)
+                        .tab_stop(!rec.tags.is_empty() || tags_focused)
+                        .track_focus(&tag_list_focus)
                         .track_scroll(&self.memory_tag_scroll)
                         .key_context("MemoryTags")
+                        .flex_shrink_0()
+                        .min_h(rems(5.0))
                         .max_h(rems(7.5))
                         .overflow_y_scroll()
                         .flex()
@@ -1388,6 +1475,48 @@ impl MainWindow {
                         .when(tags_focused, |d| d.border_2().border_color(pal.focus_ring))
                         .when(!tags_focused, |d| d.border_1().border_color(pal.border))
                         .bg(pal.card_bg)
+                        .on_action(cx.listener(|this, _: &SelectPrevMemoryTag, window, cx| {
+                            if this.is_any_input_composing(cx) {
+                                return;
+                            }
+                            if let Some(ws) = &this.workspace
+                                && let Ok(Some(ix)) = this.memory_tab.select_prev_tag(ws.read(cx))
+                            {
+                                this.memory_tag_scroll.scroll_to_item(ix);
+                                this.sync_memory_detail_inputs(window, cx);
+                            }
+                            cx.notify();
+                        }))
+                        .on_action(cx.listener(|this, _: &SelectNextMemoryTag, window, cx| {
+                            if this.is_any_input_composing(cx) {
+                                return;
+                            }
+                            if let Some(ws) = &this.workspace
+                                && let Ok(Some(ix)) = this.memory_tab.select_next_tag(ws.read(cx))
+                            {
+                                this.memory_tag_scroll.scroll_to_item(ix);
+                                this.sync_memory_detail_inputs(window, cx);
+                            }
+                            cx.notify();
+                        }))
+                        .on_action(
+                            cx.listener(|this, _: &DeleteSelectedMemoryTag, window, cx| {
+                                if this.is_any_input_composing(cx) {
+                                    return;
+                                }
+                                if let Some(ws) = &this.workspace {
+                                    let _ = this.memory_tab.remove_selected_tag(ws.read(cx));
+                                    if let Some(ix) = this.memory_tab.selected_tag_index() {
+                                        this.memory_tag_scroll.scroll_to_item(ix);
+                                    } else {
+                                        let fh = this.memory_tag_input.read(cx).focus_handle(cx);
+                                        window.focus(&fh, cx);
+                                    }
+                                    this.sync_memory_detail_inputs(window, cx);
+                                }
+                                cx.notify();
+                            }),
+                        )
                         .on_action(
                             cx.listener(|this, _: &DismissMemoryTagConfirm, window, cx| {
                                 let fallback = this.memory_tags_focus.clone();
@@ -1433,141 +1562,142 @@ impl MainWindow {
                                         .child(
                                             self.wrap_test_memory_btn(
                                                 "memory-tag-add",
-                                                Button::new("memory-tag-add")
-                                                    .small()
-                                                    .label("追加")
-                                                    .disabled(!can_edit_tags)
-                                                    .on_click(cx.listener(
-                                                        |this, _, window, cx| {
-                                                            if let Some(ws) = &this.workspace
-                                                                && let Ok(ix) = this
-                                                                    .memory_tab
-                                                                    .add_tag(ws.read(cx))
-                                                            {
-                                                                this.memory_tag_scroll
-                                                                    .scroll_to_item(ix);
-                                                                this.sync_memory_detail_inputs(
-                                                                    window, cx,
-                                                                );
-                                                            }
-                                                            cx.notify();
-                                                        },
-                                                    )),
+                                                style_tab5_button(
+                                                    Button::new("memory-tag-add")
+                                                        .small()
+                                                        .label("追加"),
+                                                    !can_edit_tags,
+                                                    pal,
+                                                )
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    if let Some(ws) = &this.workspace
+                                                        && let Ok(ix) =
+                                                            this.memory_tab.add_tag(ws.read(cx))
+                                                    {
+                                                        this.memory_tag_scroll.scroll_to_item(ix);
+                                                        this.sync_memory_detail_inputs(window, cx);
+                                                    }
+                                                    cx.notify();
+                                                })),
+                                            ),
+                                        )
+                                        .child(
+                                            self.wrap_test_memory_btn(
+                                                "memory-tag-clear",
+                                                style_tab5_button(
+                                                    Button::new("memory-tag-clear")
+                                                        .small()
+                                                        .outline()
+                                                        .label("入力クリア"),
+                                                    !can_clear_tag,
+                                                    pal,
+                                                )
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    if let Some(ws) = &this.workspace {
+                                                        let _ = this
+                                                            .memory_tab
+                                                            .clear_tag_input_draft(ws.read(cx));
+                                                        this.sync_memory_detail_inputs(window, cx);
+                                                    }
+                                                    cx.notify();
+                                                })),
                                             ),
                                         )
                                         .child(
                                             self.wrap_test_memory_btn(
                                                 "memory-tag-update",
-                                                Button::new("memory-tag-update")
-                                                    .small()
-                                                    .label("更新")
-                                                    .disabled(
-                                                        !can_edit_tags || selected_tag_ix.is_none(),
-                                                    )
-                                                    .on_click(cx.listener(
-                                                        |this, _, window, cx| {
-                                                            if let Some(ws) = &this.workspace {
-                                                                let _ = this
-                                                                    .memory_tab
-                                                                    .update_selected_tag(
-                                                                        ws.read(cx),
-                                                                    );
-                                                                this.sync_memory_detail_inputs(
-                                                                    window, cx,
-                                                                );
-                                                            }
-                                                            cx.notify();
-                                                        },
-                                                    )),
+                                                style_tab5_button(
+                                                    Button::new("memory-tag-update")
+                                                        .small()
+                                                        .label("更新"),
+                                                    !can_edit_tags || selected_tag_ix.is_none(),
+                                                    pal,
+                                                )
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    if let Some(ws) = &this.workspace {
+                                                        let _ = this
+                                                            .memory_tab
+                                                            .update_selected_tag(ws.read(cx));
+                                                        this.sync_memory_detail_inputs(window, cx);
+                                                    }
+                                                    cx.notify();
+                                                })),
                                             ),
                                         )
                                         .child(
                                             self.wrap_test_memory_btn(
                                                 "memory-tag-delete",
-                                                Button::new("memory-tag-delete")
-                                                    .small()
-                                                    .danger()
-                                                    .label("削除")
-                                                    .disabled(
-                                                        !can_edit_tags || selected_tag_ix.is_none(),
-                                                    )
-                                                    .on_click(cx.listener(
-                                                        |this, _, window, cx| {
-                                                            if let Some(ws) = &this.workspace {
-                                                                let _ = this
-                                                                    .memory_tab
-                                                                    .remove_selected_tag(
-                                                                        ws.read(cx),
-                                                                    );
-                                                                this.sync_memory_detail_inputs(
-                                                                    window, cx,
-                                                                );
-                                                            }
-                                                            cx.notify();
-                                                        },
-                                                    )),
+                                                style_tab5_button(
+                                                    Button::new("memory-tag-delete")
+                                                        .small()
+                                                        .danger()
+                                                        .label("削除"),
+                                                    !can_edit_tags || selected_tag_ix.is_none(),
+                                                    pal,
+                                                )
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    if let Some(ws) = &this.workspace {
+                                                        let _ = this
+                                                            .memory_tab
+                                                            .remove_selected_tag(ws.read(cx));
+                                                        this.sync_memory_detail_inputs(window, cx);
+                                                    }
+                                                    cx.notify();
+                                                })),
                                             ),
                                         )
                                         .child(
                                             self.wrap_test_memory_btn(
                                                 "memory-tag-up",
-                                                Button::new("memory-tag-up")
-                                                    .small()
-                                                    .label("タグを上へ")
-                                                    .disabled(!can_tag_up)
-                                                    .on_click(cx.listener(
-                                                        |this, _, window, cx| {
-                                                            if let Some(ws) = &this.workspace {
-                                                                let _ = this
-                                                                    .memory_tab
-                                                                    .move_selected_tag_up(
-                                                                        ws.read(cx),
-                                                                    );
-                                                                if let Some(ix) = this
-                                                                    .memory_tab
-                                                                    .selected_tag_index()
-                                                                {
-                                                                    this.memory_tag_scroll
-                                                                        .scroll_to_item(ix);
-                                                                }
-                                                                this.sync_memory_detail_inputs(
-                                                                    window, cx,
-                                                                );
-                                                            }
-                                                            cx.notify();
-                                                        },
-                                                    )),
+                                                style_tab5_button(
+                                                    Button::new("memory-tag-up")
+                                                        .small()
+                                                        .label("タグを上へ"),
+                                                    !can_tag_up,
+                                                    pal,
+                                                )
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    if let Some(ws) = &this.workspace {
+                                                        let _ = this
+                                                            .memory_tab
+                                                            .move_selected_tag_up(ws.read(cx));
+                                                        if let Some(ix) =
+                                                            this.memory_tab.selected_tag_index()
+                                                        {
+                                                            this.memory_tag_scroll
+                                                                .scroll_to_item(ix);
+                                                        }
+                                                        this.sync_memory_detail_inputs(window, cx);
+                                                    }
+                                                    cx.notify();
+                                                })),
                                             ),
                                         )
                                         .child(
                                             self.wrap_test_memory_btn(
                                                 "memory-tag-down",
-                                                Button::new("memory-tag-down")
-                                                    .small()
-                                                    .label("タグを下へ")
-                                                    .disabled(!can_tag_down)
-                                                    .on_click(cx.listener(
-                                                        |this, _, window, cx| {
-                                                            if let Some(ws) = &this.workspace {
-                                                                let _ = this
-                                                                    .memory_tab
-                                                                    .move_selected_tag_down(
-                                                                        ws.read(cx),
-                                                                    );
-                                                                if let Some(ix) = this
-                                                                    .memory_tab
-                                                                    .selected_tag_index()
-                                                                {
-                                                                    this.memory_tag_scroll
-                                                                        .scroll_to_item(ix);
-                                                                }
-                                                                this.sync_memory_detail_inputs(
-                                                                    window, cx,
-                                                                );
-                                                            }
-                                                            cx.notify();
-                                                        },
-                                                    )),
+                                                style_tab5_button(
+                                                    Button::new("memory-tag-down")
+                                                        .small()
+                                                        .label("タグを下へ"),
+                                                    !can_tag_down,
+                                                    pal,
+                                                )
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    if let Some(ws) = &this.workspace {
+                                                        let _ = this
+                                                            .memory_tab
+                                                            .move_selected_tag_down(ws.read(cx));
+                                                        if let Some(ix) =
+                                                            this.memory_tab.selected_tag_index()
+                                                        {
+                                                            this.memory_tag_scroll
+                                                                .scroll_to_item(ix);
+                                                        }
+                                                        this.sync_memory_detail_inputs(window, cx);
+                                                    }
+                                                    cx.notify();
+                                                })),
                                             ),
                                         ),
                                 )
@@ -1627,11 +1757,15 @@ impl MainWindow {
                     .child(
                         self.wrap_test_memory_btn(
                             "memory-btn-discard",
-                            Button::new("memory-btn-discard")
-                                .outline()
-                                .label("未反映を破棄")
-                                .disabled(!can_discard)
-                                .on_click(cx.listener(|this, _, window, cx| {
+                            style_tab5_button(
+                                Button::new("memory-btn-discard")
+                                    .outline()
+                                    .label("未反映を破棄"),
+                                !can_discard,
+                                pal,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
                                     if let Some(ws) = &this.workspace {
                                         this.memory_confirm_return_focus =
                                             Some(this.memory_list_focus.clone());
@@ -1641,17 +1775,22 @@ impl MainWindow {
                                         window.focus(&this.memory_list_focus, cx);
                                     }
                                     cx.notify();
-                                })),
+                                },
+                            )),
                         ),
                     )
                     .child(
                         self.wrap_test_memory_btn(
                             "memory-btn-apply",
-                            Button::new("memory-btn-apply")
-                                .primary()
-                                .label("変更を反映")
-                                .disabled(!can_apply)
-                                .on_click(cx.listener(|this, _, window, cx| {
+                            style_tab5_button(
+                                Button::new("memory-btn-apply")
+                                    .primary()
+                                    .label("変更を反映"),
+                                !can_apply,
+                                pal,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
                                     if let Some(ws) = &this.workspace {
                                         ws.update(cx, |w, cx| {
                                             let _ = this.memory_tab.apply_selected_memory(w);
@@ -1660,7 +1799,8 @@ impl MainWindow {
                                         this.sync_memory_detail_inputs(window, cx);
                                     }
                                     cx.notify();
-                                })),
+                                },
+                            )),
                         ),
                     ),
             );
@@ -1735,6 +1875,9 @@ mod tests {
             ("down", "g1_shell::SelectNextMemorySlot", "MemoryList"),
             ("delete", "g1_shell::DeleteSelectedMemory", "MemoryList"),
             ("escape", "g1_shell::DismissMemoryConfirm", "MemoryList"),
+            ("up", "g1_shell::SelectPrevMemoryTag", "MemoryTags"),
+            ("down", "g1_shell::SelectNextMemoryTag", "MemoryTags"),
+            ("delete", "g1_shell::DeleteSelectedMemoryTag", "MemoryTags"),
             ("escape", "g1_shell::DismissMemoryTagConfirm", "MemoryTags"),
         ];
         for (key, action, ctx) in expected_contexts {
@@ -2817,6 +2960,442 @@ mod tests {
         assert!(
             done.load(Ordering::SeqCst),
             "g4b_07 real-window test did not finish"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[::core::prelude::v1::test]
+    fn aud_149_real_window_mouse_free_tab_order_and_tag_keyboard_flow() {
+        if std::env::var_os("SAGA_SEEKER_RUN_REAL_GPUI_WINDOW").is_none() {
+            println!(
+                "[R4-G4B] CI_SKIPPED_REAL_WINDOW: aud_149 real GPUI window Tab-order test not executed (SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1 unset; NOT counted as real-window pass)."
+            );
+            return;
+        }
+        use crate::g2_editor::SheetWorkspace;
+        use crate::shell::G1ShellState;
+        use crate::{MainWindow, bind_shell_keys};
+        use sheet_app::{AppSettings, BackgroundMode, ProcessSaveGate, SettingsStore, ThemeMode};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let make_html = || {
+            let mut ws = SheetWorkspace::open_bytes(
+                "seed.html",
+                make_blank_window_html("g4b-aud149"),
+                ProcessSaveGate::new(),
+            )
+            .unwrap();
+            for i in 0..3 {
+                let pos = ws
+                    .session_mut()
+                    .add_normal_memory(format!("mem-{i}"))
+                    .unwrap();
+                let tags = if i == 0 {
+                    vec![
+                        "既存タグ1".to_owned(),
+                        "既存タグ2".to_owned(),
+                        "既存タグ3".to_owned(),
+                    ]
+                } else {
+                    vec![]
+                };
+                ws.session_mut()
+                    .commit_memory_edits(
+                        pos,
+                        format!("記憶{}", i + 1),
+                        format!("概要{}", i + 1),
+                        format!("場所{}", i + 1),
+                        format!("意図{}", i + 1),
+                        format!("結果{}", i + 1),
+                        tags,
+                    )
+                    .unwrap();
+            }
+            ws.render_draft_bytes().unwrap()
+        };
+
+        let dir = std::env::temp_dir().join(format!("saga-seeker-aud149-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = SettingsStore::new(dir.join("settings.ini"));
+        let state = G1ShellState::from_settings(
+            AppSettings {
+                theme: ThemeMode::Dark,
+                basic_background: BackgroundMode::None,
+                ..AppSettings::default()
+            },
+            false,
+        );
+        let done = Arc::new(AtomicBool::new(false));
+        let done_flag = done.clone();
+        let opts = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                point(px(60.0), px(60.0)),
+                size(px(1280.0), px(800.0)),
+            ))),
+            titlebar: Some(TitlebarOptions {
+                title: Some(crate::V3_DESKTOP_WINDOW_TITLE.into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        gpui_kit::application().run(move |cx| {
+            gpui_kit::init(cx);
+            bind_shell_keys(cx);
+            let task = gpui_kit::open_window(opts, cx, move |window, cx| {
+                cx.new(|cx| {
+                    let mut mw = MainWindow::with_state(state, store, None, None, window, cx);
+                    mw.open_sheet_from_bytes("aud149.html".to_owned(), make_html(), window, cx)
+                        .expect("open aud149 sheet");
+                    mw
+                })
+            });
+            cx.spawn(async move |cx| {
+                let (main_win, view) = task.await.expect("open main window");
+                pump_frame(&main_win, cx).await;
+
+                // 1. Negative control: bare FocusHandle defaults to tab_stop == false (exact AUD-149 root cause).
+                main_win
+                    .update(cx, |_, _, cx| {
+                        let bare = cx.focus_handle();
+                        assert!(
+                            !bare.tab_stop,
+                            "AUD-149 negative control: bare FocusHandle must default to tab_stop=false"
+                        );
+                        let v = view.read(cx);
+                        assert!(v.memory_list_focus.tab_stop);
+                        assert!(v.memory_tags_focus.tab_stop);
+                    })
+                    .unwrap();
+
+                // 2. NO mouse click anywhere! Switch to Tab 5 via real keyboard shortcut Alt+5.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        send_key_no_simulated_ime(window, "alt-5", cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                maybe_capture_png("aud149_dark_1280_tags.png", cx).await;
+
+                // 3. Press real Tab repeatedly and track visited controls on Tab 5 (memory 0 has 3 tags).
+                let mut saw_list = false;
+                let mut saw_title = false;
+                let mut saw_summary = false;
+                let mut saw_location = false;
+                let mut saw_intent = false;
+                let mut saw_outcome = false;
+                let mut saw_tag_input = false;
+                let mut saw_tags_list = false;
+                for _ in 0..45 {
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            send_key_no_simulated_ime(window, "tab", cx);
+                        })
+                        .unwrap();
+                    pump_frame(&main_win, cx).await;
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            let v = view.read(cx);
+                            saw_list |= v.memory_list_focus.is_focused(window);
+                            saw_title |= v
+                                .memory_title_input
+                                .read(cx)
+                                .focus_handle(cx)
+                                .is_focused(window);
+                            saw_summary |= v
+                                .memory_summary_area
+                                .read(cx)
+                                .focus_handle(cx)
+                                .is_focused(window);
+                            saw_location |= v
+                                .memory_location_area
+                                .read(cx)
+                                .focus_handle(cx)
+                                .is_focused(window);
+                            saw_intent |= v
+                                .memory_intent_area
+                                .read(cx)
+                                .focus_handle(cx)
+                                .is_focused(window);
+                            saw_outcome |= v
+                                .memory_outcome_area
+                                .read(cx)
+                                .focus_handle(cx)
+                                .is_focused(window);
+                            saw_tag_input |= v
+                                .memory_tag_input
+                                .read(cx)
+                                .focus_handle(cx)
+                                .is_focused(window);
+                            saw_tags_list |= v.memory_tags_focus.is_focused(window);
+                        })
+                        .unwrap();
+                }
+                assert!(saw_list, "AUD-149: Tab traversal must reach memory_list_focus");
+                assert!(saw_title, "AUD-149: Tab traversal must reach memory_title_input");
+                assert!(saw_summary, "AUD-149: Tab traversal must reach memory_summary_area");
+                assert!(saw_location, "AUD-149: Tab traversal must reach memory_location_area");
+                assert!(saw_intent, "AUD-149: Tab traversal must reach memory_intent_area");
+                assert!(saw_outcome, "AUD-149: Tab traversal must reach memory_outcome_area");
+                assert!(saw_tag_input, "AUD-149: Tab traversal must reach memory_tag_input");
+                assert!(saw_tags_list, "AUD-149: Tab traversal must reach memory_tags_focus");
+
+                // 4. Reverse Shift+Tab traversal from memory_tags_focus back to memory_tag_input.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let tags_fh = view.read(cx).memory_tags_focus.clone();
+                        window.focus(&tags_fh, cx);
+                        assert!(tags_fh.is_focused(window));
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                let mut shift_tab_saw_tag_input = false;
+                for _ in 0..10 {
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            send_key_no_simulated_ime(window, "shift-tab", cx);
+                        })
+                        .unwrap();
+                    pump_frame(&main_win, cx).await;
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            let v = view.read(cx);
+                            shift_tab_saw_tag_input |= v
+                                .memory_tag_input
+                                .read(cx)
+                                .focus_handle(cx)
+                                .is_focused(window);
+                        })
+                        .unwrap();
+                    if shift_tab_saw_tag_input {
+                        break;
+                    }
+                }
+                assert!(
+                    shift_tab_saw_tag_input,
+                    "AUD-149: Shift+Tab from tag list must reach memory_tag_input"
+                );
+
+                // 5. Real Up / Down / Delete keyboard flow on MemoryTags.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let tags_fh = view.read(cx).memory_tags_focus.clone();
+                        window.focus(&tags_fh, cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, window, cx| {
+                        send_key_no_simulated_ime(window, "down", cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, _, cx| {
+                        assert_eq!(view.read(cx).memory_tab.selected_tag_index(), Some(0));
+                        assert_eq!(view.read(cx).memory_tab.tag_input_draft(), "既存タグ1");
+                    })
+                    .unwrap();
+                main_win
+                    .update(cx, |_, window, cx| {
+                        send_key_no_simulated_ime(window, "down", cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, _, cx| {
+                        assert_eq!(view.read(cx).memory_tab.selected_tag_index(), Some(1));
+                        assert_eq!(view.read(cx).memory_tab.tag_input_draft(), "既存タグ2");
+                    })
+                    .unwrap();
+                main_win
+                    .update(cx, |_, window, cx| {
+                        send_key_no_simulated_ime(window, "up", cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, _, cx| {
+                        assert_eq!(view.read(cx).memory_tab.selected_tag_index(), Some(0));
+                    })
+                    .unwrap();
+                // Delete tag 0 via real Delete key -> tags become ["既存タグ2", "既存タグ3"].
+                main_win
+                    .update(cx, |_, window, cx| {
+                        send_key_no_simulated_ime(window, "delete", cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, _, cx| {
+                        let v = view.read(cx);
+                        let w = v.workspace.as_ref().unwrap().read(cx);
+                        let rec = v.memory_tab.detail_record(w, 0).unwrap();
+                        assert_eq!(rec.tags, vec!["既存タグ2", "既存タグ3"]);
+                        assert!(v.memory_tab.has_gui_uncommitted_changes());
+                    })
+                    .unwrap();
+
+                // 6. Switch to 0-tag memory 1 via keyboard Down on MemoryList:
+                //    empty tag list must be skipped by Tab while tag input stays reachable.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let list_fh = view.read(cx).memory_list_focus.clone();
+                        window.focus(&list_fh, cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, window, cx| {
+                        send_key_no_simulated_ime(window, "down", cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, _, cx| {
+                        let v = view.read(cx);
+                        let w = v.workspace.as_ref().unwrap().read(cx);
+                        assert_eq!(v.memory_tab.selected_slot_index(w), Some(1));
+                        assert_eq!(v.memory_tab.tag_input_draft(), "");
+                    })
+                    .unwrap();
+                let mut zero_tag_saw_input = false;
+                let mut zero_tag_saw_empty_list = false;
+                for _ in 0..25 {
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            send_key_no_simulated_ime(window, "tab", cx);
+                        })
+                        .unwrap();
+                    pump_frame(&main_win, cx).await;
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            let v = view.read(cx);
+                            zero_tag_saw_input |= v
+                                .memory_tag_input
+                                .read(cx)
+                                .focus_handle(cx)
+                                .is_focused(window);
+                            zero_tag_saw_empty_list |= v.memory_tags_focus.is_focused(window);
+                        })
+                        .unwrap();
+                }
+                assert!(
+                    zero_tag_saw_input,
+                    "AUD-149: 0-tag memory must still reach memory_tag_input via Tab"
+                );
+                assert!(
+                    !zero_tag_saw_empty_list,
+                    "AUD-149: empty tag list must not trap Tab focus"
+                );
+
+                // 7. Right-pane placeholder "通常へ変換" button + Dark disabled button capture.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        view.update(cx, |this, cx| {
+                            if let Some(ws) = &this.workspace {
+                                ws.update(cx, |w, cx| {
+                                    let _ = this.memory_tab.fill_placeholder_memories(w);
+                                    cx.notify();
+                                });
+                                let _ = this.memory_tab.select_slot_by_index(3, ws.read(cx));
+                                this.sync_memory_detail_inputs(window, cx);
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                maybe_capture_png("aud149_dark_1280_placeholder_disabled.png", cx).await;
+                let convert_detail_bounds = main_win
+                    .update(cx, |_, _, cx| {
+                        view.read(cx)
+                            .test_memory_button_bounds
+                            .borrow()
+                            .get("memory-btn-convert-detail")
+                            .copied()
+                    })
+                    .unwrap()
+                    .expect("memory-btn-convert-detail must render on placeholder");
+                main_win
+                    .update(cx, |_, window, cx| {
+                        click_bounds(window, convert_detail_bounds, cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, window, cx| {
+                        assert!(matches!(
+                            view.read(cx).memory_tab.confirm_flow(),
+                            MemoryConfirmFlow::ConvertToNormal { .. }
+                        ));
+                        send_key_no_simulated_ime(window, "escape", cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, _, cx| {
+                        assert!(!view.read(cx).memory_tab.has_active_confirm());
+                    })
+                    .unwrap();
+
+                // Optional Light / HighContrast / 640px stacked captures.
+                if std::env::var_os("SAGA_SEEKER_CAPTURE_DIR").is_some() {
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            view.update(cx, |this, cx| {
+                                this.state.set_theme(ThemeMode::Light, &this.settings_store);
+                                crate::sync_gpui_theme(ThemeMode::Light, Some(window), cx);
+                                if let Some(ws) = &this.workspace {
+                                    let _ = this.memory_tab.select_slot_by_index(0, ws.read(cx));
+                                    this.sync_memory_detail_inputs(window, cx);
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .unwrap();
+                    pump_frame(&main_win, cx).await;
+                    maybe_capture_png("aud149_light_1280.png", cx).await;
+
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            view.update(cx, |this, cx| {
+                                this.state.set_theme(ThemeMode::HighContrast, &this.settings_store);
+                                crate::sync_gpui_theme(ThemeMode::HighContrast, Some(window), cx);
+                                cx.notify();
+                            });
+                        })
+                        .unwrap();
+                    pump_frame(&main_win, cx).await;
+                    maybe_capture_png("aud149_hc_1280.png", cx).await;
+
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            view.update(cx, |this, cx| {
+                                this.state.set_theme(ThemeMode::Light, &this.settings_store);
+                                crate::sync_gpui_theme(ThemeMode::Light, Some(window), cx);
+                                cx.notify();
+                            });
+                            window.resize(size(px(640.0), px(760.0)));
+                        })
+                        .unwrap();
+                    pump_frame(&main_win, cx).await;
+                    maybe_capture_png("aud149_light_640_stacked.png", cx).await;
+                }
+
+                done_flag.store(true, Ordering::SeqCst);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        assert!(
+            done.load(Ordering::SeqCst),
+            "aud_149 real-window test did not finish"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

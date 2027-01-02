@@ -236,8 +236,33 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "g4b_memories_view::tests::g4b_06_keybindings_layout_and_focus_contexts",
         "g4b_memories_view::tests::g4b_06_real_window_tab5_gui_event_flow_and_scroll_bounds",
         "g4b_memories_view::tests::g4b_07_real_window_tab5_ime_uncommitted_conflicts_and_aud147_controls",
+        "g4b_memories::tests::aud_148_tag_input_draft_preserved_per_memory_and_guarded",
+        "g4b_memories_view::tests::aud_149_real_window_mouse_free_tab_order_and_tag_keyboard_flow",
+        "g4b_memories::tests::aud_150_confirm_flow_guards_post_request_edits_and_state_changes",
     ),
 }
+
+# Exact list of Rust tests gated by SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1 (aud_90 stays unconditional).
+REAL_WINDOW_GATED_TESTS = (
+    "g2_status_view::tests::tab2_02_real_window_status_dropdown_expand_select_esc_undo_readonly_and_bottom_popup",
+    "g3b_personalities_view::tests::aud_116_real_window_gui_event_flow_and_negative_cases",
+    "g3b_personalities_view::tests::aud_118_real_window_catalog_scroll_tracking_and_bounds",
+    "g3b_personalities_view::tests::aud_116_real_window_ime_commit_enter_with_selected_candidate",
+    "g3c_skills_view::tests::g3c_07_real_window_tab3_gui_event_flow_and_catalog_scroll_bounds",
+    "g3c_skills_view::tests::g3c_08_real_window_tab3_ime_protected_replace_and_id_repair",
+    "g3c_skills_view::tests::aud_123_real_window_ime_inputs_stay_mounted_across_rerender",
+    "g3c_skills_view::tests::aud_124_real_window_gui_event_buttons_and_true_scroll_negative_control",
+    "g3c_skills_view::tests::aud_125_126_real_window_protected_replace_gui_events_and_compare_undo",
+    "g3d_integration::tests::g3d_03_real_window_cross_tab_compare_window_and_focus_integration",
+    "g4b_memories_view::tests::g4b_06_real_window_tab5_gui_event_flow_and_scroll_bounds",
+    "g4b_memories_view::tests::g4b_07_real_window_tab5_ime_uncommitted_conflicts_and_aud147_controls",
+    "g4b_memories_view::tests::aud_149_real_window_mouse_free_tab_order_and_tag_keyboard_flow",
+    "tests::r4_g1_gpui_action_dispatch_and_focus_traversal",
+    "tests::aud_91_92_93_normal_startup_two_window_and_ime_integration",
+    "tests::aud_94_95_real_window_compare_lifecycle_and_ime_close_guard",
+    "tests::g3b_05_keyboard_actions_dnd_themes_and_real_window_tab4",
+    "tests::aud_136_close_guard_saved_edited_uncommitted_and_ime_recovery",
+)
 
 S1_GROUPS = ("S1-01", "S1-02", "S1-03", "S1-04", "S1-05", "S1-06", "S1-07")
 S2_GROUPS = (
@@ -281,7 +306,7 @@ def read_text_auto(path: Path) -> str:
     return raw.decode("utf-8")
 
 
-def verify_test_log(text: str) -> tuple[dict, list[str]]:
+def verify_test_log(text: str, real_window_mode: str = "auto") -> tuple[dict, list[str]]:
     errors: list[str] = []
     observed: dict[str, str] = {}
     compile_fail_ok = 0
@@ -367,6 +392,28 @@ def verify_test_log(text: str) -> tuple[dict, list[str]]:
             f"[doctest-missing] expected >= {REQUIRED_COMPILE_FAIL_DOCTESTS} ownership compile_fail doctests, observed {compile_fail_ok}"
         )
 
+    rw_total = len(REAL_WINDOW_GATED_TESTS)
+    rw_passed = sum(1 for n in REAL_WINDOW_GATED_TESTS if observed.get(n) == "ok")
+    if real_window_mode == "skipped_in_ci":
+        rw_ui_executed = False
+        rw_note = (
+            "CI_SKIPPED_REAL_WINDOW: SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1 is unset on normal CI; "
+            f"{rw_passed}/{rw_total} gated harnesses exited ok with their real-window UI bodies skipped "
+            "(NOT real-window UI pass)."
+        )
+    elif real_window_mode == "executed":
+        rw_ui_executed = True
+        rw_note = (
+            f"EXECUTED_LOCAL_REAL_WINDOW: SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1 enabled; "
+            f"{rw_passed}/{rw_total} gated real GPUI window tests passed."
+        )
+    else:
+        rw_ui_executed = None
+        rw_note = (
+            f"AUTO_UNSPECIFIED: {rw_passed}/{rw_total} gated harnesses exited ok; "
+            "caller did not declare whether SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1 was set."
+        )
+
     summary = {
         "ok": len(errors) == 0,
         "passed": passed,
@@ -387,6 +434,11 @@ def verify_test_log(text: str) -> tuple[dict, list[str]]:
         "r4_required_total": len(r4_req_names),
         "r4_required_passed": r4_passed,
         "compile_fail_doctests_ok": compile_fail_ok,
+        "real_window_mode": real_window_mode,
+        "real_window_gated_total": rw_total,
+        "real_window_gated_passed_in_log": rw_passed,
+        "real_window_ui_executed": rw_ui_executed,
+        "real_window_note": rw_note,
         "missing_required": missing,
         "not_ok_required": not_ok,
         "groups": group_status,
@@ -590,6 +642,9 @@ def run_self_test() -> int:
         ("g4b_06_keybindings_layout_and_focus_contexts", "R4-G4B"),
         ("g4b_06_real_window_tab5_gui_event_flow_and_scroll_bounds", "R4-G4B"),
         ("g4b_07_real_window_tab5_ime_uncommitted_conflicts_and_aud147_controls", "R4-G4B"),
+        ("aud_148_tag_input_draft_preserved_per_memory_and_guarded", "R4-G4B"),
+        ("aud_149_real_window_mouse_free_tab_order_and_tag_keyboard_flow", "R4-G4B"),
+        ("aud_150_confirm_flow_guards_post_request_edits_and_state_changes", "R4-G4B"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -598,7 +653,30 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (118/118 cases passed)")
+    # Verify real-window mode reporting explicitly distinguishes skipped_in_ci vs executed.
+    rw_skip_sum, rw_skip_errs = verify_test_log("\n".join(good_lines), real_window_mode="skipped_in_ci")
+    if (
+        rw_skip_errs
+        or rw_skip_sum["real_window_mode"] != "skipped_in_ci"
+        or rw_skip_sum["real_window_ui_executed"] is not False
+        or rw_skip_sum["real_window_gated_total"] != 18
+        or rw_skip_sum["real_window_gated_passed_in_log"] != 18
+    ):
+        print(f"SELF_TEST_FAILED(real_window skipped_in_ci): {rw_skip_sum}", file=sys.stderr)
+        return 1
+
+    rw_exec_sum, rw_exec_errs = verify_test_log("\n".join(good_lines), real_window_mode="executed")
+    if (
+        rw_exec_errs
+        or rw_exec_sum["real_window_mode"] != "executed"
+        or rw_exec_sum["real_window_ui_executed"] is not True
+        or rw_exec_sum["real_window_gated_total"] != 18
+        or rw_exec_sum["real_window_gated_passed_in_log"] != 18
+    ):
+        print(f"SELF_TEST_FAILED(real_window executed): {rw_exec_sum}", file=sys.stderr)
+        return 1
+
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (123/123 cases passed)")
     return 0
 
 
@@ -606,6 +684,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Verify Rust cargo test output (AUD-61)")
     parser.add_argument("--log", type=Path, help="Path to captured cargo test output")
     parser.add_argument("--summary-out", type=Path, help="Optional path to write JSON summary")
+    parser.add_argument(
+        "--real-window-mode",
+        choices=("auto", "executed", "skipped_in_ci"),
+        default="auto",
+        help="Explicitly declare whether SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1 executed UI bodies",
+    )
     parser.add_argument("--self-test", action="store_true", help="Run self-tests")
     args = parser.parse_args()
 
@@ -615,7 +699,7 @@ def main() -> int:
     if not args.log:
         parser.error("--log is required unless --self-test is set")
 
-    summary, errors = verify_test_log(read_text_auto(args.log))
+    summary, errors = verify_test_log(read_text_auto(args.log), real_window_mode=args.real_window_mode)
     if args.summary_out:
         args.summary_out.parent.mkdir(parents=True, exist_ok=True)
         args.summary_out.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

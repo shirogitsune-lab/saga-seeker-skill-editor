@@ -106,6 +106,9 @@ actions!(
         SelectNextMemorySlot,
         DeleteSelectedMemory,
         DismissMemoryConfirm,
+        SelectPrevMemoryTag,
+        SelectNextMemoryTag,
+        DeleteSelectedMemoryTag,
         DismissMemoryTagConfirm,
         CloseWindow,
         QuitApp,
@@ -209,6 +212,9 @@ fn shell_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("down", SelectNextMemorySlot, Some("MemoryList")),
         KeyBinding::new("delete", DeleteSelectedMemory, Some("MemoryList")),
         KeyBinding::new("escape", DismissMemoryConfirm, Some("MemoryList")),
+        KeyBinding::new("up", SelectPrevMemoryTag, Some("MemoryTags")),
+        KeyBinding::new("down", SelectNextMemoryTag, Some("MemoryTags")),
+        KeyBinding::new("delete", DeleteSelectedMemoryTag, Some("MemoryTags")),
         KeyBinding::new("escape", DismissMemoryTagConfirm, Some("MemoryTags")),
     ]
 }
@@ -892,8 +898,8 @@ impl MainWindow {
         let memory_intent_area = cx.new(|cx| TextareaState::new(window, cx));
         let memory_outcome_area = cx.new(|cx| TextareaState::new(window, cx));
         let memory_tag_input = cx.new(|cx| InputState::new(window, cx));
-        let memory_list_focus = cx.focus_handle();
-        let memory_tags_focus = cx.focus_handle();
+        let memory_list_focus = cx.focus_handle().tab_stop(true);
+        let memory_tags_focus = cx.focus_handle().tab_stop(true);
         let memory_list_scroll = ScrollHandle::new();
         let memory_tag_scroll = ScrollHandle::new();
         let memory_tab = MemoryTabState::new();
@@ -1823,7 +1829,7 @@ impl MainWindow {
         let mem_title_sub = cx.subscribe_in(
             &memory_title_input,
             window,
-            |this, input, ev: &InputEvent, _, cx| {
+            |this, input, ev: &InputEvent, window, cx| {
                 if this.syncing_inputs
                     || !matches!(ev, InputEvent::Change)
                     || input.read(cx).is_composing()
@@ -1843,11 +1849,14 @@ impl MainWindow {
                             cx.notify();
                         });
                     }
-                    let _ = this.memory_tab.set_selected_text_field(
-                        ws.read(cx),
-                        MemoryTextField::Title,
-                        val,
-                    );
+                    if this
+                        .memory_tab
+                        .set_selected_text_field(ws.read(cx), MemoryTextField::Title, val)
+                        .is_err()
+                        && this.memory_tab.has_active_confirm()
+                    {
+                        this.sync_memory_detail_inputs(window, cx);
+                    }
                 }
                 cx.notify();
             },
@@ -1855,7 +1864,7 @@ impl MainWindow {
         let mem_summary_sub = cx.subscribe_in(
             &memory_summary_area,
             window,
-            |this, area, ev: &InputEvent, _, cx| {
+            |this, area, ev: &InputEvent, window, cx| {
                 if this.syncing_inputs
                     || !matches!(ev, InputEvent::Change)
                     || area.read(cx).is_composing()
@@ -1875,11 +1884,14 @@ impl MainWindow {
                             cx.notify();
                         });
                     }
-                    let _ = this.memory_tab.set_selected_text_field(
-                        ws.read(cx),
-                        MemoryTextField::Summary,
-                        val,
-                    );
+                    if this
+                        .memory_tab
+                        .set_selected_text_field(ws.read(cx), MemoryTextField::Summary, val)
+                        .is_err()
+                        && this.memory_tab.has_active_confirm()
+                    {
+                        this.sync_memory_detail_inputs(window, cx);
+                    }
                 }
                 cx.notify();
             },
@@ -1887,7 +1899,7 @@ impl MainWindow {
         let mem_location_sub = cx.subscribe_in(
             &memory_location_area,
             window,
-            |this, area, ev: &InputEvent, _, cx| {
+            |this, area, ev: &InputEvent, window, cx| {
                 if this.syncing_inputs
                     || !matches!(ev, InputEvent::Change)
                     || area.read(cx).is_composing()
@@ -1907,11 +1919,14 @@ impl MainWindow {
                             cx.notify();
                         });
                     }
-                    let _ = this.memory_tab.set_selected_text_field(
-                        ws.read(cx),
-                        MemoryTextField::Location,
-                        val,
-                    );
+                    if this
+                        .memory_tab
+                        .set_selected_text_field(ws.read(cx), MemoryTextField::Location, val)
+                        .is_err()
+                        && this.memory_tab.has_active_confirm()
+                    {
+                        this.sync_memory_detail_inputs(window, cx);
+                    }
                 }
                 cx.notify();
             },
@@ -1919,7 +1934,7 @@ impl MainWindow {
         let mem_intent_sub = cx.subscribe_in(
             &memory_intent_area,
             window,
-            |this, area, ev: &InputEvent, _, cx| {
+            |this, area, ev: &InputEvent, window, cx| {
                 if this.syncing_inputs
                     || !matches!(ev, InputEvent::Change)
                     || area.read(cx).is_composing()
@@ -1939,11 +1954,14 @@ impl MainWindow {
                             cx.notify();
                         });
                     }
-                    let _ = this.memory_tab.set_selected_text_field(
-                        ws.read(cx),
-                        MemoryTextField::Intent,
-                        val,
-                    );
+                    if this
+                        .memory_tab
+                        .set_selected_text_field(ws.read(cx), MemoryTextField::Intent, val)
+                        .is_err()
+                        && this.memory_tab.has_active_confirm()
+                    {
+                        this.sync_memory_detail_inputs(window, cx);
+                    }
                 }
                 cx.notify();
             },
@@ -1951,7 +1969,7 @@ impl MainWindow {
         let mem_outcome_sub = cx.subscribe_in(
             &memory_outcome_area,
             window,
-            |this, area, ev: &InputEvent, _, cx| {
+            |this, area, ev: &InputEvent, window, cx| {
                 if this.syncing_inputs
                     || !matches!(ev, InputEvent::Change)
                     || area.read(cx).is_composing()
@@ -1971,11 +1989,14 @@ impl MainWindow {
                             cx.notify();
                         });
                     }
-                    let _ = this.memory_tab.set_selected_text_field(
-                        ws.read(cx),
-                        MemoryTextField::Outcome,
-                        val,
-                    );
+                    if this
+                        .memory_tab
+                        .set_selected_text_field(ws.read(cx), MemoryTextField::Outcome, val)
+                        .is_err()
+                        && this.memory_tab.has_active_confirm()
+                    {
+                        this.sync_memory_detail_inputs(window, cx);
+                    }
                 }
                 cx.notify();
             },
@@ -1990,7 +2011,6 @@ impl MainWindow {
                 match ev {
                     InputEvent::Change => {
                         let val = input.read(cx).value().to_string();
-                        this.memory_tab.set_tag_input_draft(val.clone());
                         if let Some(locked_target) = this.ime_memory_tag_input_target.take() {
                             this.memory_tab.mark_ime_commit_enter_guard();
                             if let Some(ws) = &this.workspace {
@@ -1998,11 +2018,20 @@ impl MainWindow {
                                     let _ = w.commit_ime_target_edit(
                                         ImeCompositionSource::MainMemoryTagInput,
                                         locked_target,
-                                        val,
+                                        val.clone(),
                                     );
                                     cx.notify();
                                 });
                             }
+                        }
+                        if let Some(ws) = &this.workspace
+                            && this
+                                .memory_tab
+                                .set_tag_input_draft(ws.read(cx), val)
+                                .is_err()
+                            && this.memory_tab.has_active_confirm()
+                        {
+                            this.sync_memory_detail_inputs(window, cx);
                         }
                         cx.notify();
                     }
@@ -4131,6 +4160,9 @@ mod tests {
             ("down", "g1_shell::SelectNextMemorySlot"),
             ("delete", "g1_shell::DeleteSelectedMemory"),
             ("escape", "g1_shell::DismissMemoryConfirm"),
+            ("up", "g1_shell::SelectPrevMemoryTag"),
+            ("down", "g1_shell::SelectNextMemoryTag"),
+            ("delete", "g1_shell::DeleteSelectedMemoryTag"),
             ("escape", "g1_shell::DismissMemoryTagConfirm"),
         ];
         assert_eq!(bindings.len(), expected.len());

@@ -139,7 +139,7 @@ pub enum MemoryTextField {
 
 /// GUI-only uncommitted detail buffer bound to `(memory_uid, origin_uid, committed_record_snapshot)`
 /// so Undo/Redo, reorders, and placeholder recreation can never silently overwrite or mis-route
-/// edits onto a different memory (`AUD-119` / `AUD-139`).
+/// edits onto a different memory (`AUD-119` / `AUD-139` / `AUD-148`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundMemoryDetailDraft {
     pub memory_uid: u64,
@@ -151,6 +151,14 @@ pub struct BoundMemoryDetailDraft {
     pub intent: String,
     pub outcome: String,
     pub tags: Vec<String>,
+    /// GUI-only selected tag index for this memory (`AUD-148`). Never serialized.
+    pub selected_tag_index: Option<usize>,
+    /// GUI-only baseline text in the tag input box when editing/adding started (`AUD-148`).
+    pub tag_input_baseline: String,
+    /// GUI-only current text in the tag input box for this memory (`AUD-148`).
+    pub tag_input_text: String,
+    /// `true` iff `tag_input_text != tag_input_baseline` (including `"t1" -> ""`, `AUD-148`).
+    pub tag_input_dirty: bool,
     pub has_conflict: bool,
     pub conflict_reason: Option<String>,
 }
@@ -167,6 +175,10 @@ impl BoundMemoryDetailDraft {
             intent: summary.record.intent.clone(),
             outcome: summary.record.outcome.clone(),
             tags: summary.record.tags.clone(),
+            selected_tag_index: None,
+            tag_input_baseline: String::new(),
+            tag_input_text: String::new(),
+            tag_input_dirty: false,
             has_conflict: false,
             conflict_reason: None,
         }
@@ -180,14 +192,20 @@ impl BoundMemoryDetailDraft {
             && self.committed_record_snapshot == summary.record
     }
 
-    /// Returns `true` when any editable field or tag differs from `committed_record_snapshot`.
-    pub fn is_modified_from_committed(&self) -> bool {
+    /// Returns `true` when any committed record field or tag differs from `committed_record_snapshot`.
+    pub fn has_record_edits(&self) -> bool {
         self.title != self.committed_record_snapshot.title
             || self.summary != self.committed_record_snapshot.summary
             || self.location != self.committed_record_snapshot.location
             || self.intent != self.committed_record_snapshot.intent
             || self.outcome != self.committed_record_snapshot.outcome
             || self.tags != self.committed_record_snapshot.tags
+    }
+
+    /// Returns `true` when any editable field, tag, OR uncommitted tag-input box text differs from
+    /// its baseline (`AUD-148`).
+    pub fn is_modified_from_committed(&self) -> bool {
+        self.has_record_edits() || self.tag_input_dirty
     }
 
     pub fn text_field(&self, field: MemoryTextField) -> &str {
@@ -265,34 +283,46 @@ pub enum PendingMemoryConflictAction {
     Redo,
 }
 
+/// Immutable snapshot captured when opening a confirmation or conflict flow (`AUD-150`).
+/// Re-verified immediately before executing any mutating confirmation action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryConfirmSnapshot {
+    pub memory_uid: u64,
+    pub origin_uid: u64,
+    pub slot_index: usize,
+    pub is_placeholder: bool,
+    pub committed_record: MemoryRecord,
+    pub draft_snapshot: Option<BoundMemoryDetailDraft>,
+}
+
 /// Esc-dismissible confirmation / conflict state machine for Tab 5.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum MemoryConfirmFlow {
     #[default]
     None,
     Delete {
-        memory_uid: u64,
-        origin_uid: u64,
-        slot_index: usize,
+        snapshot: MemoryConfirmSnapshot,
         display_title: String,
     },
     ReplaceWithPlaceholder {
-        memory_uid: u64,
-        origin_uid: u64,
-        slot_index: usize,
+        snapshot: MemoryConfirmSnapshot,
         display_title: String,
     },
     ConvertToNormal {
-        memory_uid: u64,
-        origin_uid: u64,
-        slot_index: usize,
+        snapshot: MemoryConfirmSnapshot,
     },
     DiscardUncommitted {
         memory_uid: u64,
         display_title: String,
+        committed_record: Option<MemoryRecord>,
+        draft_snapshot: Option<BoundMemoryDetailDraft>,
     },
     UncommittedConflict {
         memory_uid: u64,
+        origin_uid: Option<u64>,
+        slot_index: Option<usize>,
+        committed_record: Option<MemoryRecord>,
+        draft_snapshot: Option<BoundMemoryDetailDraft>,
         display_title: String,
         reason: String,
         pending_action: PendingMemoryConflictAction,
@@ -305,33 +335,31 @@ impl MemoryConfirmFlow {
         match self {
             Self::None => None,
             Self::Delete {
-                slot_index,
+                snapshot,
                 display_title,
-                ..
             } => Some((
                 format!(
                     "枠 {}「{}」を一覧から削除しますか？",
-                    slot_index + 1,
+                    snapshot.slot_index + 1,
                     display_title
                 ),
                 "削除",
             )),
             Self::ReplaceWithPlaceholder {
-                slot_index,
+                snapshot,
                 display_title,
-                ..
             } => Some((
                 format!(
                     "枠 {}「{}」を空白保持枠へ置換しますか？（元の内容は「元に戻す」で復元できます）",
-                    slot_index + 1,
+                    snapshot.slot_index + 1,
                     display_title
                 ),
                 "空白枠へ置換",
             )),
-            Self::ConvertToNormal { slot_index, .. } => Some((
+            Self::ConvertToNormal { snapshot } => Some((
                 format!(
                     "枠 {} の空白保持枠を通常思い出へ変換しますか？",
-                    slot_index + 1
+                    snapshot.slot_index + 1
                 ),
                 "通常へ変換",
             )),
@@ -353,6 +381,10 @@ impl MemoryConfirmFlow {
         }
     }
 }
+
+const CONFIRM_ACTIVE_GUARD_MSG: &str =
+    "確認中の操作があります。先に確定または「キャンセル (Esc)」で閉じてください。";
+const DIRTY_TAG_SWITCH_GUARD_MSG: &str = "タグ入力欄に未確定の入力があります。先に「追加」「更新」または「入力クリア」を行ってください。";
 
 /// Parses `(old_idx, new_idx)` from `CharacterSheetDraft::check_move_memory` boundary error:
 /// `"cannot move memory across HTML/JSON boundary (slot {old_idx} -> {new_idx}): unpreservable attributes (...)"`
@@ -463,7 +495,10 @@ pub struct MemoryTabState {
     last_selected_row: usize,
     uncommitted_drafts: BTreeMap<u64, BoundMemoryDetailDraft>,
     selected_tag_index: Option<usize>,
-    tag_input_draft: String,
+    /// Clean active-memory tag input baseline (used when no draft entry exists yet, `AUD-148`).
+    selected_tag_baseline: String,
+    /// Clean active-memory tag input text (used when no draft entry exists yet, `AUD-148`).
+    selected_tag_text: String,
     confirm_flow: MemoryConfirmFlow,
     ime_commit_enter_guard: bool,
     last_feedback: Option<(String, bool)>,
@@ -486,12 +521,32 @@ impl MemoryTabState {
         self.last_selected_row
     }
 
-    pub const fn selected_tag_index(&self) -> Option<usize> {
+    pub fn selected_tag_index(&self) -> Option<usize> {
+        if let Some(uid) = self.selected_memory_uid
+            && let Some(draft) = self.uncommitted_drafts.get(&uid)
+        {
+            return draft.selected_tag_index;
+        }
         self.selected_tag_index
     }
 
     pub fn tag_input_draft(&self) -> &str {
-        &self.tag_input_draft
+        if let Some(uid) = self.selected_memory_uid
+            && let Some(draft) = self.uncommitted_drafts.get(&uid)
+        {
+            return &draft.tag_input_text;
+        }
+        &self.selected_tag_text
+    }
+
+    pub fn has_dirty_tag_input(&self) -> bool {
+        self.selected_memory_uid
+            .and_then(|uid| self.uncommitted_drafts.get(&uid))
+            .is_some_and(|d| d.tag_input_dirty)
+    }
+
+    pub fn can_clear_tag_input(&self) -> bool {
+        self.has_dirty_tag_input() || !self.tag_input_draft().is_empty()
     }
 
     pub fn confirm_flow(&self) -> &MemoryConfirmFlow {
@@ -580,13 +635,30 @@ impl MemoryTabState {
         self.confirm_flow = MemoryConfirmFlow::None;
     }
 
+    fn clear_clean_tag_view_state(&mut self) {
+        self.selected_tag_index = None;
+        self.selected_tag_baseline.clear();
+        self.selected_tag_text.clear();
+    }
+
+    fn sync_clean_tag_view_from_selected(&mut self) {
+        if let Some(uid) = self.selected_memory_uid
+            && let Some(draft) = self.uncommitted_drafts.get(&uid)
+        {
+            self.selected_tag_index = draft.selected_tag_index;
+            self.selected_tag_baseline = draft.tag_input_baseline.clone();
+            self.selected_tag_text = draft.tag_input_text.clone();
+        } else {
+            self.clear_clean_tag_view_state();
+        }
+    }
+
     /// Discards all GUI-only uncommitted drafts and active confirmations (e.g. only after explicit
     /// user confirmation on window close or sheet replacement).
     pub fn discard_all_uncommitted_drafts(&mut self) {
         self.uncommitted_drafts.clear();
         self.confirm_flow = MemoryConfirmFlow::None;
-        self.selected_tag_index = None;
-        self.tag_input_draft.clear();
+        self.clear_clean_tag_view_state();
     }
 
     pub fn selected_slot_index(&self, ws: &SheetWorkspace) -> Option<usize> {
@@ -634,19 +706,31 @@ impl MemoryTabState {
         if let Some(uid) = self.selected_memory_uid {
             if let Some(pos) = summaries.iter().position(|s| s.memory_uid == uid) {
                 self.last_selected_row = pos;
+                let has_dirty_draft = self
+                    .uncommitted_drafts
+                    .get(&uid)
+                    .is_some_and(|d| d.tag_input_dirty);
+                if !has_dirty_draft
+                    && self
+                        .selected_tag_index
+                        .is_some_and(|ix| ix >= summaries[pos].record.tags.len())
+                {
+                    self.clear_clean_tag_view_state();
+                }
             } else if summaries.is_empty() {
                 self.selected_memory_uid = None;
                 self.last_selected_row = 0;
-                self.selected_tag_index = None;
+                self.clear_clean_tag_view_state();
             } else {
                 let clamped = self.last_selected_row.min(summaries.len() - 1);
                 self.last_selected_row = clamped;
                 self.selected_memory_uid = Some(summaries[clamped].memory_uid);
-                self.selected_tag_index = None;
+                self.sync_clean_tag_view_from_selected();
             }
         } else if let Some(first) = summaries.first() {
             self.selected_memory_uid = Some(first.memory_uid);
             self.last_selected_row = 0;
+            self.sync_clean_tag_view_from_selected();
         }
     }
 
@@ -809,6 +893,10 @@ impl MemoryTabState {
     }
 
     pub fn select_slot_by_index(&mut self, slot_index: usize, ws: &SheetWorkspace) -> bool {
+        if self.has_active_confirm() {
+            let _ = self.set_err(CONFIRM_ACTIVE_GUARD_MSG);
+            return false;
+        }
         if ws.is_ime_composing() {
             let _ = self.set_err(
                 "日本語 IME 変換中のため思い出を切り替えられません。変換を確定または取り消してください。",
@@ -821,8 +909,7 @@ impl MemoryTabState {
         if self.selected_memory_uid != Some(summary.memory_uid) {
             self.selected_memory_uid = Some(summary.memory_uid);
             self.last_selected_row = slot_index;
-            self.selected_tag_index = None;
-            self.tag_input_draft.clear();
+            self.sync_clean_tag_view_from_selected();
             self.ime_commit_enter_guard = false;
         }
         true
@@ -843,6 +930,9 @@ impl MemoryTabState {
         &mut self,
         ws: &SheetWorkspace,
     ) -> Result<&mut BoundMemoryDetailDraft, String> {
+        if self.has_active_confirm() {
+            return Err(self.set_err(CONFIRM_ACTIVE_GUARD_MSG));
+        }
         if !ws.memories_section_editable() {
             return Err(self.set_err(
                 ws.memories_read_only_reason()
@@ -868,19 +958,31 @@ impl MemoryTabState {
                 "未反映入力と確定内容が競合しているため編集を保留しました。破棄または確認してください。",
             ));
         }
-        Ok(self
-            .uncommitted_drafts
-            .entry(uid)
-            .or_insert_with(|| BoundMemoryDetailDraft::from_summary(&summary)))
+        let sel_tag_ix = self.selected_tag_index;
+        let sel_tag_base = self.selected_tag_baseline.clone();
+        let sel_tag_text = self.selected_tag_text.clone();
+        Ok(self.uncommitted_drafts.entry(uid).or_insert_with(|| {
+            let mut d = BoundMemoryDetailDraft::from_summary(&summary);
+            d.selected_tag_index = sel_tag_ix;
+            d.tag_input_baseline = sel_tag_base;
+            d.tag_input_text = sel_tag_text;
+            d.tag_input_dirty = d.tag_input_text != d.tag_input_baseline;
+            d
+        }))
     }
 
     fn cleanup_unmodified_draft(&mut self, memory_uid: u64) {
-        if self
+        let should_remove = self
             .uncommitted_drafts
             .get(&memory_uid)
-            .is_some_and(|d| !d.is_modified_from_committed() && !d.has_conflict)
+            .is_some_and(|d| !d.is_modified_from_committed() && !d.has_conflict);
+        if should_remove
+            && let Some(removed) = self.uncommitted_drafts.remove(&memory_uid)
+            && self.selected_memory_uid == Some(memory_uid)
         {
-            self.uncommitted_drafts.remove(&memory_uid);
+            self.selected_tag_index = removed.selected_tag_index;
+            self.selected_tag_baseline = removed.tag_input_baseline;
+            self.selected_tag_text = removed.tag_input_text;
         }
     }
 
@@ -899,70 +1001,223 @@ impl MemoryTabState {
         Ok(())
     }
 
-    // --- Tag editor operations (preserves empty string, duplicates, order, special chars) ---
+    // --- Tag editor operations (preserves empty string, duplicates, order, special chars, AUD-148) ---
 
-    pub fn set_tag_input_draft(&mut self, value: String) {
-        self.tag_input_draft = value;
+    pub fn set_tag_input_draft(
+        &mut self,
+        ws: &SheetWorkspace,
+        value: String,
+    ) -> Result<(), String> {
+        if self.has_active_confirm() {
+            return Err(self.set_err(CONFIRM_ACTIVE_GUARD_MSG));
+        }
+        if ws.is_ime_composing() {
+            return Err(self.set_err("日本語 IME 変換中はタグ入力を変更できません。"));
+        }
+        let Some(uid) = self.selected_memory_uid else {
+            return Err(self.set_err("編集対象の思い出が選択されていません。"));
+        };
+        // Avoid allocating a draft entry when the clean tag input stays equal to its baseline.
+        if !self.uncommitted_drafts.contains_key(&uid) && value == self.selected_tag_baseline {
+            self.selected_tag_text = value;
+            return Ok(());
+        }
+        let (uid, sel_ix, sel_base) = {
+            let draft = self.ensure_selected_editable_draft_mut(ws)?;
+            draft.tag_input_text = value.clone();
+            draft.tag_input_dirty = draft.tag_input_text != draft.tag_input_baseline;
+            (
+                draft.memory_uid,
+                draft.selected_tag_index,
+                draft.tag_input_baseline.clone(),
+            )
+        };
+        self.selected_tag_index = sel_ix;
+        self.selected_tag_baseline = sel_base;
+        self.selected_tag_text = value;
+        self.cleanup_unmodified_draft(uid);
+        Ok(())
     }
 
-    pub fn select_tag(&mut self, index: Option<usize>, ws: &SheetWorkspace) {
+    pub fn clear_tag_input_draft(&mut self, ws: &SheetWorkspace) -> Result<(), String> {
+        if self.has_active_confirm() {
+            return Err(self.set_err(CONFIRM_ACTIVE_GUARD_MSG));
+        }
+        if ws.is_ime_composing() {
+            return Err(self.set_err("日本語 IME 変換中はタグ入力をクリアできません。"));
+        }
+        if let Some(uid) = self.selected_memory_uid
+            && let Some(draft) = self.uncommitted_drafts.get_mut(&uid)
+        {
+            draft.selected_tag_index = None;
+            draft.tag_input_baseline.clear();
+            draft.tag_input_text.clear();
+            draft.tag_input_dirty = false;
+            self.cleanup_unmodified_draft(uid);
+        }
+        self.clear_clean_tag_view_state();
+        self.set_ok("タグ入力欄をクリアしました。");
+        Ok(())
+    }
+
+    pub fn select_tag(&mut self, index: Option<usize>, ws: &SheetWorkspace) -> Result<(), String> {
+        if self.has_active_confirm() {
+            return Err(self.set_err(CONFIRM_ACTIVE_GUARD_MSG));
+        }
         let Some(idx) = index else {
-            self.selected_tag_index = None;
-            return;
+            if self.has_dirty_tag_input() {
+                return Err(self.set_err(DIRTY_TAG_SWITCH_GUARD_MSG));
+            }
+            if let Some(uid) = self.selected_memory_uid
+                && let Some(draft) = self.uncommitted_drafts.get_mut(&uid)
+            {
+                draft.selected_tag_index = None;
+                draft.tag_input_baseline.clear();
+                draft.tag_input_text.clear();
+                draft.tag_input_dirty = false;
+                self.cleanup_unmodified_draft(uid);
+            }
+            self.clear_clean_tag_view_state();
+            return Ok(());
         };
+        if self.has_dirty_tag_input() && self.selected_tag_index() != Some(idx) {
+            return Err(self.set_err(DIRTY_TAG_SWITCH_GUARD_MSG));
+        }
+        if self.has_dirty_tag_input() && self.selected_tag_index() == Some(idx) {
+            return Ok(());
+        }
         let Some(slot_index) = self.selected_slot_index(ws) else {
-            self.selected_tag_index = None;
-            return;
+            self.clear_clean_tag_view_state();
+            return Ok(());
         };
         let Some(rec) = self.detail_record(ws, slot_index) else {
-            self.selected_tag_index = None;
-            return;
+            self.clear_clean_tag_view_state();
+            return Ok(());
         };
         if let Some(tag) = rec.tags.get(idx) {
+            let tag_clone = tag.clone();
+            if let Some(uid) = self.selected_memory_uid
+                && let Some(draft) = self.uncommitted_drafts.get_mut(&uid)
+            {
+                draft.selected_tag_index = Some(idx);
+                draft.tag_input_baseline = tag_clone.clone();
+                draft.tag_input_text = tag_clone.clone();
+                draft.tag_input_dirty = false;
+            }
             self.selected_tag_index = Some(idx);
-            self.tag_input_draft = tag.clone();
+            self.selected_tag_baseline = tag_clone.clone();
+            self.selected_tag_text = tag_clone;
         }
+        Ok(())
+    }
+
+    pub fn select_prev_tag(&mut self, ws: &SheetWorkspace) -> Result<Option<usize>, String> {
+        if ws.is_ime_composing() {
+            return Ok(None);
+        }
+        if self.has_active_confirm() {
+            return Err(self.set_err(CONFIRM_ACTIVE_GUARD_MSG));
+        }
+        let Some(slot_index) = self.selected_slot_index(ws) else {
+            return Ok(None);
+        };
+        let Some(rec) = self.detail_record(ws, slot_index) else {
+            return Ok(None);
+        };
+        if rec.tags.is_empty() {
+            return Ok(None);
+        }
+        let target = self
+            .selected_tag_index()
+            .map_or(0, |cur| cur.saturating_sub(1));
+        self.select_tag(Some(target), ws)?;
+        Ok(Some(target))
+    }
+
+    pub fn select_next_tag(&mut self, ws: &SheetWorkspace) -> Result<Option<usize>, String> {
+        if ws.is_ime_composing() {
+            return Ok(None);
+        }
+        if self.has_active_confirm() {
+            return Err(self.set_err(CONFIRM_ACTIVE_GUARD_MSG));
+        }
+        let Some(slot_index) = self.selected_slot_index(ws) else {
+            return Ok(None);
+        };
+        let Some(rec) = self.detail_record(ws, slot_index) else {
+            return Ok(None);
+        };
+        if rec.tags.is_empty() {
+            return Ok(None);
+        }
+        let target = self
+            .selected_tag_index()
+            .map_or(0, |cur| (cur + 1).min(rec.tags.len() - 1));
+        self.select_tag(Some(target), ws)?;
+        Ok(Some(target))
     }
 
     pub fn add_tag(&mut self, ws: &SheetWorkspace) -> Result<usize, String> {
+        if self.has_active_confirm() {
+            return Err(self.set_err(CONFIRM_ACTIVE_GUARD_MSG));
+        }
         if ws.is_ime_composing() {
             return Err(self.set_err("日本語 IME 変換中はタグを追加できません。"));
         }
-        let new_tag = self.tag_input_draft.clone();
+        let new_tag = self.tag_input_draft().to_owned();
         let draft = self.ensure_selected_editable_draft_mut(ws)?;
         let uid = draft.memory_uid;
-        draft.tags.push(new_tag);
+        draft.tags.push(new_tag.clone());
         let new_idx = draft.tags.len() - 1;
+        draft.selected_tag_index = Some(new_idx);
+        draft.tag_input_baseline = new_tag.clone();
+        draft.tag_input_text = new_tag.clone();
+        draft.tag_input_dirty = false;
         self.selected_tag_index = Some(new_idx);
+        self.selected_tag_baseline = new_tag.clone();
+        self.selected_tag_text = new_tag;
         self.cleanup_unmodified_draft(uid);
         self.set_ok("タグを追加しました（未反映）。");
         Ok(new_idx)
     }
 
     pub fn update_selected_tag(&mut self, ws: &SheetWorkspace) -> Result<(), String> {
+        if self.has_active_confirm() {
+            return Err(self.set_err(CONFIRM_ACTIVE_GUARD_MSG));
+        }
         if ws.is_ime_composing() {
             return Err(self.set_err("日本語 IME 変換中はタグを更新できません。"));
         }
-        let Some(tag_idx) = self.selected_tag_index else {
+        let Some(tag_idx) = self.selected_tag_index() else {
             return Err(self.set_err("更新するタグを選択してください。"));
         };
-        let new_tag = self.tag_input_draft.clone();
+        let new_tag = self.tag_input_draft().to_owned();
         let draft = self.ensure_selected_editable_draft_mut(ws)?;
         let uid = draft.memory_uid;
         let Some(slot) = draft.tags.get_mut(tag_idx) else {
             return Err(self.set_err("選択中のタグが見つかりません。"));
         };
-        *slot = new_tag;
+        *slot = new_tag.clone();
+        draft.selected_tag_index = Some(tag_idx);
+        draft.tag_input_baseline = new_tag.clone();
+        draft.tag_input_text = new_tag.clone();
+        draft.tag_input_dirty = false;
+        self.selected_tag_index = Some(tag_idx);
+        self.selected_tag_baseline = new_tag.clone();
+        self.selected_tag_text = new_tag;
         self.cleanup_unmodified_draft(uid);
         self.set_ok("タグを更新しました（未反映）。");
         Ok(())
     }
 
     pub fn remove_selected_tag(&mut self, ws: &SheetWorkspace) -> Result<(), String> {
+        if self.has_active_confirm() {
+            return Err(self.set_err(CONFIRM_ACTIVE_GUARD_MSG));
+        }
         if ws.is_ime_composing() {
             return Err(self.set_err("日本語 IME 変換中はタグを削除できません。"));
         }
-        let Some(tag_idx) = self.selected_tag_index else {
+        let Some(tag_idx) = self.selected_tag_index() else {
             return Err(self.set_err("削除するタグを選択してください。"));
         };
         let draft = self.ensure_selected_editable_draft_mut(ws)?;
@@ -979,18 +1234,26 @@ impl MemoryTabState {
         let next_input = next_idx
             .and_then(|i| draft.tags.get(i).cloned())
             .unwrap_or_default();
+        draft.selected_tag_index = next_idx;
+        draft.tag_input_baseline = next_input.clone();
+        draft.tag_input_text = next_input.clone();
+        draft.tag_input_dirty = false;
         self.selected_tag_index = next_idx;
-        self.tag_input_draft = next_input;
+        self.selected_tag_baseline = next_input.clone();
+        self.selected_tag_text = next_input;
         self.cleanup_unmodified_draft(uid);
         self.set_ok("タグを削除しました（未反映）。");
         Ok(())
     }
 
     pub fn move_selected_tag_up(&mut self, ws: &SheetWorkspace) -> Result<(), String> {
+        if self.has_active_confirm() {
+            return Err(self.set_err(CONFIRM_ACTIVE_GUARD_MSG));
+        }
         if ws.is_ime_composing() {
             return Err(self.set_err("日本語 IME 変換中はタグを並べ替えできません。"));
         }
-        let Some(tag_idx) = self.selected_tag_index else {
+        let Some(tag_idx) = self.selected_tag_index() else {
             return Err(self.set_err("移動するタグを選択してください。"));
         };
         if tag_idx == 0 {
@@ -1002,16 +1265,20 @@ impl MemoryTabState {
             return Err(self.set_err("選択中のタグが見つかりません。"));
         }
         draft.tags.swap(tag_idx - 1, tag_idx);
+        draft.selected_tag_index = Some(tag_idx - 1);
         self.selected_tag_index = Some(tag_idx - 1);
         self.cleanup_unmodified_draft(uid);
         Ok(())
     }
 
     pub fn move_selected_tag_down(&mut self, ws: &SheetWorkspace) -> Result<(), String> {
+        if self.has_active_confirm() {
+            return Err(self.set_err(CONFIRM_ACTIVE_GUARD_MSG));
+        }
         if ws.is_ime_composing() {
             return Err(self.set_err("日本語 IME 変換中はタグを並べ替えできません。"));
         }
-        let Some(tag_idx) = self.selected_tag_index else {
+        let Some(tag_idx) = self.selected_tag_index() else {
             return Err(self.set_err("移動するタグを選択してください。"));
         };
         let draft = self.ensure_selected_editable_draft_mut(ws)?;
@@ -1020,6 +1287,7 @@ impl MemoryTabState {
             return Ok(());
         }
         draft.tags.swap(tag_idx, tag_idx + 1);
+        draft.selected_tag_index = Some(tag_idx + 1);
         self.selected_tag_index = Some(tag_idx + 1);
         self.cleanup_unmodified_draft(uid);
         Ok(())
@@ -1031,6 +1299,9 @@ impl MemoryTabState {
     /// `ws.commit_memory_edits(...)` (single Undo entry). Preserves all other memories' drafts and
     /// preserves this draft intact on error.
     pub fn apply_selected_memory(&mut self, ws: &mut SheetWorkspace) -> Result<(), String> {
+        if self.has_active_confirm() {
+            return Err(self.set_err(CONFIRM_ACTIVE_GUARD_MSG));
+        }
         if ws.is_ime_composing() {
             return Err(self.set_err(
                 "日本語 IME 変換中は反映できません。変換を確定または取り消してください。",
@@ -1062,11 +1333,27 @@ impl MemoryTabState {
                 .unwrap_or_else(|| "編集開始後にこの思い出の確定内容が変化しました。".to_owned());
             self.confirm_flow = MemoryConfirmFlow::UncommittedConflict {
                 memory_uid: summary.memory_uid,
+                origin_uid: Some(summary.origin_uid),
+                slot_index: Some(slot_index),
+                committed_record: Some(summary.record.clone()),
+                draft_snapshot: Some(draft),
                 display_title: format_memory_title_display(&summary.record),
                 reason: reason.clone(),
                 pending_action: PendingMemoryConflictAction::Apply,
             };
             return Err(self.set_err(reason));
+        }
+        if draft.tag_input_dirty {
+            let kind_label = if draft.selected_tag_index.is_some() {
+                "未更新のタグ入力"
+            } else {
+                "未追加のタグ入力"
+            };
+            let msg = format!(
+                "タグ入力欄に{kind_label}「{}」があります。先に「追加」「更新」または「入力クリア」を行ってから「変更を反映」してください。",
+                format_tag_display(&draft.tag_input_text)
+            );
+            return Err(self.set_err(msg));
         }
 
         ws.commit_memory_edits(
@@ -1081,6 +1368,17 @@ impl MemoryTabState {
         .map_err(|e| self.set_err(format!("思い出を反映できませんでした: {e}")))?;
 
         self.uncommitted_drafts.remove(&summary.memory_uid);
+        if let Some(ix) = draft.selected_tag_index
+            && let Some(tag) = ws
+                .memory_slot_summary(slot_index)
+                .and_then(|s| s.record.tags.get(ix).cloned())
+        {
+            self.selected_tag_index = Some(ix);
+            self.selected_tag_baseline = tag.clone();
+            self.selected_tag_text = tag;
+        } else {
+            self.clear_clean_tag_view_state();
+        }
         self.confirm_flow = MemoryConfirmFlow::None;
         self.reconcile_with_workspace(ws);
         let committed_title = ws
@@ -1123,20 +1421,15 @@ impl MemoryTabState {
         let removed = self.uncommitted_drafts.remove(&memory_uid).is_some();
         if removed {
             if self.selected_memory_uid == Some(memory_uid) {
-                self.selected_tag_index = None;
-                self.tag_input_draft.clear();
+                self.clear_clean_tag_view_state();
             }
             let clear_confirm = match &self.confirm_flow {
-                MemoryConfirmFlow::Delete {
-                    memory_uid: uid, ..
+                MemoryConfirmFlow::Delete { snapshot, .. }
+                | MemoryConfirmFlow::ReplaceWithPlaceholder { snapshot, .. }
+                | MemoryConfirmFlow::ConvertToNormal { snapshot } => {
+                    snapshot.memory_uid == memory_uid
                 }
-                | MemoryConfirmFlow::ReplaceWithPlaceholder {
-                    memory_uid: uid, ..
-                }
-                | MemoryConfirmFlow::ConvertToNormal {
-                    memory_uid: uid, ..
-                }
-                | MemoryConfirmFlow::DiscardUncommitted {
+                MemoryConfirmFlow::DiscardUncommitted {
                     memory_uid: uid, ..
                 }
                 | MemoryConfirmFlow::UncommittedConflict {
@@ -1153,6 +1446,10 @@ impl MemoryTabState {
     }
 
     pub fn request_discard_selected_uncommitted(&mut self, ws: &SheetWorkspace) -> bool {
+        if self.has_active_confirm() {
+            let _ = self.set_err(CONFIRM_ACTIVE_GUARD_MSG);
+            return false;
+        }
         if ws.is_ime_composing() {
             let _ = self.set_err("日本語 IME 変換中は未反映入力を破棄できません。");
             return false;
@@ -1160,21 +1457,25 @@ impl MemoryTabState {
         let Some(uid) = self.selected_memory_uid else {
             return false;
         };
-        let Some(draft) = self.uncommitted_drafts.get(&uid) else {
+        let Some(draft) = self.uncommitted_drafts.get(&uid).cloned() else {
             return false;
         };
         if !draft.is_modified_from_committed() && !draft.has_conflict {
             self.uncommitted_drafts.remove(&uid);
             return false;
         }
-        let display_title = self
+        let live_summary = self
             .selected_slot_index(ws)
-            .and_then(|pos| ws.memory_slot_summary(pos))
+            .and_then(|pos| ws.memory_slot_summary(pos));
+        let display_title = live_summary
+            .as_ref()
             .map(|s| format_memory_title_display(&s.record))
             .unwrap_or_else(|| format_memory_title_display(&draft.committed_record_snapshot));
         self.confirm_flow = MemoryConfirmFlow::DiscardUncommitted {
             memory_uid: uid,
             display_title,
+            committed_record: live_summary.map(|s| s.record),
+            draft_snapshot: Some(draft),
         };
         true
     }
@@ -1188,8 +1489,7 @@ impl MemoryTabState {
         };
         let removed = self.uncommitted_drafts.remove(&uid).is_some();
         if removed {
-            self.selected_tag_index = None;
-            self.tag_input_draft.clear();
+            self.clear_clean_tag_view_state();
             self.confirm_flow = MemoryConfirmFlow::None;
             self.set_ok("選択中の思い出の未反映入力を破棄しました。");
         }
@@ -1199,6 +1499,9 @@ impl MemoryTabState {
     // --- Collection commands & confirmation flows ---
 
     pub fn add_normal_memory(&mut self, ws: &mut SheetWorkspace) -> Result<usize, String> {
+        if self.has_active_confirm() {
+            return Err(self.set_err(CONFIRM_ACTIVE_GUARD_MSG));
+        }
         if ws.is_ime_composing() {
             return Err(self.set_err("日本語 IME 変換中は通常思い出を追加できません。"));
         }
@@ -1213,8 +1516,7 @@ impl MemoryTabState {
         if let Some(summary) = ws.memory_slot_summary(pos) {
             self.selected_memory_uid = Some(summary.memory_uid);
             self.last_selected_row = pos;
-            self.selected_tag_index = None;
-            self.tag_input_draft.clear();
+            self.clear_clean_tag_view_state();
         }
         self.reconcile_with_workspace(ws);
         self.set_ok(format!("枠 {} に通常思い出を追加しました。", pos + 1));
@@ -1222,6 +1524,9 @@ impl MemoryTabState {
     }
 
     pub fn fill_placeholder_memories(&mut self, ws: &mut SheetWorkspace) -> Result<usize, String> {
+        if self.has_active_confirm() {
+            return Err(self.set_err(CONFIRM_ACTIVE_GUARD_MSG));
+        }
         if ws.is_ime_composing() {
             return Err(self.set_err("日本語 IME 変換中は空白保持枠を補充できません。"));
         }
@@ -1241,6 +1546,9 @@ impl MemoryTabState {
         from_pos: usize,
         to_pos: usize,
     ) -> Result<(), String> {
+        if self.has_active_confirm() {
+            return Err(self.set_err(CONFIRM_ACTIVE_GUARD_MSG));
+        }
         if ws.is_ime_composing() {
             return Err(self.set_err("日本語 IME 変換中は思い出を並べ替えできません。"));
         }
@@ -1280,7 +1588,25 @@ impl MemoryTabState {
         self.move_memory(ws, pos, pos + 1)
     }
 
+    fn capture_confirm_snapshot(
+        &self,
+        slot_index: usize,
+        summary: &MemoryHistorySlotSummary,
+    ) -> MemoryConfirmSnapshot {
+        MemoryConfirmSnapshot {
+            memory_uid: summary.memory_uid,
+            origin_uid: summary.origin_uid,
+            slot_index,
+            is_placeholder: summary.record.is_placeholder,
+            committed_record: summary.record.clone(),
+            draft_snapshot: self.uncommitted_drafts.get(&summary.memory_uid).cloned(),
+        }
+    }
+
     pub fn request_delete_selected(&mut self, ws: &SheetWorkspace) -> Result<(), String> {
+        if self.has_active_confirm() {
+            return Err(self.set_err(CONFIRM_ACTIVE_GUARD_MSG));
+        }
         if ws.is_ime_composing() {
             return Err(self.set_err("日本語 IME 変換中は削除確認を開けません。"));
         }
@@ -1293,13 +1619,17 @@ impl MemoryTabState {
             return Err(self.set_err("削除対象の思い出が見つかりません。"));
         };
         let display_title = format_memory_title_display(&summary.record);
-        if self
-            .uncommitted_drafts
-            .get(&summary.memory_uid)
+        let draft_opt = self.uncommitted_drafts.get(&summary.memory_uid).cloned();
+        if draft_opt
+            .as_ref()
             .is_some_and(|d| d.is_modified_from_committed() || d.has_conflict)
         {
             self.confirm_flow = MemoryConfirmFlow::UncommittedConflict {
                 memory_uid: summary.memory_uid,
+                origin_uid: Some(summary.origin_uid),
+                slot_index: Some(pos),
+                committed_record: Some(summary.record.clone()),
+                draft_snapshot: draft_opt,
                 display_title,
                 reason: "この思い出に未反映入力があります。".to_owned(),
                 pending_action: PendingMemoryConflictAction::Delete {
@@ -1310,9 +1640,7 @@ impl MemoryTabState {
             return Ok(());
         }
         self.confirm_flow = MemoryConfirmFlow::Delete {
-            memory_uid: summary.memory_uid,
-            origin_uid: summary.origin_uid,
-            slot_index: pos,
+            snapshot: self.capture_confirm_snapshot(pos, &summary),
             display_title,
         };
         Ok(())
@@ -1322,6 +1650,9 @@ impl MemoryTabState {
         &mut self,
         ws: &SheetWorkspace,
     ) -> Result<(), String> {
+        if self.has_active_confirm() {
+            return Err(self.set_err(CONFIRM_ACTIVE_GUARD_MSG));
+        }
         if ws.is_ime_composing() {
             return Err(self.set_err("日本語 IME 変換中は置換確認を開けません。"));
         }
@@ -1337,13 +1668,17 @@ impl MemoryTabState {
             return Err(self.set_err("すでに空白保持枠です。"));
         }
         let display_title = format_memory_title_display(&summary.record);
-        if self
-            .uncommitted_drafts
-            .get(&summary.memory_uid)
+        let draft_opt = self.uncommitted_drafts.get(&summary.memory_uid).cloned();
+        if draft_opt
+            .as_ref()
             .is_some_and(|d| d.is_modified_from_committed() || d.has_conflict)
         {
             self.confirm_flow = MemoryConfirmFlow::UncommittedConflict {
                 memory_uid: summary.memory_uid,
+                origin_uid: Some(summary.origin_uid),
+                slot_index: Some(pos),
+                committed_record: Some(summary.record.clone()),
+                draft_snapshot: draft_opt,
                 display_title,
                 reason: "この思い出に未反映入力があります。".to_owned(),
                 pending_action: PendingMemoryConflictAction::ReplaceWithPlaceholder {
@@ -1354,9 +1689,7 @@ impl MemoryTabState {
             return Ok(());
         }
         self.confirm_flow = MemoryConfirmFlow::ReplaceWithPlaceholder {
-            memory_uid: summary.memory_uid,
-            origin_uid: summary.origin_uid,
-            slot_index: pos,
+            snapshot: self.capture_confirm_snapshot(pos, &summary),
             display_title,
         };
         Ok(())
@@ -1366,6 +1699,9 @@ impl MemoryTabState {
         &mut self,
         ws: &SheetWorkspace,
     ) -> Result<(), String> {
+        if self.has_active_confirm() {
+            return Err(self.set_err(CONFIRM_ACTIVE_GUARD_MSG));
+        }
         if ws.is_ime_composing() {
             return Err(self.set_err("日本語 IME 変換中は変換確認を開けません。"));
         }
@@ -1384,13 +1720,17 @@ impl MemoryTabState {
         if !summary.record.is_placeholder {
             return Err(self.set_err("すでに通常思い出です。"));
         }
-        if self
-            .uncommitted_drafts
-            .get(&summary.memory_uid)
+        let draft_opt = self.uncommitted_drafts.get(&summary.memory_uid).cloned();
+        if draft_opt
+            .as_ref()
             .is_some_and(|d| d.is_modified_from_committed() || d.has_conflict)
         {
             self.confirm_flow = MemoryConfirmFlow::UncommittedConflict {
                 memory_uid: summary.memory_uid,
+                origin_uid: Some(summary.origin_uid),
+                slot_index: Some(pos),
+                committed_record: Some(summary.record.clone()),
+                draft_snapshot: draft_opt,
                 display_title: format_memory_title_display(&summary.record),
                 reason: "この思い出枠に未反映入力があります。".to_owned(),
                 pending_action: PendingMemoryConflictAction::ConvertToNormal {
@@ -1401,15 +1741,48 @@ impl MemoryTabState {
             return Ok(());
         }
         self.confirm_flow = MemoryConfirmFlow::ConvertToNormal {
-            memory_uid: summary.memory_uid,
-            origin_uid: summary.origin_uid,
-            slot_index: pos,
+            snapshot: self.capture_confirm_snapshot(pos, &summary),
         };
         Ok(())
     }
 
-    /// Executes the currently active confirmation flow after strictly re-validating
-    /// `(memory_uid, origin_uid, slot_index)` and IME state.
+    fn verify_confirm_snapshot(
+        &self,
+        ws: &SheetWorkspace,
+        snapshot: &MemoryConfirmSnapshot,
+        action_label: &str,
+    ) -> Result<MemoryHistorySlotSummary, String> {
+        if !ws.memories_section_editable() {
+            return Err(format!(
+                "確認後に思い出区画が読取専用になったため{action_label}を中止しました。"
+            ));
+        }
+        let Some(cur) = ws.memory_slot_summary(snapshot.slot_index) else {
+            return Err(format!(
+                "確認後に一覧が変化したため{action_label}を中止しました。"
+            ));
+        };
+        if cur.memory_uid != snapshot.memory_uid
+            || cur.origin_uid != snapshot.origin_uid
+            || cur.record.is_placeholder != snapshot.is_placeholder
+            || cur.record != snapshot.committed_record
+        {
+            return Err(format!(
+                "確認後に対象の思い出が変化したため{action_label}を中止しました。"
+            ));
+        }
+        let live_draft = self.uncommitted_drafts.get(&snapshot.memory_uid).cloned();
+        if live_draft != snapshot.draft_snapshot {
+            return Err(format!(
+                "確認後に未反映入力が変化したため{action_label}を中止しました。"
+            ));
+        }
+        Ok(cur)
+    }
+
+    /// Executes the currently active confirmation flow after strictly re-validating the immutable
+    /// [`MemoryConfirmSnapshot`] (UID, origin UID, slot, placeholder state, committed record,
+    /// draft snapshot, editability, live `can_*`, and IME state) (`AUD-150`).
     pub fn confirm_active_flow(&mut self, ws: &mut SheetWorkspace) -> Result<(), String> {
         if ws.is_ime_composing() {
             return Err(self.set_err("日本語 IME 変換中は確認操作を確定できません。"));
@@ -1417,147 +1790,221 @@ impl MemoryTabState {
         let flow = self.confirm_flow.clone();
         match flow {
             MemoryConfirmFlow::None => Ok(()),
-            MemoryConfirmFlow::DiscardUncommitted { memory_uid, .. } => {
+            MemoryConfirmFlow::DiscardUncommitted {
+                memory_uid,
+                committed_record,
+                draft_snapshot,
+                ..
+            } => {
+                let live_draft = self.uncommitted_drafts.get(&memory_uid).cloned();
+                if live_draft != draft_snapshot {
+                    self.confirm_flow = MemoryConfirmFlow::None;
+                    return Err(
+                        self.set_err("確認後に未反映入力が変化したため破棄を中止しました。")
+                    );
+                }
+                if let Some(expected_rec) = committed_record {
+                    let live_rec = ws
+                        .memory_slot_summaries()
+                        .into_iter()
+                        .find(|s| s.memory_uid == memory_uid)
+                        .map(|s| s.record);
+                    if live_rec.as_ref() != Some(&expected_rec) {
+                        self.confirm_flow = MemoryConfirmFlow::None;
+                        return Err(
+                            self.set_err("確認後に対象の思い出が変化したため破棄を中止しました。")
+                        );
+                    }
+                }
                 self.uncommitted_drafts.remove(&memory_uid);
-                self.selected_tag_index = None;
-                self.tag_input_draft.clear();
+                self.clear_clean_tag_view_state();
                 self.confirm_flow = MemoryConfirmFlow::None;
                 self.set_ok("未反映入力を破棄しました。");
                 Ok(())
             }
             MemoryConfirmFlow::Delete {
-                memory_uid,
-                origin_uid,
-                slot_index,
+                snapshot,
                 display_title,
             } => {
-                let Some(cur) = ws.memory_slot_summary(slot_index) else {
+                if let Err(msg) = self.verify_confirm_snapshot(ws, &snapshot, "削除") {
                     self.confirm_flow = MemoryConfirmFlow::None;
-                    return Err(self.set_err("確認後に一覧が変化したため削除を中止しました。"));
-                };
-                if cur.memory_uid != memory_uid || cur.origin_uid != origin_uid {
+                    return Err(self.set_err(msg));
+                }
+                if let Err(e) = ws.can_remove_memory(snapshot.slot_index) {
                     self.confirm_flow = MemoryConfirmFlow::None;
-                    return Err(
-                        self.set_err("確認後に対象の思い出が入れ替わったため削除を中止しました。")
-                    );
+                    return Err(self.set_err(format_destructive_error_ja(
+                        ws,
+                        snapshot.slot_index,
+                        "一覧から削除",
+                        &e.to_string(),
+                    )));
                 }
                 self.confirm_flow = MemoryConfirmFlow::None;
-                ws.remove_memory(slot_index)
+                ws.remove_memory(snapshot.slot_index)
                     .map_err(|e| self.set_err(format!("思い出を削除できません: {e}")))?;
-                self.uncommitted_drafts.remove(&memory_uid);
+                self.uncommitted_drafts.remove(&snapshot.memory_uid);
+                self.clear_clean_tag_view_state();
                 self.reconcile_with_workspace(ws);
                 self.set_ok(format!(
                     "枠 {}「{}」を一覧から削除しました。",
-                    slot_index + 1,
+                    snapshot.slot_index + 1,
                     display_title
                 ));
                 Ok(())
             }
             MemoryConfirmFlow::ReplaceWithPlaceholder {
-                memory_uid,
-                origin_uid,
-                slot_index,
+                snapshot,
                 display_title,
             } => {
-                let Some(cur) = ws.memory_slot_summary(slot_index) else {
+                if let Err(msg) = self.verify_confirm_snapshot(ws, &snapshot, "置換") {
                     self.confirm_flow = MemoryConfirmFlow::None;
-                    return Err(self.set_err("確認後に一覧が変化したため置換を中止しました。"));
-                };
-                if cur.memory_uid != memory_uid
-                    || cur.origin_uid != origin_uid
-                    || cur.record.is_placeholder
-                {
+                    return Err(self.set_err(msg));
+                }
+                if snapshot.is_placeholder {
                     self.confirm_flow = MemoryConfirmFlow::None;
-                    return Err(
-                        self.set_err("確認後に対象の思い出が変化したため置換を中止しました。")
-                    );
+                    return Err(self.set_err("すでに空白保持枠です。"));
+                }
+                if let Err(e) = ws.can_replace_memory_with_placeholder(snapshot.slot_index) {
+                    self.confirm_flow = MemoryConfirmFlow::None;
+                    return Err(self.set_err(format_destructive_error_ja(
+                        ws,
+                        snapshot.slot_index,
+                        "空白保持枠へ置換",
+                        &e.to_string(),
+                    )));
                 }
                 self.confirm_flow = MemoryConfirmFlow::None;
-                ws.replace_memory_with_placeholder(slot_index)
+                ws.replace_memory_with_placeholder(snapshot.slot_index)
                     .map_err(|e| self.set_err(format!("空白保持枠へ置換できません: {e}")))?;
-                self.uncommitted_drafts.remove(&memory_uid);
-                self.selected_tag_index = None;
-                self.tag_input_draft.clear();
+                self.uncommitted_drafts.remove(&snapshot.memory_uid);
+                self.clear_clean_tag_view_state();
                 self.reconcile_with_workspace(ws);
                 self.set_ok(format!(
                     "枠 {}「{}」を空白保持枠へ置換しました。",
-                    slot_index + 1,
+                    snapshot.slot_index + 1,
                     display_title
                 ));
                 Ok(())
             }
-            MemoryConfirmFlow::ConvertToNormal {
-                memory_uid,
-                origin_uid,
-                slot_index,
-            } => {
-                let Some(cur) = ws.memory_slot_summary(slot_index) else {
+            MemoryConfirmFlow::ConvertToNormal { snapshot } => {
+                if let Err(msg) = self.verify_confirm_snapshot(ws, &snapshot, "変換") {
                     self.confirm_flow = MemoryConfirmFlow::None;
-                    return Err(self.set_err("確認後に一覧が変化したため変換を中止しました。"));
-                };
-                if cur.memory_uid != memory_uid
-                    || cur.origin_uid != origin_uid
-                    || !cur.record.is_placeholder
-                {
+                    return Err(self.set_err(msg));
+                }
+                if !snapshot.is_placeholder {
                     self.confirm_flow = MemoryConfirmFlow::None;
-                    return Err(
-                        self.set_err("確認後に対象の思い出枠が変化したため変換を中止しました。")
-                    );
+                    return Err(self.set_err("すでに通常思い出です。"));
                 }
                 self.confirm_flow = MemoryConfirmFlow::None;
-                ws.convert_placeholder_to_normal_auto_id(slot_index)
+                ws.convert_placeholder_to_normal_auto_id(snapshot.slot_index)
                     .map_err(|e| self.set_err(format!("通常思い出へ変換できません: {e}")))?;
-                self.uncommitted_drafts.remove(&memory_uid);
+                self.uncommitted_drafts.remove(&snapshot.memory_uid);
+                self.clear_clean_tag_view_state();
                 self.reconcile_with_workspace(ws);
                 self.set_ok(format!(
                     "枠 {} を通常思い出へ変換しました。",
-                    slot_index + 1
+                    snapshot.slot_index + 1
                 ));
                 Ok(())
             }
             MemoryConfirmFlow::UncommittedConflict {
                 memory_uid,
+                origin_uid: expected_origin,
+                slot_index: expected_slot,
+                committed_record: expected_rec,
+                draft_snapshot,
                 pending_action,
                 ..
             } => {
+                let live_draft = self.uncommitted_drafts.get(&memory_uid).cloned();
+                if live_draft != draft_snapshot {
+                    self.confirm_flow = MemoryConfirmFlow::None;
+                    return Err(self
+                        .set_err("確認後に未反映入力が変化したため、破棄と続行を中止しました。"));
+                }
+                if let (Some(slot), Some(origin)) = (expected_slot, expected_origin) {
+                    let valid = ws.memory_slot_summary(slot).is_some_and(|s| {
+                        s.memory_uid == memory_uid
+                            && s.origin_uid == origin
+                            && expected_rec.as_ref().is_none_or(|r| &s.record == r)
+                    });
+                    if !valid {
+                        self.confirm_flow = MemoryConfirmFlow::None;
+                        self.reconcile_with_workspace(ws);
+                        return Err(self.set_err(
+                            "確認後に対象の思い出が変化したため、破棄と続行を中止しました。",
+                        ));
+                    }
+                }
                 // Re-validate pending action target BEFORE discarding the draft or executing.
                 match &pending_action {
                     PendingMemoryConflictAction::Delete {
                         origin_uid,
                         slot_index,
-                    }
-                    | PendingMemoryConflictAction::ReplaceWithPlaceholder {
-                        origin_uid,
-                        slot_index,
-                    }
-                    | PendingMemoryConflictAction::ConvertToNormal {
-                        origin_uid,
-                        slot_index,
                     } => {
-                        let valid = ws.memory_slot_summary(*slot_index).is_some_and(|s| {
-                            s.memory_uid == memory_uid && s.origin_uid == *origin_uid
-                        });
-                        if !valid {
+                        if !ws.memories_section_editable()
+                            || ws.memory_slot_summary(*slot_index).is_none_or(|s| {
+                                s.memory_uid != memory_uid || s.origin_uid != *origin_uid
+                            })
+                            || ws.can_remove_memory(*slot_index).is_err()
+                        {
                             self.confirm_flow = MemoryConfirmFlow::None;
                             self.reconcile_with_workspace(ws);
                             return Err(self.set_err(
-                                "確認後に対象の思い出が入れ替わったか消失したため、未反映入力の破棄と操作を中止しました。",
+                                "確認後に対象の思い出が変化したか削除不可となったため、未反映入力の破棄と削除を中止しました。",
+                            ));
+                        }
+                    }
+                    PendingMemoryConflictAction::ReplaceWithPlaceholder {
+                        origin_uid,
+                        slot_index,
+                    } => {
+                        if !ws.memories_section_editable()
+                            || ws.memory_slot_summary(*slot_index).is_none_or(|s| {
+                                s.memory_uid != memory_uid
+                                    || s.origin_uid != *origin_uid
+                                    || s.record.is_placeholder
+                            })
+                            || ws.can_replace_memory_with_placeholder(*slot_index).is_err()
+                        {
+                            self.confirm_flow = MemoryConfirmFlow::None;
+                            self.reconcile_with_workspace(ws);
+                            return Err(self.set_err(
+                                "確認後に対象の思い出が変化したか置換不可となったため、未反映入力の破棄と置換を中止しました。",
+                            ));
+                        }
+                    }
+                    PendingMemoryConflictAction::ConvertToNormal {
+                        origin_uid,
+                        slot_index,
+                    } => {
+                        if !ws.memories_section_editable()
+                            || ws.memory_slot_summary(*slot_index).is_none_or(|s| {
+                                s.memory_uid != memory_uid
+                                    || s.origin_uid != *origin_uid
+                                    || !s.record.is_placeholder
+                            })
+                        {
+                            self.confirm_flow = MemoryConfirmFlow::None;
+                            self.reconcile_with_workspace(ws);
+                            return Err(self.set_err(
+                                "確認後に対象の思い出枠が変化したため、未反映入力の破棄と変換を中止しました。",
                             ));
                         }
                     }
                     PendingMemoryConflictAction::Move {
                         origin_uid,
                         from_pos,
-                        ..
+                        to_pos,
                     } => {
                         let valid = ws.memory_slot_summary(*from_pos).is_some_and(|s| {
                             s.memory_uid == memory_uid && s.origin_uid == *origin_uid
-                        });
+                        }) && check_move_eligibility(ws, *from_pos, *to_pos).0.is_ok();
                         if !valid {
                             self.confirm_flow = MemoryConfirmFlow::None;
                             self.reconcile_with_workspace(ws);
                             return Err(self.set_err(
-                                "確認後に対象の思い出が入れ替わったか消失したため、未反映入力の破棄と移動を中止しました。",
+                                "確認後に対象の思い出が変化したか移動不可となったため、未反映入力の破棄と移動を中止しました。",
                             ));
                         }
                     }
@@ -1591,6 +2038,7 @@ impl MemoryTabState {
                 }
 
                 self.uncommitted_drafts.remove(&memory_uid);
+                self.clear_clean_tag_view_state();
                 self.confirm_flow = MemoryConfirmFlow::None;
                 self.reconcile_with_workspace(ws);
                 match pending_action {
@@ -1686,6 +2134,9 @@ impl MemoryTabState {
         if ws.is_ime_composing() {
             return Err("日本語 IME 変換中は「元に戻す」を実行できません。".to_owned());
         }
+        if self.has_active_confirm() {
+            return Err(CONFIRM_ACTIVE_GUARD_MSG.to_owned());
+        }
         let Some(target_summaries) = ws.peek_undo_memory_slot_summaries() else {
             return Ok(());
         };
@@ -1695,6 +2146,9 @@ impl MemoryTabState {
     pub fn check_redo_for_uncommitted(&self, ws: &SheetWorkspace) -> Result<(), String> {
         if ws.is_ime_composing() {
             return Err("日本語 IME 変換中は「やり直す」を実行できません。".to_owned());
+        }
+        if self.has_active_confirm() {
+            return Err(CONFIRM_ACTIVE_GUARD_MSG.to_owned());
         }
         let Some(target_summaries) = ws.peek_redo_memory_slot_summaries() else {
             return Ok(());
@@ -2118,22 +2572,25 @@ mod tests {
             .unwrap();
 
         // Tags: empty, duplicates, order, special chars including '|'
-        state.set_tag_input_draft("t1".to_owned());
+        state.set_tag_input_draft(&ws, "t1".to_owned()).unwrap();
         state.add_tag(&ws).unwrap();
-        state.set_tag_input_draft(String::new());
+        state.select_tag(None, &ws).unwrap();
+        state.set_tag_input_draft(&ws, String::new()).unwrap();
         state.add_tag(&ws).unwrap();
         assert_eq!(format_tag_display(""), "（空文字）");
-        state.set_tag_input_draft("a|b<>&\"'".to_owned());
+        state
+            .set_tag_input_draft(&ws, "a|b<>&\"'".to_owned())
+            .unwrap();
         state.add_tag(&ws).unwrap();
-        state.set_tag_input_draft("t1".to_owned());
+        state.set_tag_input_draft(&ws, "t1".to_owned()).unwrap();
         state.add_tag(&ws).unwrap();
 
         // Update & reorder tags
-        state.select_tag(Some(1), &ws);
+        state.select_tag(Some(1), &ws).unwrap();
         state.move_selected_tag_down(&ws).unwrap();
         state.move_selected_tag_up(&ws).unwrap();
-        state.select_tag(Some(3), &ws);
-        state.set_tag_input_draft("t1".to_owned());
+        state.select_tag(Some(3), &ws).unwrap();
+        state.set_tag_input_draft(&ws, "t1".to_owned()).unwrap();
         state.update_selected_tag(&ws).unwrap();
 
         let expected_tags = vec![
@@ -2281,5 +2738,287 @@ mod tests {
         assert!(!sec_restored.memories_section_editable());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn aud_148_tag_input_draft_preserved_per_memory_and_guarded() {
+        let mut ws = workspace_from_bytes(blank_html("aud148"));
+        let mut state = MemoryTabState::new();
+        let _ = state.add_normal_memory(&mut ws).unwrap();
+        let _ = state.add_normal_memory(&mut ws).unwrap();
+        // Seed memory A with existing tag "t1" for "t1" -> "" test.
+        ws.commit_memory_edits(
+            0,
+            "記憶A".to_owned(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            vec!["t1".to_owned(), "t2".to_owned()],
+        )
+        .unwrap();
+        state.reconcile_with_workspace(&ws);
+        assert!(state.select_slot_by_index(0, &ws));
+        assert!(!state.has_gui_uncommitted_changes());
+
+        // 1. New tag input on memory A without clicking Add -> dirty + summary + badge.
+        state
+            .set_tag_input_draft(&ws, "未確定タグA".to_owned())
+            .unwrap();
+        assert!(state.has_dirty_tag_input());
+        assert!(state.has_gui_uncommitted_changes());
+        assert!(
+            state
+                .gui_uncommitted_summary()
+                .is_some_and(|s| s.contains("思い出未反映入力 1 件"))
+        );
+        let rows = state.row_summaries(&ws);
+        assert!(rows[0].has_uncommitted_draft);
+        assert!(!rows[1].has_uncommitted_draft);
+
+        // 2. Selecting another existing tag while tag input is dirty must refuse silent overwrite.
+        assert!(state.select_tag(Some(0), &ws).is_err());
+        assert_eq!(state.tag_input_draft(), "未確定タグA");
+
+        // 3. Switch A -> B -> A: B is clean & empty, A restores exact dirty tag input.
+        assert!(state.select_slot_by_index(1, &ws));
+        assert_eq!(state.tag_input_draft(), "");
+        assert!(!state.has_dirty_tag_input());
+        assert!(state.select_slot_by_index(0, &ws));
+        assert_eq!(state.tag_input_draft(), "未確定タグA");
+        assert!(state.has_dirty_tag_input());
+
+        // 4. Reorder memory A (0 -> 1) preserves dirty tag input tied to memory A's UID.
+        let uid_a = ws.memory_slot_summary(0).unwrap().memory_uid;
+        state.move_memory(&mut ws, 0, 1).unwrap();
+        assert_eq!(state.selected_memory_uid(), Some(uid_a));
+        assert_eq!(state.selected_slot_index(&ws), Some(1));
+        assert_eq!(state.tag_input_draft(), "未確定タグA");
+        assert!(state.has_dirty_tag_input());
+
+        // 5. Undo / Redo guard: pure reorder preserves A's committed record & UID so Undo is allowed;
+        //    after reverting the reorder, the next Undo would alter A's committed record and MUST be blocked!
+        assert!(state.check_undo_for_uncommitted(&ws).is_ok());
+        ws.undo().unwrap();
+        state.reconcile_with_workspace(&ws);
+        assert_eq!(state.selected_slot_index(&ws), Some(0));
+        assert_eq!(state.tag_input_draft(), "未確定タグA");
+        assert!(state.has_dirty_tag_input());
+        assert!(state.check_undo_for_uncommitted(&ws).is_err());
+
+        // 6. apply_selected_memory must NOT silently discard or auto-add dirty tag input.
+        let g0 = ws.session().generation();
+        let d0 = ws.dirty();
+        assert!(state.apply_selected_memory(&mut ws).is_err());
+        assert_eq!(state.tag_input_draft(), "未確定タグA");
+        assert_eq!(ws.memories()[0].tags, vec!["t1", "t2"]);
+        assert_eq!(ws.session().generation(), g0);
+        assert_eq!(ws.dirty(), d0);
+
+        // 7. Explicit "入力クリア" clears only tag input draft (preserves edited title).
+        state
+            .set_selected_text_field(&ws, MemoryTextField::Title, "編集題A".to_owned())
+            .unwrap();
+        state.clear_tag_input_draft(&ws).unwrap();
+        assert_eq!(state.tag_input_draft(), "");
+        assert!(!state.has_dirty_tag_input());
+        assert!(state.has_gui_uncommitted_changes());
+        assert_eq!(state.detail_record(&ws, 0).unwrap().title, "編集題A");
+        state.apply_selected_memory(&mut ws).unwrap();
+        assert!(!state.has_gui_uncommitted_changes());
+
+        // 8. Selecting existing tag "t1" is clean; clearing it to "" IS dirty!
+        state.select_tag(Some(0), &ws).unwrap();
+        assert_eq!(state.tag_input_draft(), "t1");
+        assert!(!state.has_dirty_tag_input());
+        assert!(!state.has_gui_uncommitted_changes());
+        state.set_tag_input_draft(&ws, String::new()).unwrap();
+        assert!(state.has_dirty_tag_input());
+        assert!(state.has_gui_uncommitted_changes());
+        assert!(state.select_slot_by_index(1, &ws));
+        assert!(state.select_slot_by_index(0, &ws));
+        assert_eq!(state.selected_tag_index(), Some(0));
+        assert_eq!(state.tag_input_draft(), "");
+        assert!(state.has_dirty_tag_input());
+        assert!(state.apply_selected_memory(&mut ws).is_err());
+
+        // Reverting "" -> "t1" restores clean state.
+        state.set_tag_input_draft(&ws, "t1".to_owned()).unwrap();
+        assert!(!state.has_dirty_tag_input());
+        assert!(!state.has_gui_uncommitted_changes());
+
+        // 9. Update existing tag with empty string & duplicate preserves exact order.
+        state.set_tag_input_draft(&ws, String::new()).unwrap();
+        state.update_selected_tag(&ws).unwrap();
+        assert!(!state.has_dirty_tag_input());
+        state.apply_selected_memory(&mut ws).unwrap();
+        assert_eq!(ws.memories()[0].tags, vec!["", "t2"]);
+
+        // 10. Dirty tag input under IME composing blocks mutation and keeps text intact.
+        state
+            .set_tag_input_draft(&ws, "IME保持タグ".to_owned())
+            .unwrap();
+        ws.begin_ime_composition("変換中");
+        assert!(state.set_tag_input_draft(&ws, "別".to_owned()).is_err());
+        assert!(state.clear_tag_input_draft(&ws).is_err());
+        assert!(state.add_tag(&ws).is_err());
+        ws.cancel_ime_composition();
+        assert_eq!(state.tag_input_draft(), "IME保持タグ");
+
+        // 11. Same-slot placeholder replacement/recreation conflicts rather than silently clearing.
+        let uid0 = ws.memory_slot_summary(0).unwrap().memory_uid;
+        ws.replace_memory_with_placeholder(0).unwrap();
+        ws.convert_placeholder_to_normal_auto_id(0).unwrap();
+        state.reconcile_with_workspace(&ws);
+        let d = state.uncommitted_draft(uid0).unwrap();
+        assert!(d.has_conflict);
+        assert_eq!(d.tag_input_text, "IME保持タグ");
+        assert!(state.has_gui_uncommitted_changes());
+
+        // 12. Discard clears dirty tag input cleanly.
+        state.discard_uncommitted_by_uid(uid0);
+        assert!(!state.has_gui_uncommitted_changes());
+        assert_eq!(state.tag_input_draft(), "");
+    }
+
+    #[test]
+    fn aud_150_confirm_flow_guards_post_request_edits_and_state_changes() {
+        let mut ws = workspace_from_bytes(blank_html("aud150"));
+        let mut state = MemoryTabState::new();
+        let _ = state.add_normal_memory(&mut ws).unwrap();
+        let _ = state.add_normal_memory(&mut ws).unwrap();
+        assert!(state.select_slot_by_index(0, &ws));
+
+        // 1. Delete confirm on clean memory 0: competing edits/moves/switches blocked while open.
+        state.request_delete_selected(&ws).unwrap();
+        assert!(state.has_active_confirm());
+        assert!(
+            state
+                .set_selected_text_field(&ws, MemoryTextField::Title, "確認中の新入力".to_owned())
+                .is_err()
+        );
+        assert!(
+            state
+                .set_tag_input_draft(&ws, "確認中タグ".to_owned())
+                .is_err()
+        );
+        assert!(!state.select_slot_by_index(1, &ws));
+        assert!(state.move_memory(&mut ws, 0, 1).is_err());
+        assert!(
+            state
+                .request_replace_selected_with_placeholder(&ws)
+                .is_err()
+        );
+        assert!(state.add_normal_memory(&mut ws).is_err());
+        assert!(state.fill_placeholder_memories(&mut ws).is_err());
+        assert!(state.apply_selected_memory(&mut ws).is_err());
+        assert!(state.check_undo_for_uncommitted(&ws).is_err());
+        assert!(state.check_redo_for_uncommitted(&ws).is_err());
+
+        // Esc dismiss restores clean idle state with zero mutation.
+        state.dismiss_confirm();
+        assert!(!state.has_active_confirm());
+        assert_eq!(ws.memories().len(), 2);
+
+        // 2. Programmatic / CompareWindow / Undo state change while Delete confirm is open:
+        //    confirm_active_flow MUST reject stale snapshot with zero mutation!
+        state.request_delete_selected(&ws).unwrap();
+        let g_before = ws.session().generation();
+        let d_before = ws.dirty();
+        // External edit changes committed record of slot 0 (same UID & origin UID!).
+        ws.commit_memory_edits(
+            0,
+            "外部編集タイトル".to_owned(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            vec![],
+        )
+        .unwrap();
+        let g_after_ext = ws.session().generation();
+        let d_after_ext = ws.dirty();
+        assert!(state.confirm_active_flow(&mut ws).is_err());
+        assert!(!state.has_active_confirm());
+        assert_eq!(ws.memories().len(), 2);
+        assert_eq!(ws.memories()[0].title, "外部編集タイトル");
+        assert_eq!(ws.session().generation(), g_after_ext);
+        assert_eq!(ws.dirty(), d_after_ext);
+        let _ = (g_before, d_before);
+
+        // 3. Reorder while ReplaceWithPlaceholder confirm is open -> rejected, zero mutation.
+        state
+            .request_replace_selected_with_placeholder(&ws)
+            .unwrap();
+        ws.move_memory(0, 1).unwrap();
+        assert!(state.confirm_active_flow(&mut ws).is_err());
+        assert!(!ws.memories()[0].is_placeholder);
+        assert!(!ws.memories()[1].is_placeholder);
+
+        // 4. Undo while Delete confirm is open -> rejected, zero mutation.
+        state.reconcile_with_workspace(&ws);
+        assert!(state.select_slot_by_index(1, &ws));
+        state.request_delete_selected(&ws).unwrap();
+        ws.undo().unwrap();
+        assert!(state.confirm_active_flow(&mut ws).is_err());
+        assert_eq!(ws.memories().len(), 2);
+
+        // 5. Same-UID record change during DiscardUncommitted confirm -> rejected, draft kept!
+        state.reconcile_with_workspace(&ws);
+        assert!(state.select_slot_by_index(0, &ws));
+        state
+            .set_selected_text_field(&ws, MemoryTextField::Title, "保護する未反映".to_owned())
+            .unwrap();
+        assert!(state.request_discard_selected_uncommitted(&ws));
+        ws.commit_memory_edits(
+            0,
+            "別窓確定".to_owned(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            vec![],
+        )
+        .unwrap();
+        assert!(state.confirm_active_flow(&mut ws).is_err());
+        let uid0 = ws.memory_slot_summary(0).unwrap().memory_uid;
+        assert_eq!(
+            state.uncommitted_draft(uid0).unwrap().title,
+            "保護する未反映"
+        );
+
+        // 6. Confirm blocked during IME composition (keeps confirm open until IME ends).
+        state.discard_uncommitted_by_uid(uid0);
+        state.reconcile_with_workspace(&ws);
+        state.request_delete_selected(&ws).unwrap();
+        ws.begin_ime_composition("変換中");
+        assert!(state.confirm_active_flow(&mut ws).is_err());
+        assert!(state.has_active_confirm());
+        ws.cancel_ime_composition();
+        assert_eq!(ws.memories().len(), 2);
+        state.dismiss_confirm();
+
+        // 7. ConvertToNormal confirm rejects if slot 0 changes from placeholder to normal externally.
+        ws.replace_memory_with_placeholder(0).unwrap();
+        state.reconcile_with_workspace(&ws);
+        state.request_convert_selected_to_normal(&ws).unwrap();
+        ws.convert_placeholder_to_normal_auto_id(0).unwrap();
+        assert!(state.confirm_active_flow(&mut ws).is_err());
+        assert!(!state.has_active_confirm());
+
+        // 8. UncommittedConflict rejects if underlying draft changes externally.
+        state.reconcile_with_workspace(&ws);
+        state
+            .set_selected_text_field(&ws, MemoryTextField::Summary, "競合前入力".to_owned())
+            .unwrap();
+        state.request_delete_selected(&ws).unwrap();
+        assert!(matches!(
+            state.confirm_flow(),
+            MemoryConfirmFlow::UncommittedConflict { .. }
+        ));
+        state.uncommitted_drafts.get_mut(&uid0).unwrap().summary = "変更後入力".to_owned();
+        assert!(state.confirm_active_flow(&mut ws).is_err());
+        assert_eq!(ws.memories().len(), 2);
+        assert_eq!(state.uncommitted_draft(uid0).unwrap().summary, "変更後入力");
     }
 }

@@ -919,6 +919,9 @@ mod tests {
             ("down", "g1_shell::SelectNextMemorySlot", "MemoryList"),
             ("delete", "g1_shell::DeleteSelectedMemory", "MemoryList"),
             ("escape", "g1_shell::DismissMemoryConfirm", "MemoryList"),
+            ("up", "g1_shell::SelectPrevMemoryTag", "MemoryTags"),
+            ("down", "g1_shell::SelectNextMemoryTag", "MemoryTags"),
+            ("delete", "g1_shell::DeleteSelectedMemoryTag", "MemoryTags"),
             ("escape", "g1_shell::DismissMemoryTagConfirm", "MemoryTags"),
         ];
         assert_eq!(bindings.len(), expected.len());

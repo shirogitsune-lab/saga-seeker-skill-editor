@@ -134,7 +134,7 @@ jobs:
           $testOut | ForEach-Object { Write-Output $_ }
           $PSNativeCommandUseErrorActionPreference = $true
           python ..\scripts\verify_rust_test_results.py --self-test
-          python ..\scripts\verify_rust_test_results.py --log $testLog --summary-out $testSummary
+          python ..\scripts\verify_rust_test_results.py --log $testLog --summary-out $testSummary --real-window-mode skipped_in_ci
           if ($testExit -ne 0) {
             throw "cargo test failed with exit code $testExit"
           }
@@ -241,10 +241,12 @@ jobs:
           $s4GroupsLine = '未実行'
           $s5GroupsLine = '未実行'
           $r4GroupsLine = '未実行'
+          $realWindowScopeLine = '未実行'
           if (Test-Path $testSummaryPath) {
             try {
               $ts = Get-Content -Raw -Encoding UTF8 $testSummaryPath | ConvertFrom-Json
               $testLine = "passed=$($ts.passed), failed=$($ts.failed), ignored=$($ts.ignored), required=$($ts.required_passed)/$($ts.required_total) (S1=$($ts.s1_required_passed)/$($ts.s1_required_total), S2=$($ts.s2_required_passed)/$($ts.s2_required_total), S3=$($ts.s3_required_passed)/$($ts.s3_required_total), S4=$($ts.s4_required_passed)/$($ts.s4_required_total), S5=$($ts.s5_required_passed)/$($ts.s5_required_total), R4+NR=$($ts.r4_required_passed)/$($ts.r4_required_total), doctests=$($ts.compile_fail_doctests_ok))"
+              $realWindowScopeLine = "mode=$($ts.real_window_mode), ui_executed=$($ts.real_window_ui_executed), gated_harness_exit_ok=$($ts.real_window_gated_passed_in_log)/$($ts.real_window_gated_total) — $($ts.real_window_note)"
               $pairs = @()
               foreach ($g in 'S1-01','S1-02','S1-03','S1-04','S1-05','S1-06','S1-07') {
                 $st = $ts.groups.$g
@@ -348,6 +350,7 @@ jobs:
           - **Required S4 Groups (S4-01..S4-05)**: $s4GroupsLine
           - **Required S5 Groups (S5-01..S5-03)**: $s5GroupsLine
           - **Required R4 & V3-NR Groups (R4-INIT / R4-G1 / R4-G2 / V3-NR / R4-G3-INIT / R4-G3A / R4-G3B / R4-G3C / R4-G3D / R4-G4A / R4-G4B)**: $r4GroupsLine
+          - **Real GPUI Window Scope**: $realWindowScopeLine
           - **AUD-94/95 Execution Scope**: CI runs pure state-transition and ``Alt+F4`` keybinding checks only. Real GPUI window checks require ``SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1`` on a desktop host (not executed on CI). Windows manual OS-window, physical Japanese IME, and standalone ``QuitApp`` UI/shortcut (currently unconnected) remain ``未判定``/未接続.
           - **Supply Chain (cargo audit / cargo deny / SBOM / NOTICE)**: $stSupply (``cargo audit``: $auditVulnLine)
           - **PE Subsystem Verification (AUD-136 / AUD-137)**: $peScopeLine

@@ -1,0 +1,699 @@
+name: Rust Product (R3-S1..S5 / R4 / Wasm Prototype)
+
+on:
+  push:
+    branches: [experimental/rust-gpui]
+    paths:
+      - 'rust/**'
+      - 'experiments/wasm-gpui/**'
+      - '.github/workflows/rust-product.yml'
+      - 'scripts/check_cargo_audit.py'
+      - 'scripts/check_vault_consistency.py'
+      - 'scripts/package_wasm_audit.py'
+      - 'scripts/test_wasm_audit_negative.py'
+      - 'scripts/collect_rust_binary_report.py'
+      - 'scripts/run_r3_s5_mutation_audit.py'
+      - 'scripts/sanitize_rust_audit.py'
+      - 'scripts/verify_rust_test_results.py'
+      - 'vault/**'
+      - 'docs/rust-migration/**'
+      - 'docs/adr/0016-v3-rust-workspace-and-core-architecture.md'
+      - 'src/saga_seeker_skill_editor/core/**'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'rust/**'
+      - 'experiments/wasm-gpui/**'
+      - '.github/workflows/rust-product.yml'
+      - 'scripts/check_cargo_audit.py'
+      - 'scripts/check_vault_consistency.py'
+      - 'scripts/package_wasm_audit.py'
+      - 'scripts/test_wasm_audit_negative.py'
+      - 'scripts/collect_rust_binary_report.py'
+      - 'scripts/run_r3_s5_mutation_audit.py'
+      - 'scripts/sanitize_rust_audit.py'
+      - 'scripts/verify_rust_test_results.py'
+      - 'vault/**'
+      - 'docs/rust-migration/**'
+      - 'docs/adr/0016-v3-rust-workspace-and-core-architecture.md'
+      - 'src/saga_seeker_skill_editor/core/**'
+  workflow_dispatch:
+    inputs:
+      verify_release_pe:
+        description: 'Build Desktop Release EXE and enforce --require-release PE Subsystem 2 check (AUD-137)'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-product-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-product-verify:
+    name: Rust Product & Vault Verification (Windows x64)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+
+    steps:
+      - name: Checkout repository with full history
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Cache Cargo registry
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.cargo/registry/cache
+          key: rust-product-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
+
+      - name: Install pinned supply-chain inspection tools
+        id: install-tools
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tools = @{
+            'RustSec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-pc-windows-msvc-v0.23.0.zip' = 'aafeb61206730029601a72e669a12231f8674427e6248d02f6cb382cb36d56b4'
+            'CycloneDX/cyclonedx-rust-cargo/releases/download/cargo-cyclonedx-0.5.10/cargo-cyclonedx-x86_64-pc-windows-msvc.zip' = 'b0cdf58875a4b3c83e13fbea19eb6a85d63498aeab90f50456179173c370b3ce'
+            'EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-x86_64-pc-windows-msvc.tar.gz' = '9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02'
+            'EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-pc-windows-msvc.tar.gz' = '244ce1116e926a0c16dec32fffcaac92f6580c14768c8609c3be6861291d724c'
+          }
+          foreach ($path in $tools.Keys) {
+            $archive = Join-Path $env:RUNNER_TEMP (Split-Path $path -Leaf)
+            Invoke-WebRequest "https://github.com/$path" -OutFile $archive
+            if ((Get-FileHash $archive).Hash -ne $tools[$path]) { throw "Tool checksum mismatch: $path" }
+            $dir = New-Item -ItemType Directory -Path "$archive.dir"
+            tar -xf $archive -C $dir.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Extraction failed: $path" }
+            $bin = @(Get-ChildItem $dir.FullName -Recurse -Filter 'cargo-*.exe')
+            if ($bin.Count -ne 1) { throw "Unexpected tool layout: $path" }
+            $bin[0].DirectoryName >> $env:GITHUB_PATH
+          }
+
+      - name: Verify pinned Rust toolchain and host
+        id: toolchain
+        shell: pwsh
+        working-directory: rust
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = rustc -Vv
+          $version
+          if ($version -notcontains 'host: x86_64-pc-windows-msvc' -or $version -notcontains 'release: 1.100.1') {
+            throw 'Unexpected Rust host or release (expected 1.100.1 on x86_64-pc-windows-msvc)'
+          }
+          python --version
+
+      - name: Format, check, clippy, test, and build product workspace
+        id: rust-tests
+        shell: pwsh
+        working-directory: rust
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $rawDir = New-Item -Force -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'raw-audit')
+          cargo fmt --all -- --check
+          cargo fetch --locked --target x86_64-pc-windows-msvc
+          cargo check --workspace --all-targets --locked
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          $testLog = Join-Path $rawDir.FullName 'cargo-test.txt'
+          $testSummary = Join-Path $rawDir.FullName 'test-summary.json'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $testOut = cargo test --workspace --locked 2>&1
+          $testExit = $LASTEXITCODE
+          $testOut | Set-Content -Encoding UTF8 $testLog
+          $testOut | ForEach-Object { Write-Output $_ }
+          $PSNativeCommandUseErrorActionPreference = $true
+          python ..\scripts\verify_rust_test_results.py --self-test
+          python ..\scripts\verify_rust_test_results.py --log $testLog --summary-out $testSummary --real-window-mode skipped_in_ci
+          if ($testExit -ne 0) {
+            throw "cargo test failed with exit code $testExit"
+          }
+          cargo build --workspace --locked
+          git diff --exit-code -- Cargo.lock ../LICENSE
+
+      - name: Run supply-chain and license audits (audit, deny, cyclonedx, about, tree)
+        id: supply-chain
+        shell: pwsh
+        working-directory: rust
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $rawDir = Join-Path $env:RUNNER_TEMP 'raw-audit'
+          $auditJsonPath = Join-Path $rawDir 'audit.json'
+          $PSNativeCommandUseErrorActionPreference = $false
+          cargo audit --json | Set-Content -Encoding UTF8 $auditJsonPath
+          $auditExit = $LASTEXITCODE
+          $PSNativeCommandUseErrorActionPreference = $true
+          python ..\scripts\check_cargo_audit.py --self-test
+          python ..\scripts\check_cargo_audit.py --audit-json $auditJsonPath --exit-code $auditExit
+          cargo deny --locked --config deny.toml check licenses bans sources
+          cargo tree --locked -e features --target x86_64-pc-windows-msvc | Set-Content -Encoding UTF8 (Join-Path $rawDir 'features.txt')
+          cargo tree --locked -d --target x86_64-pc-windows-msvc | Set-Content -Encoding UTF8 (Join-Path $rawDir 'duplicates.txt')
+          cargo cyclonedx --format json --spec-version 1.5 --target x86_64-pc-windows-msvc --override-filename r3-s1
+          foreach ($c in 'sheet-core', 'sheet-app', 'sheet-desktop') {
+            Move-Item "crates/$c/r3-s1.json" (Join-Path $rawDir "$c.cdx.json") -Force
+          }
+          cargo about generate --locked --fail --config about.toml -o (Join-Path $rawDir 'notices.txt') ..\experiments\notices.hbs
+          python ..\scripts\collect_rust_binary_report.py --self-test
+          if ('${{ github.event_name }}' -eq 'workflow_dispatch' -and '${{ inputs.verify_release_pe }}' -eq 'true') {
+            cargo build --release -p sheet-desktop --bin SagaSeekerCharacterSheetEditor --locked
+            python ..\scripts\collect_rust_binary_report.py --rust-dir . --run-size-probe --require-release --out (Join-Path $rawDir 'binary-and-size-report.json')
+          } else {
+            python ..\scripts\collect_rust_binary_report.py --rust-dir . --run-size-probe --out (Join-Path $rawDir 'binary-and-size-report.json')
+          }
+          python ..\scripts\run_r3_s5_mutation_audit.py --self-test
+          python ..\scripts\run_r3_s5_mutation_audit.py --rust-dir . --out (Join-Path $rawDir 'r3-s5-fault-and-mutation-report.json')
+
+      - name: Run Vault consistency checks and self-tests
+        id: vault
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $rawDir = Join-Path $env:RUNNER_TEMP 'raw-audit'
+          $out1 = python scripts/check_vault_consistency.py
+          $out2 = python scripts/check_vault_consistency.py --self-test
+          @($out1, $out2) | Set-Content -Encoding UTF8 (Join-Path $rawDir 'vault-consistency.txt')
+          Write-Output $out1
+          Write-Output $out2
+
+      - name: Sanitize and verify public audit artifacts (AUD-55 / AUD-61)
+        id: sanitize
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python scripts/sanitize_rust_audit.py --self-test
+          $rawDir = Join-Path $env:RUNNER_TEMP 'raw-audit'
+          $pubDir = New-Item -Force -ItemType Directory -Path 'work/public-audit'
+          python scripts/sanitize_rust_audit.py --raw-dir $rawDir --out-dir $pubDir.FullName --commit-sha "${{ github.sha }}"
+
+      - name: Upload sanitized public audit artifacts
+        id: upload
+        if: steps.sanitize.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-product-audit-${{ github.sha }}
+          path: work/public-audit/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Write GitHub Actions Job Summary (Dynamic)
+        if: always()
+        shell: pwsh
+        env:
+          OUTCOME_TOOLCHAIN: ${{ steps.toolchain.outcome }}
+          OUTCOME_TESTS: ${{ steps.rust-tests.outcome }}
+          OUTCOME_SUPPLY: ${{ steps.supply-chain.outcome }}
+          OUTCOME_VAULT: ${{ steps.vault.outcome }}
+          OUTCOME_SANITIZE: ${{ steps.sanitize.outcome }}
+          OUTCOME_UPLOAD: ${{ steps.upload.outcome }}
+        run: |
+          function Format-Outcome([string]$raw) {
+            switch ($raw) {
+              'success'   { '成功' }
+              'failure'   { '失敗' }
+              'skipped'   { 'スキップ' }
+              'cancelled' { 'キャンセル' }
+              default     { '未実行' }
+            }
+          }
+
+          $sha = "${{ github.sha }}"
+          $rawDir = Join-Path $env:RUNNER_TEMP 'raw-audit'
+          $testSummaryPath = Join-Path $rawDir 'test-summary.json'
+          $auditJsonPath = Join-Path $rawDir 'audit.json'
+
+          $testLine = '結果取得不能'
+          $s1GroupsLine = '未実行'
+          $s2GroupsLine = '未実行'
+          $s3GroupsLine = '未実行'
+          $s4GroupsLine = '未実行'
+          $s5GroupsLine = '未実行'
+          $r4GroupsLine = '未実行'
+          $realWindowScopeLine = '未実行'
+          if (Test-Path $testSummaryPath) {
+            try {
+              $ts = Get-Content -Raw -Encoding UTF8 $testSummaryPath | ConvertFrom-Json
+              $testLine = "passed=$($ts.passed), failed=$($ts.failed), ignored=$($ts.ignored), required=$($ts.required_passed)/$($ts.required_total) (S1=$($ts.s1_required_passed)/$($ts.s1_required_total), S2=$($ts.s2_required_passed)/$($ts.s2_required_total), S3=$($ts.s3_required_passed)/$($ts.s3_required_total), S4=$($ts.s4_required_passed)/$($ts.s4_required_total), S5=$($ts.s5_required_passed)/$($ts.s5_required_total), R4+NR=$($ts.r4_required_passed)/$($ts.r4_required_total), doctests=$($ts.compile_fail_doctests_ok))"
+              $realWindowScopeLine = "mode=$($ts.real_window_mode), ui_executed=$($ts.real_window_ui_executed), gated_harness_exit_ok=$($ts.real_window_gated_passed_in_log)/$($ts.real_window_gated_total) — $($ts.real_window_note)"
+              $pairs = @()
+              foreach ($g in 'S1-01','S1-02','S1-03','S1-04','S1-05','S1-06','S1-07') {
+                $st = $ts.groups.$g
+                if (-not $st) { $st = '結果取得不能' }
+                $pairs += "$g=$st"
+              }
+              $s1GroupsLine = ($pairs -join ', ')
+              $s2Pairs = @()
+              foreach ($g in 'S2-01','S2-02','S2-03','S2-04','S2-05','S2-06','S2-07','S2-08','S2-09','S2-10','S2-11','S2-12','S2-13','S2-14','S2-15') {
+                $st = $ts.groups.$g
+                if (-not $st) { $st = '結果取得不能' }
+                $s2Pairs += "$g=$st"
+              }
+              $s2GroupsLine = ($s2Pairs -join ', ')
+              $s3Pairs = @()
+              foreach ($g in 'S3-01','S3-03','S3-04','S3-05','S3-06','S3-07','S3-08','S3-09') {
+                $st = $ts.groups.$g
+                if (-not $st) { $st = '結果取得不能' }
+                $s3Pairs += "$g=$st"
+              }
+              $s3GroupsLine = ($s3Pairs -join ', ')
+              $s4Pairs = @()
+              foreach ($g in 'S4-01','S4-02','S4-03','S4-04','S4-05') {
+                $st = $ts.groups.$g
+                if (-not $st) { $st = '結果取得不能' }
+                $s4Pairs += "$g=$st"
+              }
+              $s4GroupsLine = ($s4Pairs -join ', ')
+              $s5Pairs = @()
+              foreach ($g in 'S5-01','S5-02','S5-03') {
+                $st = $ts.groups.$g
+                if (-not $st) { $st = '結果取得不能' }
+                $s5Pairs += "$g=$st"
+              }
+              $s5GroupsLine = ($s5Pairs -join ', ')
+              $r4Pairs = @()
+              foreach ($g in 'R4-INIT','R4-G1','R4-G2','V3-NR','R4-G3-INIT','R4-G3A','R4-G3B','R4-G3C','R4-G3D','R4-G4A','R4-G4B','R4-G4C') {
+                $st = $ts.groups.$g
+                if (-not $st) { $st = '結果取得不能' }
+                $r4Pairs += "$g=$st"
+              }
+              $r4GroupsLine = ($r4Pairs -join ', ')
+            } catch {
+              $testLine = '結果取得不能（JSON解析失敗）'
+              $s1GroupsLine = '結果取得不能'
+              $s2GroupsLine = '結果取得不能'
+              $s3GroupsLine = '結果取得不能'
+              $s4GroupsLine = '結果取得不能'
+              $s5GroupsLine = '結果取得不能'
+              $r4GroupsLine = '結果取得不能'
+            }
+          } elseif ($env:OUTCOME_TESTS -eq 'skipped' -or [string]::IsNullOrEmpty($env:OUTCOME_TESTS)) {
+            $testLine = '未実行'
+          }
+
+          $auditVulnLine = '未実行'
+          if (Test-Path $auditJsonPath) {
+            try {
+              $aj = Get-Content -Raw -Encoding UTF8 $auditJsonPath | ConvertFrom-Json
+              $vc = $aj.vulnerabilities.count
+              $auditVulnLine = "vulnerabilities=$vc"
+            } catch {
+              $auditVulnLine = '結果取得不能（JSON解析失敗）'
+            }
+          } elseif ($env:OUTCOME_SUPPLY -eq 'failure') {
+            $auditVulnLine = '結果取得不能'
+          }
+
+          $peScopeLine = '未実行'
+          $binReportPath = Join-Path $rawDir 'binary-and-size-report.json'
+          if (Test-Path $binReportPath) {
+            try {
+              $br = Get-Content -Raw -Encoding UTF8 $binReportPath | ConvertFrom-Json
+              if ($br.release_pe_verified) {
+                $peScopeLine = "Debug Subsystem 3 + Release Subsystem 2 (require_release_enforced=$($br.require_release_enforced), profiles=$($br.verified_profiles -join ','))"
+              } else {
+                $peScopeLine = "Debug Subsystem 3 only on push/PR (profiles=$($br.verified_profiles -join ',')); Release Subsystem 2 enforced via workflow_dispatch (verify_release_pe=true) and pre-release/R6 CI or local --require-release"
+              }
+            } catch {
+              $peScopeLine = '結果取得不能（JSON解析失敗）'
+            }
+          }
+
+          $stToolchain = Format-Outcome $env:OUTCOME_TOOLCHAIN
+          $stTests = Format-Outcome $env:OUTCOME_TESTS
+          $stSupply = Format-Outcome $env:OUTCOME_SUPPLY
+          $stVault = Format-Outcome $env:OUTCOME_VAULT
+          $stSanitize = Format-Outcome $env:OUTCOME_SANITIZE
+          $stUpload = Format-Outcome $env:OUTCOME_UPLOAD
+
+          @"
+          ## Rust Product Verification Summary (R3-S1/S2/S3/S4/S5)
+
+          - **Target SHA**: ``$sha``
+          - **Runner**: ``windows-2025`` (GitHub-hosted Windows Server; distinct from local Windows 11 x64 NTFS verification)
+          - **Toolchain Check**: $stToolchain (``1.100.1-x86_64-pc-windows-msvc``)
+          - **Rust Tests & Build**: $stTests ($testLine)
+          - **Required S1 Groups (S1-01..S1-07)**: $s1GroupsLine
+          - **Required S2 Groups (S2-01..S2-15)**: $s2GroupsLine
+          - **Required S3 Groups (S3-01..S3-09)**: $s3GroupsLine
+          - **Required S4 Groups (S4-01..S4-05)**: $s4GroupsLine
+          - **Required S5 Groups (S5-01..S5-03)**: $s5GroupsLine
+          - **Required R4 & V3-NR Groups (R4-INIT / R4-G1 / R4-G2 / V3-NR / R4-G3-INIT / R4-G3A / R4-G3B / R4-G3C / R4-G3D / R4-G4A / R4-G4B / R4-G4C)**: $r4GroupsLine
+          - **Real GPUI Window Scope**: $realWindowScopeLine
+          - **AUD-94/95 Execution Scope**: CI runs pure state-transition and ``Alt+F4`` keybinding checks only. Real GPUI window checks require ``SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1`` on a desktop host (not executed on CI). Windows manual OS-window, physical Japanese IME, and standalone ``QuitApp`` UI/shortcut (currently unconnected) remain ``未判定``/未接続.
+          - **Supply Chain (cargo audit / cargo deny / SBOM / NOTICE)**: $stSupply (``cargo audit``: $auditVulnLine)
+          - **PE Subsystem Verification (AUD-136 / AUD-137)**: $peScopeLine
+          - **Vault Consistency & Self-Test**: $stVault (OKF v0.3 strict ``vault-lint`` runs locally and is recorded in ``vault/log.md``)
+          - **Audit Sanitizer (AUD-55 / AUD-61)**: $stSanitize
+          - **Sanitized Audit Artifact Upload**: $stUpload (``rust-product-audit-$sha``)
+          "@ >> $env:GITHUB_STEP_SUMMARY
+
+  wasm-prototype-verify:
+    name: Wasm Prototype Check (Non-Publishing, wasm32-unknown-unknown)
+    runs-on: windows-2025
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Cache Cargo registry (Wasm)
+        id: wasm-reg-cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.cargo/registry/cache
+          key: wasm-proto-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'experiments/wasm-gpui/Cargo.lock') }}
+
+      - name: Cache third-party Wasm compiled dependencies (PERF-CI-01)
+        id: wasm-target-cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            rust/target
+            experiments/wasm-gpui/target
+          key: wasm-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.event_name }}-rust1.100.1-wasm32-nodef-dbg0-inc0-optz-lto1-cgu1-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock', 'rust/Cargo.toml', 'rust/crates/*/Cargo.toml', 'experiments/wasm-gpui/Cargo.lock', 'experiments/wasm-gpui/Cargo.toml') }}
+
+      - name: Prune project-owned artifacts after target cache restore (PERF-CI-01)
+        id: wasm-cache-prune-pre
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $prefixes = @(
+            'sheet_core*', 'libsheet_core*', 'sheet-core*',
+            'sheet_app*', 'libsheet_app*', 'sheet-app*',
+            'sheet_desktop*', 'libsheet_desktop*', 'sheet-desktop*',
+            'wasm_gpui*', 'libwasm_gpui*', 'wasm-gpui*',
+            'generate_wasm_fixture*'
+          )
+          $removed = 0
+          foreach ($root in @('rust/target', 'experiments/wasm-gpui/target')) {
+            if (-not (Test-Path -LiteralPath $root)) { continue }
+            foreach ($d in @(Get-ChildItem -LiteralPath $root -Recurse -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -in @('incremental', 'examples') })) {
+              if (Test-Path -LiteralPath $d.FullName) { Remove-Item -LiteralPath $d.FullName -Recurse -Force; $removed++ }
+            }
+            foreach ($w in @(Get-ChildItem -LiteralPath $root -Recurse -File -Force -Filter '*.wasm' -ErrorAction SilentlyContinue)) {
+              if (Test-Path -LiteralPath $w.FullName) { Remove-Item -LiteralPath $w.FullName -Force; $removed++ }
+            }
+            foreach ($item in @(Get-ChildItem -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue | Where-Object {
+              $parent = $_.Directory.Name
+              if (-not $parent) { $parent = $_.Parent.Name }
+              $parent -in @('deps', '.fingerprint', 'build', 'debug', 'release')
+            })) {
+              $hit = $false
+              foreach ($p in $prefixes) {
+                if ($item.Name -like $p) { $hit = $true; break }
+              }
+              if ($hit -and (Test-Path -LiteralPath $item.FullName)) {
+                Remove-Item -LiteralPath $item.FullName -Recurse -Force
+                $removed++
+              }
+            }
+          }
+          Write-Output "Pruned $removed project-owned target entries before build"
+
+      - name: Install wasm32-unknown-unknown target on pinned 1.100.1
+        id: wasm-toolchain
+        shell: pwsh
+        working-directory: rust
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustc -Vv
+          rustup target add wasm32-unknown-unknown
+
+      - name: Check shared product crates for wasm32 (--no-default-features)
+        id: wasm-shared
+        shell: pwsh
+        working-directory: rust
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          cargo check -p sheet-core -p sheet-app -p sheet-desktop --no-default-features --target wasm32-unknown-unknown --locked
+          $sw.Stop()
+          "WASM_SEC_SHARED=$([math]::Round($sw.Elapsed.TotalSeconds, 1))" >> $env:GITHUB_ENV
+          git diff --exit-code -- Cargo.lock ../LICENSE LICENSE-AGPL-3.0
+
+      - name: Install pinned wasm-bindgen-cli 0.2.131
+        id: wasm-bindgen-install
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = 'https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.131/wasm-bindgen-0.2.131-x86_64-pc-windows-msvc.tar.gz'
+          $expected = '35616827d8492f35aaca103a83ef0fe8a8f6b09b0f3996b892a79b80e5aebae2'
+          $archive = Join-Path $env:RUNNER_TEMP 'wasm-bindgen-0.2.131.tar.gz'
+          Invoke-WebRequest $url -OutFile $archive
+          if ((Get-FileHash $archive).Hash.ToLower() -ne $expected) {
+            throw 'wasm-bindgen-cli checksum mismatch'
+          }
+          $dir = New-Item -ItemType Directory -Path "$archive.dir"
+          tar -xf $archive -C $dir.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'wasm-bindgen extraction failed' }
+          $bin = @(Get-ChildItem $dir.FullName -Recurse -Filter 'wasm-bindgen.exe')
+          if ($bin.Count -ne 1) { throw 'Unexpected wasm-bindgen layout' }
+          $bin[0].DirectoryName >> $env:GITHUB_PATH
+
+      - name: Build Wasm prototype and generate deterministic fixtures (non-publishing)
+        id: wasm-build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $swFix = [System.Diagnostics.Stopwatch]::StartNew()
+          Push-Location rust
+          try {
+            cargo run -p sheet-app --example generate_wasm_fixture --locked -- ..\work\wasm-verify
+          } finally { Pop-Location }
+          $swFix.Stop()
+          "WASM_SEC_FIXTURE=$([math]::Round($swFix.Elapsed.TotalSeconds, 1))" >> $env:GITHUB_ENV
+
+          Push-Location experiments/wasm-gpui
+          try {
+            cargo fmt --all -- --check
+            $swChk = [System.Diagnostics.Stopwatch]::StartNew()
+            cargo check --target wasm32-unknown-unknown --locked
+            $swChk.Stop()
+            "WASM_SEC_CHECK=$([math]::Round($swChk.Elapsed.TotalSeconds, 1))" >> $env:GITHUB_ENV
+
+            $swRel = [System.Diagnostics.Stopwatch]::StartNew()
+            cargo build --release --target wasm32-unknown-unknown --locked
+            $swRel.Stop()
+            "WASM_SEC_RELEASE=$([math]::Round($swRel.Elapsed.TotalSeconds, 1))" >> $env:GITHUB_ENV
+
+            $siteDir = New-Item -Force -ItemType Directory -Path '..\..\work\wasm-site\saga-seeker-skill-editor'
+            $pkgDir = New-Item -Force -ItemType Directory -Path (Join-Path $siteDir.FullName 'pkg')
+            $fontDir = New-Item -Force -ItemType Directory -Path (Join-Path $siteDir.FullName 'fonts')
+            wasm-bindgen target/wasm32-unknown-unknown/release/wasm_gpui.wasm --target web --out-dir $pkgDir.FullName --no-typescript
+            foreach ($f in 'web/index.html', 'web/app.js') {
+              if (-not (Test-Path -LiteralPath $f)) { throw "Missing static Wasm prototype file: $f" }
+              Copy-Item $f $siteDir.FullName -Force
+            }
+            foreach ($sysFont in 'C:\Windows\Fonts\segoeui.ttf', 'C:\Windows\Fonts\arial.ttf') {
+              if (Test-Path -LiteralPath $sysFont) {
+                Copy-Item $sysFont (Join-Path $fontDir.FullName 'latin.ttf') -Force
+                break
+              }
+            }
+            git diff --exit-code -- Cargo.lock
+          } finally { Pop-Location }
+
+          $rawDir = New-Item -Force -ItemType Directory -Path 'work/wasm-raw-audit'
+          Copy-Item 'work/wasm-verify/fixture_manifest.json' (Join-Path $rawDir.FullName 'fixture_manifest.json') -Force
+
+      - name: Prune project-owned artifacts before target cache save (PERF-CI-01)
+        id: wasm-cache-prune-post
+        if: steps.wasm-build.outcome == 'success'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $prefixes = @(
+            'sheet_core*', 'libsheet_core*', 'sheet-core*',
+            'sheet_app*', 'libsheet_app*', 'sheet-app*',
+            'sheet_desktop*', 'libsheet_desktop*', 'sheet-desktop*',
+            'wasm_gpui*', 'libwasm_gpui*', 'wasm-gpui*',
+            'generate_wasm_fixture*'
+          )
+          $removed = 0
+          foreach ($root in @('rust/target', 'experiments/wasm-gpui/target')) {
+            if (-not (Test-Path -LiteralPath $root)) { continue }
+            foreach ($d in @(Get-ChildItem -LiteralPath $root -Recurse -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -in @('incremental', 'examples') })) {
+              if (Test-Path -LiteralPath $d.FullName) { Remove-Item -LiteralPath $d.FullName -Recurse -Force; $removed++ }
+            }
+            foreach ($w in @(Get-ChildItem -LiteralPath $root -Recurse -File -Force -Filter '*.wasm' -ErrorAction SilentlyContinue)) {
+              if (Test-Path -LiteralPath $w.FullName) { Remove-Item -LiteralPath $w.FullName -Force; $removed++ }
+            }
+            foreach ($item in @(Get-ChildItem -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue | Where-Object {
+              $parent = $_.Directory.Name
+              if (-not $parent) { $parent = $_.Parent.Name }
+              $parent -in @('deps', '.fingerprint', 'build', 'debug', 'release')
+            })) {
+              $hit = $false
+              foreach ($p in $prefixes) {
+                if ($item.Name -like $p) { $hit = $true; break }
+              }
+              if ($hit -and (Test-Path -LiteralPath $item.FullName)) {
+                Remove-Item -LiteralPath $item.FullName -Recurse -Force
+                $removed++
+              }
+            }
+          }
+          Write-Output "Pruned $removed project-owned target entries before cache save"
+
+      - name: Run Chromium and Firefox Wasm verifications independently (AUD-99 / AUD-100)
+        id: wasm-browsers
+        if: steps.wasm-build.outcome == 'success'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $swBr = [System.Diagnostics.Stopwatch]::StartNew()
+          $rawDir = 'work/wasm-raw-audit'
+          New-Item -Force -ItemType Directory -Path $rawDir | Out-Null
+          node experiments/wasm-gpui/verify_browsers.mjs --commit-sha "${{ github.sha }}" --env-label "github-actions-windows-2025" --out-json "$rawDir/browser-audit-report.json"
+          $chromExit = $LASTEXITCODE
+          node experiments/wasm-gpui/verify_firefox.mjs --commit-sha "${{ github.sha }}" --env-label "github-actions-windows-2025" --out-json "$rawDir/firefox-audit-report.json"
+          $ffExit = $LASTEXITCODE
+          $swBr.Stop()
+          "WASM_SEC_BROWSERS=$([math]::Round($swBr.Elapsed.TotalSeconds, 1))" >> $env:GITHUB_ENV
+          "CHROMIUM_EXIT=$chromExit" >> $env:GITHUB_ENV
+          "FIREFOX_EXIT=$ffExit" >> $env:GITHUB_ENV
+          Write-Output "Captured browser exits: chromium=$chromExit firefox=$ffExit"
+          # Do not abort before packaging/upload; final failure is strictly enforced by wasm-enforce!
+
+      - name: Run Wasm packager self-test and negative suite (AUD-100 / AUD-102 / AUD-103)
+        id: wasm-neg-tests
+        if: steps.wasm-build.outcome == 'success'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $swNeg = [System.Diagnostics.Stopwatch]::StartNew()
+          python scripts/package_wasm_audit.py --self-test
+          python scripts/test_wasm_audit_negative.py
+          $swNeg.Stop()
+          "WASM_SEC_NEG=$([math]::Round($swNeg.Elapsed.TotalSeconds, 1))" >> $env:GITHUB_ENV
+
+      - name: Package anonymized Wasm audit evidence regardless of browser failure (AUD-100 / AUD-102 / AUD-103)
+        id: wasm-package
+        if: always()
+        shell: pwsh
+        env:
+          BUILD_OUTCOME: ${{ steps.wasm-build.outcome }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $chromExitVal = if ($env:CHROMIUM_EXIT) { $env:CHROMIUM_EXIT } else { '-1' }
+          $ffExitVal = if ($env:FIREFOX_EXIT) { $env:FIREFOX_EXIT } else { '-1' }
+          python scripts/package_wasm_audit.py `
+            --raw-dir work/wasm-raw-audit `
+            --pub-dir work/wasm-public-audit `
+            --commit-sha "${{ github.sha }}" `
+            --env-label "github-actions-windows-2025" `
+            --build-outcome "$env:BUILD_OUTCOME" `
+            --chromium-exit $chromExitVal `
+            --firefox-exit $ffExitVal
+
+      - name: Upload anonymized Wasm prototype verification JSON (non-publishing, always)
+        id: wasm-upload
+        if: always() && steps.wasm-package.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wasm-prototype-audit-${{ github.sha }}
+          path: work/wasm-public-audit/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Write Wasm Prototype Job Summary
+        if: always()
+        shell: pwsh
+        env:
+          OUTCOME_TOOLCHAIN: ${{ steps.wasm-toolchain.outcome }}
+          OUTCOME_SHARED: ${{ steps.wasm-shared.outcome }}
+          OUTCOME_BUILD: ${{ steps.wasm-build.outcome }}
+          OUTCOME_NEG: ${{ steps.wasm-neg-tests.outcome }}
+          OUTCOME_PKG: ${{ steps.wasm-package.outcome }}
+          OUTCOME_UPLOAD: ${{ steps.wasm-upload.outcome }}
+          REG_CACHE_HIT: ${{ steps.wasm-reg-cache.outputs.cache-hit }}
+          REG_CACHE_OUTCOME: ${{ steps.wasm-reg-cache.outcome }}
+          TARGET_CACHE_HIT: ${{ steps.wasm-target-cache.outputs.cache-hit }}
+          TARGET_CACHE_OUTCOME: ${{ steps.wasm-target-cache.outcome }}
+        run: |
+          $summaryLine = '結果取得不能'
+          $sumPath = 'work/wasm-public-audit/wasm-verification-summary.json'
+          if (Test-Path -LiteralPath $sumPath) {
+            try {
+              $ws = Get-Content -Raw -Encoding UTF8 $sumPath | ConvertFrom-Json
+              $cSt = $ws.browsers.chrome.overallStatus
+              $eSt = $ws.browsers.edge.overallStatus
+              $fSt = $ws.browsers.firefox.overallStatus
+              $summaryLine = "overall=$($ws.overallStatus) (chrome=$cSt, edge=$eSt, firefox=$fSt, chromiumExit=$($ws.chromiumExitCode), firefoxExit=$($ws.firefoxExitCode))"
+            } catch {
+              $summaryLine = '結果取得不能（JSON解析失敗）'
+            }
+          }
+          function Format-CacheStatus([string]$hit, [string]$outcome) {
+            if ($hit -eq 'true') { return 'hit' }
+            if ($hit -eq 'false' -or ($outcome -eq 'success' -and -not $hit)) { return 'miss' }
+            $outLabel = if ($outcome) { $outcome } else { 'n/a' }
+            return "unknown (outcome=$outLabel)"
+          }
+          $regHit = Format-CacheStatus $env:REG_CACHE_HIT $env:REG_CACHE_OUTCOME
+          $tgtHit = Format-CacheStatus $env:TARGET_CACHE_HIT $env:TARGET_CACHE_OUTCOME
+          $tShared = if ($env:WASM_SEC_SHARED) { "$($env:WASM_SEC_SHARED)s" } else { 'n/a' }
+          $tFixture = if ($env:WASM_SEC_FIXTURE) { "$($env:WASM_SEC_FIXTURE)s" } else { 'n/a' }
+          $tCheck = if ($env:WASM_SEC_CHECK) { "$($env:WASM_SEC_CHECK)s" } else { 'n/a' }
+          $tRel = if ($env:WASM_SEC_RELEASE) { "$($env:WASM_SEC_RELEASE)s" } else { 'n/a' }
+          $tBr = if ($env:WASM_SEC_BROWSERS) { "$($env:WASM_SEC_BROWSERS)s" } else { 'n/a' }
+          $tNeg = if ($env:WASM_SEC_NEG) { "$($env:WASM_SEC_NEG)s" } else { 'n/a' }
+          @"
+          ## Wasm Prototype Verification Summary (Non-Publishing)
+
+          - **Target SHA**: ``${{ github.sha }}``
+          - **Publishing / GitHub Pages**: **Disabled** (verification only; no Pages deploy, no Release artifact)
+          - **Cache Hits (`PERF-CI-01`)**: registry=``$regHit``, deps-target=``$tgtHit`` (project-owned crates/wasm/incremental pruned pre-build and pre-save; no ``restore-keys``)
+          - **Stage Timings (`PERF-CI-01`)**: shared=``$tShared``, fixture=``$tFixture``, check=``$tCheck``, release=``$tRel``, browsers=``$tBr``, neg-tests=``$tNeg``
+          - **Toolchain (`1.100.1` + `wasm32-unknown-unknown`)**: $env:OUTCOME_TOOLCHAIN
+          - **Shared Crates (`sheet-core` / `sheet-app` / `sheet-desktop` `--no-default-features`)**: $env:OUTCOME_SHARED
+          - **Wasm Release Build & Fixtures**: $env:OUTCOME_BUILD
+          - **Browser Verification Summary**: $summaryLine
+          - **Negative Suite & Packager Self-Test**: $env:OUTCOME_NEG
+          - **Evidence Packaging (`package_wasm_audit.py`)**: $env:OUTCOME_PKG
+          - **Anonymized Wasm Audit Artifact Upload**: $env:OUTCOME_UPLOAD (``wasm-prototype-audit-${{ github.sha }}``)
+          "@ >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Enforce Wasm verification pass after evidence upload (AUD-100)
+        id: wasm-enforce
+        if: always()
+        shell: pwsh
+        env:
+          OUTCOME_BUILD: ${{ steps.wasm-build.outcome }}
+          OUTCOME_NEG: ${{ steps.wasm-neg-tests.outcome }}
+          OUTCOME_PKG: ${{ steps.wasm-package.outcome }}
+          OUTCOME_UPLOAD: ${{ steps.wasm-upload.outcome }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:OUTCOME_BUILD -ne 'success') { throw "Wasm build failed ($env:OUTCOME_BUILD)" }
+          if ($env:OUTCOME_NEG -ne 'success') { throw "Wasm negative suite failed ($env:OUTCOME_NEG)" }
+          if ($env:OUTCOME_PKG -ne 'success') { throw "Wasm evidence packaging failed ($env:OUTCOME_PKG)" }
+          if ($env:OUTCOME_UPLOAD -ne 'success') { throw "Wasm evidence upload failed ($env:OUTCOME_UPLOAD)" }
+          python scripts/package_wasm_audit.py --enforce --pub-dir work/wasm-public-audit --commit-sha "${{ github.sha }}" --env-label "github-actions-windows-2025"

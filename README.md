@@ -169,6 +169,20 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Mode onefile
 
 ## ライセンスと権利表記
 
-本プロジェクトの自作ソースコードは [MIT License](LICENSE) で公開しています。同梱する第三者ライブラリには、それぞれのライセンスが適用されます。ゲーム由来の名称、説明、定義、ボイスカタログなどのデータはMIT Licenseの対象に含まれません。
+現行のPython版（v2.3.0まで）と公開済みのRust試作の自作ソースコードは [MIT License](LICENSE) で公開しています。同梱する第三者ライブラリには、それぞれのライセンスが適用されます。ゲーム由来の名称、説明、定義、ボイスカタログなどのデータはMIT Licenseの対象に含まれません。
 
 Saga & Seekerおよび関連するコンテンツの権利は各権利者に帰属します。本プロジェクトは相互運用を目的とした非公式ツールであり、ゲームの開発元・販売元との提携や公認を示すものではありません。
+
+v3.0.0 向けの新規自作 Rust 製品コード（`rust/crates/{sheet-core,sheet-app,sheet-desktop}/` およびその新規自作試験コード）には、2026-12-26 の適用開始コミット（親 SHA `f3d3f16f52f20d61475bb55276e58b767b443196`）から GNU Affero General Public License version 3 only（`AGPL-3.0-only`、本文: [rust/LICENSE-AGPL-3.0](rust/LICENSE-AGPL-3.0)）を適用しています。ルート [LICENSE](LICENSE)、公開済みの Python 版（v2.3.0 まで）、`experiments/` の既存試作、および既存文書の MIT 許諾は維持します。詳細は [移行の範囲と手順](docs/rust-migration/agpl.md) を参照してください。
+
+## AIによる学習利用について
+
+本プロジェクトの作者は、自らが権利を持つソースコード、文書、その他の制作物を、作者の明示的な同意なく生成AIの学習、追加学習、蒸留、評価用データセットの作成に使用しないようお願いします。あわせて、公開された第三者の成果から汎用AIを開発する事業者に対し、公平な研究機会と技術へのアクセスを尊重するようお願いします。
+
+これらは作者からの任意のお願いです。同意や遵守、文書の同梱や再掲は利用条件ではなく、応じない場合もMITまたは今後採用予定のAGPL-3.0-onlyに基づく権利は変わりません。詳細は [REQUESTS.md（日本語）](REQUESTS.md#日本語) を参照してください。
+
+## Statement on AI Training
+
+Please do not use the author's source code, documentation, or other original materials in this project for generative AI training, fine-tuning, distillation, or the creation of evaluation datasets without the author's explicit consent. In addition, the author asks developers and providers that build general-purpose AI systems from publicly available third-party works to respect fair research opportunities and technical access.
+
+These are voluntary requests from the author. Agreeing to, following, including, or reproducing them is not a condition of use, and your rights under the MIT License or the planned AGPL-3.0-only remain unchanged if you decline. See [REQUESTS.md (English)](REQUESTS.md#english) for full details.

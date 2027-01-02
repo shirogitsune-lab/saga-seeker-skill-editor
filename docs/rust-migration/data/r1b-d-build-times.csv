@@ -1,0 +1,7 @@
+"Kind","Run","Seconds","TargetSizeMiB","ExeBytes","Incremental","Cache","Diff"
+"clean_release","1","195.29","1644.74","25077248","0","cargo_offline_warm","none"
+"clean_release","2","206.95","1644.74","25077248","0","cargo_offline_warm","none"
+"clean_release","3","192.02","1644.75","25077248","0","cargo_offline_warm","none"
+"diff_1line_release","1","49.74","1644.75","25077248","0","cargo_offline_warm","1line_comment_in_main_rs"
+"diff_1line_release","2","52.25","1644.75","25077248","0","cargo_offline_warm","1line_comment_in_main_rs"
+"diff_1line_release","3","50.49","1644.75","25077248","0","cargo_offline_warm","1line_comment_in_main_rs"

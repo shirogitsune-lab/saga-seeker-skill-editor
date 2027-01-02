@@ -1,0 +1,9 @@
+[package]
+name = "r0-iced"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[dependencies]
+iced = { version = "=0.14.0", default-features = false, features = ["tiny-skia", "thread-pool"] }

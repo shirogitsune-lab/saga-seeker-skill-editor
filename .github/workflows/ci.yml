@@ -85,6 +85,7 @@ jobs:
           retention-days: 30
 
   windows-builds:
+    if: github.head_ref != 'experimental/rust-gpui' && github.ref != 'refs/heads/experimental/rust-gpui'
     name: Windows onedir and onefile builds
     needs: public-tests
     runs-on: windows-latest

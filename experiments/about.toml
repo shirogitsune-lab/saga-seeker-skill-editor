@@ -1,0 +1,32 @@
+targets = ["x86_64-pc-windows-msvc"]
+accepted = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "0BSD", "BSL-1.0", "CC0-1.0", "Unicode-3.0"]
+
+[epaint_default_fonts]
+accepted = ["OFL-1.1", "Ubuntu-font-1.0"]
+
+[slint]
+accepted = ["LicenseRef-Slint-Royalty-free-2.0"]
+
+[slint-macros]
+accepted = ["LicenseRef-Slint-Royalty-free-2.0"]
+
+[i-slint-core]
+accepted = ["LicenseRef-Slint-Royalty-free-2.0"]
+
+[i-slint-core-macros]
+accepted = ["LicenseRef-Slint-Royalty-free-2.0"]
+
+[i-slint-common]
+accepted = ["LicenseRef-Slint-Royalty-free-2.0"]
+
+[i-slint-compiler]
+accepted = ["LicenseRef-Slint-Royalty-free-2.0"]
+
+[i-slint-backend-winit]
+accepted = ["LicenseRef-Slint-Royalty-free-2.0"]
+
+[i-slint-backend-selector]
+accepted = ["LicenseRef-Slint-Royalty-free-2.0"]
+
+[i-slint-renderer-software]
+accepted = ["LicenseRef-Slint-Royalty-free-2.0"]

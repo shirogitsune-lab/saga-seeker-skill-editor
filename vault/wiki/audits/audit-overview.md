@@ -1,5 +1,5 @@
 ---
-title: "AUD-01〜138 全体台帳"
+title: "AUD-01〜142 全体台帳"
 type: concept
 status: active
 generated: 2026-12-26
@@ -15,9 +15,9 @@ sources:
     resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/135d070"
 ---
 
-# AUD-01〜138 全体台帳
+# AUD-01〜142 全体台帳
 
-確認日: 2027-01-01（`R4-G3` 正式合格監査基点 `ba44a58ee406379b312445bed4c9599c249cf103`［CI #77 `53147817028` / #78 `53147822250` / #129 `53147822103` 全成功・実機確認 `e92a792` 追試 5/5 合格］。後続の `AUD-137` `c377072`・`UI-STATUS-03` `e302ef4`＋`a76e998`＋`b03b124`・`R4-G4a`/`AUD-135` `7de1fa7`＋`b03b124`・`AUD-138` はローカル検証済み［push 後 CI・GPT 独立監査待ち、未クローズ］）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
+確認日: 2027-01-02（`R4-G3` 正式合格監査基点 `ba44a58ee406379b312445bed4c9599c249cf103`［CI #77 `53147817028` / #78 `53147822250` / #129 `53147822103` 全成功・実機 `e92a792` 追試 5/5 合格］。前回 CI 基点 `56d22ea6836f3f00a1852cc3cafb8da07952a2e9`［CI #79 `53154831679` / #80 `53154834660` / #130 `53154834667` 全成功、**push/PR CI では Windows Release PE 検査未実行**］。`AUD-139`〜`142` は `b1e6834` でローカル修正・検証済み［push 後 CI・GPT 独立再監査待ち、未クローズ］）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
 
 ## 監査フェーズ別サマリー
 
@@ -92,11 +92,15 @@ sources:
 | `AUD-132` | 正本の残存記述と試験説明の同期（低・文書管理）: `r4-g3-plan-and-matrix.md` 50 行目の旧見出し（`R4-G3d で実施予定（未実装・未承認）` → `R4-G4 以降（未承認・保留）`）および `g3d_03` 比較別窓コメントの実操作範囲整合 | `7ac582e`・`3b93578`、`rust/crates/sheet-desktop/src/g3d_integration.rs`・`docs/rust-migration/r4-g3-plan-and-matrix.md` | **独立再監査合格（`3b93578`、CI #73 `53107889565` / #74 `53107893743`）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
 | `AUD-133` | `tab2_02` 実窓経路での `Ctrl+Y`（Redo）および再描画後行表示検証の補強 | `ae9588d`・`ba44a58`、`rust/crates/sheet-desktop/src/g2_status_view.rs` | **解決済み（`ba44a58`、CI #77/#78 成功・`R4-G3` 正式合格）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
 | `AUD-134` | 読取専用ステータス区画のマウス/キーボード操作早期遮断・エラー汚染防止・フォーカス/`gpui 0.3.0` 範囲内の a11y 通知維持 | `e92a792`・`ba44a58`、`rust/crates/sheet-desktop/src/{g2_editor.rs,g2_status.rs,g2_status_view.rs}`・`scripts/verify_rust_test_results.py` | **解決済み（`ba44a58`、CI #77/#78 成功・`R4-G3` 正式合格）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
-| `AUD-135` | `R4-G4a` 思い出・ボイス・追加アイコンの `SSSE-DRAFT-2`・`rebuild_draft` 4 段階復旧契約と実装受入試験 | `7de1fa7`・`b03b124`、`rust/crates/sheet-core/src/sheet.rs`・`rust/crates/sheet-app/src/{session.rs,session_g4a.rs}`・`docs/rust-migration/r4-g4-plan-and-matrix.md` | **設計是正完了（`ba44a58`）・受入試験を `R4-G4a` ローカル実装/検証済み（`g4a_01`〜`05`）。push 後 CI・GPT 独立監査待ち（未クローズ）** | `docs/rust-migration/r4-g4-plan-and-matrix.md` |
+| `AUD-135` | `R4-G4a` 思い出・ボイス・追加アイコンの `SSSE-DRAFT-2`・`rebuild_draft` 4 段階復旧契約と実装受入試験 | `7de1fa7`・`b03b124`・`b1e6834`、`rust/crates/sheet-core/src/sheet.rs`・`rust/crates/sheet-app/src/{session.rs,session_g4a.rs}`・`docs/rust-migration/r4-g4-plan-and-matrix.md` | **設計是正完了（`ba44a58`）・実装受入中（`AUD-139`〜`142` 是正 `b1e6834` の push 後 CI・GPT 独立再監査待ち、未クローズ）** | `docs/rust-migration/r4-g4-plan-and-matrix.md` |
 | `AUD-136` | Windows Release EXE の空コンソール（PE Subsystem `3`/`CUI`）と連動終了（最優先・R4-G3 正式合格阻止） | `9c44a45`・`ba44a58`、`rust/crates/sheet-desktop/src/{main.rs,lib.rs}`・`scripts/{collect_rust_binary_report.py,verify_rust_test_results.py}`・`.github/workflows/rust-product.yml` | **解決済み（`ba44a58`、CI #77/#78 成功・開発者 `e92a792` 追試 5/5 合格・`R4-G3` 正式合格）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
-| `AUD-137` | Release EXE PE Subsystem `2` 検査の継続保証経路（`--require-release` 必須化・`workflow_dispatch` 実行・権限非拡大） | `c377072`、`scripts/collect_rust_binary_report.py`・`.github/workflows/rust-product.yml` | **ローカル是正・検証済み（`--self-test` 7/7・`--require-release` 合格）。push 後 CI・GPT 独立再監査待ち（未クローズ）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
-| `AUD-138` | 正本（`r4-g3-plan-and-matrix.md`）・Knowledge Compiler の旧 `未実施`/`未判定` 表記を `fffa6f3`/`e92a792` 実機記録と同期（未記録詳細は推測補完せず） | 本 Commit #4、`docs/rust-migration/{r4-g3-plan-and-matrix.md,r4-g4-plan-and-matrix.md,README.md}`・`docs/HANDOFF.md`・`AGENTS.md`・`vault/` | **ローカル是正・同期済み。push 後 CI・GPT 独立再監査待ち（未クローズ）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
-| `UI-STATUS-03` | Tab 2 ステータス編集画面の案 C 変更（公開済み旧 Python/Qt 版構造の縦 6 行・固定幅ラベル＋全幅 `E`〜`S` `Select` ドロップダウン・6 行密着カード・`AUD-134` 維持、`R4-G3` 正式合格後の UI 改善） | `e302ef4`・`a76e998`・`b03b124`、`rust/crates/sheet-desktop/src/{g2_status.rs,g2_status_view.rs,lib.rs,g3b_personalities_view.rs}`・`scripts/verify_rust_test_results.py` | **ローカル実装・検証済み（実窓 `tab2_02` `2.69s`・PNG 8 枚・新 EXE `28,586,496` B・PE=`2`）。push 後 CI・GPT 独立監査・実機目視待ち（未クローズ）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-137` | Release EXE PE Subsystem `2` 検査の継続保証経路（`--require-release` 必須化・`workflow_dispatch` 実行・権限非拡大） | `c377072`・`56d22ea`、`scripts/collect_rust_binary_report.py`・`.github/workflows/rust-product.yml` | **手動検査経路として受入済み（`56d22ea`、push/PR CI では Release PE 検査未実行・ローカルと区別）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-138` | 正本（`r4-g3-plan-and-matrix.md`）・Knowledge Compiler の旧 `未実施`/`未判定` 表記を `fffa6f3`/`e92a792` 実機記録と同期（未記録詳細は推測補完せず） | `56d22ea`、`docs/rust-migration/{r4-g3-plan-and-matrix.md,r4-g4-plan-and-matrix.md,README.md}`・`docs/HANDOFF.md`・`AGENTS.md`・`vault/` | **G3 実績同期として受入済み（`56d22ea`）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `UI-STATUS-03` | Tab 2 ステータス編集画面の案 C 変更（公開済み旧 Python/Qt 版構造の縦 6 行・固定幅ラベル＋全幅 `E`〜`S` `Select` ドロップダウン・6 行密着カード・`AUD-134` 維持、`R4-G3` 正式合格後の UI 改善） | `e302ef4`・`a76e998`・`b03b124`、`rust/crates/sheet-desktop/src/{g2_status.rs,g2_status_view.rs,lib.rs,g3b_personalities_view.rs}`・`scripts/verify_rust_test_results.py` | **開発者実機結果待ち・保留維持（ローカル実窓 `tab2_02`・PNG 8 枚合格）** | `docs/rust-migration/r4-g3-plan-and-matrix.md` |
+| `AUD-139` | 思い出再作成時（通常 A → 空白 → 別 ID 通常 B）の ID 不一致と旧未知属性の誤転用（`origin_uid` と `memory_uid` を分離、変換時 `source_index=null`・新規 `origin_uid` 採番） | `b1e6834`、`rust/crates/sheet-app/src/{session.rs,session_g4a.rs}`・`rust/crates/sheet-app/tests/g4a_session_memories_voice_subicons.rs` | **修正前再現済み・ローカル修正/検証済み（`b1e6834`、push 後 CI・GPT 独立再監査待ち、未クローズ）** | `docs/rust-migration/r4-g4-plan-and-matrix.md` |
+| `AUD-140` | `voiceId` の `null` / `""` / キー欠落 / 有効値の区別復元（`VoiceEmptyKind`＋`restore_empty_voice_id`＋`SSSE-DRAFT-2` `voice.empty_kind`） | `b1e6834`、`rust/crates/sheet-core/src/{models.rs,lib.rs,sheet.rs}`・`rust/crates/sheet-app/src/{session.rs,session_g4a.rs}` | **修正前再現済み・ローカル修正/検証済み（`b1e6834`、push 後 CI・GPT 独立再監査待ち、未クローズ）** | `docs/rust-migration/r4-g4-plan-and-matrix.md` |
+| `AUD-141` | 削除・保存後の `subIcons` 外側/内側未知属性保持（`sub_icon_raw_object_json`・`validate_raw_sub_icon_object_json`・`PreservedRaw`・`raw_object_json`・ラベル編集同期・`set_sub_icons` メタ整合） | `b1e6834`、`rust/crates/sheet-core/src/{lib.rs,sheet.rs,patch.rs}`・`rust/crates/sheet-app/src/{session.rs,session_g4a.rs}` | **修正前再現済み・ローカル修正/検証済み（`b1e6834`、push 後 CI・GPT 独立再監査待ち、未クローズ）** | `docs/rust-migration/r4-g4-plan-and-matrix.md` |
+| `AUD-142` | 復旧レコード参照整合性（`source_index` 一部省略/`sub_icons.present=true` 省略/参照先 `data_uri`・`id`・`placeholder` 不一致/`raw_object_json` 併載拒否、旧全省略/明示 `null` 受理、出力意味一致検査）と正本 §2.3/`T-G4-08` 同期 | `b1e6834`＋本 Docs Commit、`rust/crates/sheet-app/src/{session.rs,session_g4a.rs}`・`scripts/verify_rust_test_results.py`・`docs/rust-migration/r4-g4-plan-and-matrix.md` | **修正前再現済み・ローカル修正/検証済み（`b1e6834`、push 後 CI・GPT 独立再監査待ち、未クローズ）** | `docs/rust-migration/r4-g4-plan-and-matrix.md` |
 
 ## 公開根拠が残る初期監査（AUD-01〜33）の要点
 

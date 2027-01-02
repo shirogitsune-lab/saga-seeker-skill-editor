@@ -3342,3 +3342,246 @@ fn g4c_api_sub_icon_slot_summaries_voice_restore_and_backup() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn aud_151_sub_icon_double_restore_prevention_and_uid_uniqueness() {
+    let dir = unique_temp_dir("aud-151");
+
+    let assert_all_uids_unique = |sess: &Session, label: &str| {
+        let summaries = sess.sub_icon_slot_summaries();
+        let mut seen = std::collections::HashSet::new();
+        for s in &summaries {
+            assert_ne!(s.sub_icon_uid, 0, "{label}: sub_icon_uid must be non-zero");
+            assert!(
+                seen.insert(s.sub_icon_uid),
+                "{label}: duplicate sub_icon_uid {} in {summaries:?}",
+                s.sub_icon_uid
+            );
+        }
+    };
+
+    let make_sheet_bytes = |entries: &[(&str, &str, &str)]| -> Vec<u8> {
+        let items = entries
+            .iter()
+            .map(|(label, uri, meta)| {
+                format!(r#"{{"label":"{label}","icon":{{"mime":"image/webp","dataUri":"{uri}"}},"meta":"{meta}"}}"#)
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        String::from_utf8(blank_html())
+            .unwrap()
+            .replace(
+                "\"icon\": {",
+                &format!(r#""subIcons": [{items}],"icon": {{"#),
+            )
+            .into_bytes()
+    };
+
+    // Case 1 & 7: Delete -> Undo -> restore rejected; state/history/generation immutable.
+    {
+        let raw = make_sheet_bytes(&[
+            ("A", SAMPLE_WEBP_URI, "META_A"),
+            ("B", SAMPLE_WEBP_URI_2, "META_B"),
+        ]);
+        let mut sess = Session::open_bytes("c1.html", raw, ProcessSaveGate::new()).unwrap();
+        let orig_uids: Vec<u64> = sess
+            .sub_icon_slot_summaries()
+            .into_iter()
+            .map(|s| s.sub_icon_uid)
+            .collect();
+        let backup = sess.remove_sub_icon_returning_backup(0).unwrap();
+        assert_eq!(sess.sub_icons().len(), 1);
+        assert!(sess.undo().unwrap());
+        assert_eq!(sess.sub_icons().len(), 2);
+
+        let snap_gen = sess.generation();
+        let snap_dirty = sess.dirty();
+        let snap_summaries = sess.sub_icon_slot_summaries();
+        let snap_undo = sess.peek_undo_sub_icon_slot_summaries();
+        let snap_redo = sess.peek_redo_sub_icon_slot_summaries();
+        let err = sess.restore_removed_sub_icon(backup.clone()).unwrap_err();
+        assert!(
+            err.to_string().contains("既に存在") || err.to_string().contains("重複"),
+            "unexpected error for duplicate UID restore: {err}"
+        );
+        assert_eq!(sess.generation(), snap_gen);
+        assert_eq!(sess.dirty(), snap_dirty);
+        assert_eq!(sess.sub_icon_slot_summaries(), snap_summaries);
+        assert_eq!(sess.peek_undo_sub_icon_slot_summaries(), snap_undo);
+        assert_eq!(sess.peek_redo_sub_icon_slot_summaries(), snap_redo);
+        assert_eq!(
+            sess.sub_icon_slot_summaries()
+                .into_iter()
+                .map(|s| s.sub_icon_uid)
+                .collect::<Vec<_>>(),
+            orig_uids
+        );
+        assert_all_uids_unique(&sess, "case1");
+    }
+
+    // Case 2: Delete -> restore -> re-restore with same backup rejected.
+    {
+        let raw = make_sheet_bytes(&[
+            ("A", SAMPLE_WEBP_URI, "META_A"),
+            ("B", SAMPLE_WEBP_URI_2, "META_B"),
+        ]);
+        let mut sess = Session::open_bytes("c2.html", raw, ProcessSaveGate::new()).unwrap();
+        let backup = sess.remove_sub_icon_returning_backup(0).unwrap();
+        assert_eq!(sess.restore_removed_sub_icon(backup.clone()).unwrap(), 0);
+        assert_all_uids_unique(&sess, "case2-after-first-restore");
+
+        let snap_gen = sess.generation();
+        let snap_summaries = sess.sub_icon_slot_summaries();
+        let snap_undo = sess.peek_undo_sub_icon_slot_summaries();
+        let snap_redo = sess.peek_redo_sub_icon_slot_summaries();
+        assert!(sess.restore_removed_sub_icon(backup).is_err());
+        assert_eq!(sess.generation(), snap_gen);
+        assert_eq!(sess.sub_icon_slot_summaries(), snap_summaries);
+        assert_eq!(sess.peek_undo_sub_icon_slot_summaries(), snap_undo);
+        assert_eq!(sess.peek_redo_sub_icon_slot_summaries(), snap_redo);
+        assert_all_uids_unique(&sess, "case2-after-rejected-second-restore");
+    }
+
+    // Case 3: Delete -> Undo -> Redo.
+    {
+        let raw = make_sheet_bytes(&[
+            ("A", SAMPLE_WEBP_URI, "META_A"),
+            ("B", SAMPLE_WEBP_URI_2, "META_B"),
+        ]);
+        let mut sess = Session::open_bytes("c3.html", raw, ProcessSaveGate::new()).unwrap();
+        let uid_a = sess.sub_icon_slot_summaries()[0].sub_icon_uid;
+        let backup = sess.remove_sub_icon_returning_backup(0).unwrap();
+        assert!(sess.undo().unwrap());
+        assert!(sess.restore_removed_sub_icon(backup.clone()).is_err());
+        assert!(sess.redo().unwrap());
+        assert_eq!(sess.sub_icons().len(), 1);
+        assert_all_uids_unique(&sess, "case3-after-redo");
+        let pos = sess.restore_removed_sub_icon(backup).unwrap();
+        assert_eq!(pos, 0);
+        assert_eq!(sess.sub_icon_slot_summaries()[0].sub_icon_uid, uid_a);
+        assert_all_uids_unique(&sess, "case3-after-restore-post-redo");
+    }
+
+    // Case 4: Reorder + delete + Undo/Redo + restore combination.
+    {
+        let raw = make_sheet_bytes(&[
+            ("A", SAMPLE_WEBP_URI, "META_A"),
+            ("B", SAMPLE_WEBP_URI_2, "META_B"),
+            ("C", SAMPLE_WEBP_URI, "META_C"),
+        ]);
+        let mut sess = Session::open_bytes("c4.html", raw, ProcessSaveGate::new()).unwrap();
+        let orig = sess.sub_icon_slot_summaries();
+        sess.reorder_sub_icons(vec![2, 0, 1]).unwrap();
+        let backup_a = sess.remove_sub_icon_returning_backup(1).unwrap();
+        assert_eq!(sess.sub_icons().len(), 2);
+        // Undo delete -> A is live again -> backup must be rejected.
+        assert!(sess.undo().unwrap());
+        assert!(sess.restore_removed_sub_icon(backup_a.clone()).is_err());
+        assert_all_uids_unique(&sess, "case4-after-undo-delete");
+        // Undo reorder -> A is still live -> backup must still be rejected.
+        assert!(sess.undo().unwrap());
+        assert!(sess.restore_removed_sub_icon(backup_a.clone()).is_err());
+        assert_all_uids_unique(&sess, "case4-after-undo-reorder");
+        // Redo both -> A is absent -> restore succeeds with original UID & meta intact.
+        assert!(sess.redo().unwrap());
+        assert!(sess.redo().unwrap());
+        let pos = sess.restore_removed_sub_icon(backup_a).unwrap();
+        assert_eq!(pos, 1);
+        let after = sess.sub_icon_slot_summaries();
+        assert_eq!(after.len(), 3);
+        assert_eq!(after[0].sub_icon_uid, orig[2].sub_icon_uid);
+        assert_eq!(after[1].sub_icon_uid, orig[0].sub_icon_uid);
+        assert_eq!(after[2].sub_icon_uid, orig[1].sub_icon_uid);
+        assert_all_uids_unique(&sess, "case4-final");
+        let rendered =
+            sheet_core::render_and_verify(sess.verified_baseline().sheet(), sess.draft()).unwrap();
+        let text = String::from_utf8(rendered.bytes().to_vec()).unwrap();
+        assert!(text.contains(r#""meta":"META_A""#));
+        assert!(text.contains(r#""meta":"META_B""#));
+        assert!(text.contains(r#""meta":"META_C""#));
+    }
+
+    // Case 5: Max 8 icons boundary (capacity rejection AND UID conflict rejection).
+    {
+        let entries: Vec<(&str, &str, &str)> = vec![
+            ("0", SAMPLE_WEBP_URI, "M0"),
+            ("1", SAMPLE_WEBP_URI_2, "M1"),
+            ("2", SAMPLE_WEBP_URI, "M2"),
+            ("3", SAMPLE_WEBP_URI_2, "M3"),
+            ("4", SAMPLE_WEBP_URI, "M4"),
+            ("5", SAMPLE_WEBP_URI_2, "M5"),
+            ("6", SAMPLE_WEBP_URI, "M6"),
+            ("7", SAMPLE_WEBP_URI_2, "M7"),
+        ];
+        let raw = make_sheet_bytes(&entries);
+        let mut sess = Session::open_bytes("c5.html", raw, ProcessSaveGate::new()).unwrap();
+        assert_eq!(sess.sub_icons().len(), MAX_ADDITIONAL_ICONS);
+        let backup = sess.remove_sub_icon_returning_backup(3).unwrap();
+        assert_eq!(sess.sub_icons().len(), MAX_ADDITIONAL_ICONS - 1);
+        // Undo brings back 8 icons -> rejected.
+        assert!(sess.undo().unwrap());
+        assert!(sess.restore_removed_sub_icon(backup.clone()).is_err());
+        assert_eq!(sess.sub_icons().len(), MAX_ADDITIONAL_ICONS);
+        // Redo (7 icons) + add a new distinct icon (8 icons, deleted UID absent) -> rejected for capacity.
+        assert!(sess.redo().unwrap());
+        let (_decoded, _info) =
+            sheet_core::decode_validated_webp_data_uri(SAMPLE_WEBP_URI).unwrap();
+        sess.add_sub_icon(sheet_core::SubIconInfo {
+            label: "追加8".to_owned(),
+            data_uri: SAMPLE_WEBP_URI.to_owned(),
+        })
+        .unwrap();
+        assert_eq!(sess.sub_icons().len(), MAX_ADDITIONAL_ICONS);
+        let snap_gen = sess.generation();
+        let snap_summaries = sess.sub_icon_slot_summaries();
+        assert!(sess.restore_removed_sub_icon(backup.clone()).is_err());
+        assert_eq!(sess.generation(), snap_gen);
+        assert_eq!(sess.sub_icon_slot_summaries(), snap_summaries);
+        // Remove the newly added icon (7 icons) -> restore now succeeds back to 8 icons.
+        sess.remove_sub_icon(MAX_ADDITIONAL_ICONS - 1).unwrap();
+        let pos = sess.restore_removed_sub_icon(backup).unwrap();
+        assert_eq!(pos, 3);
+        assert_eq!(sess.sub_icons().len(), MAX_ADDITIONAL_ICONS);
+        assert_all_uids_unique(&sess, "case5-final");
+    }
+
+    // Case 6: Identical image Data URI with distinct UIDs is allowed.
+    {
+        let raw = make_sheet_bytes(&[
+            ("同一1", SAMPLE_WEBP_URI, "SAME_1"),
+            ("同一2", SAMPLE_WEBP_URI, "SAME_2"),
+        ]);
+        let mut sess = Session::open_bytes("c6.html", raw, ProcessSaveGate::new()).unwrap();
+        let initial = sess.sub_icon_slot_summaries();
+        assert_ne!(initial[0].sub_icon_uid, initial[1].sub_icon_uid);
+        let backup0 = sess.remove_sub_icon_returning_backup(0).unwrap();
+        assert_eq!(sess.restore_removed_sub_icon(backup0.clone()).unwrap(), 0);
+        let restored = sess.sub_icon_slot_summaries();
+        assert_eq!(restored[0].sub_icon_uid, initial[0].sub_icon_uid);
+        assert_eq!(restored[1].sub_icon_uid, initial[1].sub_icon_uid);
+        assert!(sess.restore_removed_sub_icon(backup0).is_err());
+        assert_all_uids_unique(&sess, "case6");
+    }
+
+    // Case 8: Stale backup rejected after verified save changes baseline.
+    {
+        let raw = make_sheet_bytes(&[
+            ("A", SAMPLE_WEBP_URI, "META_A"),
+            ("B", SAMPLE_WEBP_URI_2, "META_B"),
+        ]);
+        let orig = dir.join("c8-orig.html");
+        std::fs::write(&orig, &raw).unwrap();
+        let mut sess = Session::open_file(&orig, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        let backup = sess.remove_sub_icon_returning_backup(0).unwrap();
+        let dest = dir.join("c8-saved.html");
+        save_to(&mut sess, &dest);
+        let snap_gen = sess.generation();
+        let snap_summaries = sess.sub_icon_slot_summaries();
+        assert!(sess.restore_removed_sub_icon(backup).is_err());
+        assert_eq!(sess.generation(), snap_gen);
+        assert_eq!(sess.sub_icon_slot_summaries(), snap_summaries);
+        assert_all_uids_unique(&sess, "case8");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

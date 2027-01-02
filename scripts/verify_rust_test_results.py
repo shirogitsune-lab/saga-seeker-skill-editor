@@ -251,6 +251,10 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "g4c_voice_icons_view::tests::g4c_05_keybindings_focus_contexts_and_copy_consistency",
         "g4c_voice_icons_view::tests::g4c_06_real_window_tab6_mouse_free_keyboard_overlay_and_scroll_bounds",
         "g4c_voice_icons_view::tests::g4c_07_real_window_tab6_ime_guards_corrupt_icon_and_cross_tab_regression",
+        "aud_151_sub_icon_double_restore_prevention_and_uid_uniqueness",
+        "g4c_voice_icons::tests::aud_151_gui_backup_invalidated_on_undo_and_double_restore_rejected",
+        "g4c_voice_icons_view::tests::aud_152_real_window_delete_confirm_label_input_sync_and_guards",
+        "g4c_voice_icons_view::tests::aud_153_real_window_voice_overlay_resync_across_reopen_ime_and_sheet_switch",
     ),
 }
 
@@ -272,6 +276,8 @@ REAL_WINDOW_GATED_TESTS = (
     "g4b_memories_view::tests::aud_149_real_window_mouse_free_tab_order_and_tag_keyboard_flow",
     "g4c_voice_icons_view::tests::g4c_06_real_window_tab6_mouse_free_keyboard_overlay_and_scroll_bounds",
     "g4c_voice_icons_view::tests::g4c_07_real_window_tab6_ime_guards_corrupt_icon_and_cross_tab_regression",
+    "g4c_voice_icons_view::tests::aud_152_real_window_delete_confirm_label_input_sync_and_guards",
+    "g4c_voice_icons_view::tests::aud_153_real_window_voice_overlay_resync_across_reopen_ime_and_sheet_switch",
     "tests::r4_g1_gpui_action_dispatch_and_focus_traversal",
     "tests::aud_91_92_93_normal_startup_two_window_and_ime_integration",
     "tests::aud_94_95_real_window_compare_lifecycle_and_ime_close_guard",
@@ -670,6 +676,10 @@ def run_self_test() -> int:
         ("g4c_05_keybindings_focus_contexts_and_copy_consistency", "R4-G4C"),
         ("g4c_06_real_window_tab6_mouse_free_keyboard_overlay_and_scroll_bounds", "R4-G4C"),
         ("g4c_07_real_window_tab6_ime_guards_corrupt_icon_and_cross_tab_regression", "R4-G4C"),
+        ("aud_151_sub_icon_double_restore_prevention_and_uid_uniqueness", "R4-G4C"),
+        ("aud_151_gui_backup_invalidated_on_undo_and_double_restore_rejected", "R4-G4C"),
+        ("aud_152_real_window_delete_confirm_label_input_sync_and_guards", "R4-G4C"),
+        ("aud_153_real_window_voice_overlay_resync_across_reopen_ime_and_sheet_switch", "R4-G4C"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -684,8 +694,8 @@ def run_self_test() -> int:
         rw_skip_errs
         or rw_skip_sum["real_window_mode"] != "skipped_in_ci"
         or rw_skip_sum["real_window_ui_executed"] is not False
-        or rw_skip_sum["real_window_gated_total"] != 21
-        or rw_skip_sum["real_window_gated_passed_in_log"] != 21
+        or rw_skip_sum["real_window_gated_total"] != 23
+        or rw_skip_sum["real_window_gated_passed_in_log"] != 23
     ):
         print(f"SELF_TEST_FAILED(real_window skipped_in_ci): {rw_skip_sum}", file=sys.stderr)
         return 1
@@ -695,13 +705,13 @@ def run_self_test() -> int:
         rw_exec_errs
         or rw_exec_sum["real_window_mode"] != "executed"
         or rw_exec_sum["real_window_ui_executed"] is not True
-        or rw_exec_sum["real_window_gated_total"] != 21
-        or rw_exec_sum["real_window_gated_passed_in_log"] != 21
+        or rw_exec_sum["real_window_gated_total"] != 23
+        or rw_exec_sum["real_window_gated_passed_in_log"] != 23
     ):
         print(f"SELF_TEST_FAILED(real_window executed): {rw_exec_sum}", file=sys.stderr)
         return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (133/133 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (137/137 cases passed)")
     return 0
 
 

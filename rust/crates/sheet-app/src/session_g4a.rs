@@ -1189,7 +1189,14 @@ pub(crate) fn rebuild_sub_icons_draft(
     let mut raw_objects: Vec<Option<Arc<str>>> = Vec::with_capacity(target_icons.len());
     let mut legacy_label_restores: Vec<bool> = Vec::with_capacity(target_icons.len());
     let mut used = HashSet::new();
+    let mut seen_uids = HashSet::new();
     for (idx, meta) in target_meta.iter().enumerate() {
+        if meta.sub_icon_uid != 0 && !seen_uids.insert(meta.sub_icon_uid) {
+            return Err(AppError::Core(CoreError::InvalidEdit(format!(
+                "追加アイコンUID {} が重複しているため復元できません。",
+                meta.sub_icon_uid
+            ))));
+        }
         let by_uid = if meta.sub_icon_uid != 0 {
             baseline_sub_icon_uids
                 .iter()

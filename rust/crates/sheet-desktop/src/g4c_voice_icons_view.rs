@@ -85,6 +85,7 @@ fn shared_undo_sub_icon_input(
     field: &Entity<InputState>,
     main_window: WeakEntity<MainWindow>,
     aria: &'static str,
+    disabled: bool,
 ) -> impl IntoElement {
     let undo_field = field.clone();
     let redo_field = field.clone();
@@ -109,10 +110,84 @@ fn shared_undo_sub_icon_input(
                 let _ = this.try_redo(cx);
             });
         })
-        .child(Input::new(field).aria_label(aria))
+        .child(Input::new(field).aria_label(aria).disabled(disabled))
 }
 
 impl MainWindow {
+    pub(crate) fn reset_voice_search_input_and_ime(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.voice_icons_tab.overlay.ime_commit_enter_suppressed = false;
+        let had_ime_target = self.ime_voice_search_target.take().is_some();
+        if had_ime_target && let Some(ws) = &self.workspace {
+            ws.update(cx, |w, _| {
+                w.end_ime_for_source(crate::ImeCompositionSource::MainVoiceSearch);
+            });
+        }
+        self.syncing_inputs = true;
+        self.voice_search_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.syncing_inputs = false;
+        let still_composing = self.voice_search_input.read(cx).is_composing()
+            || self.sub_icon_label_input.read(cx).is_composing();
+        self.voice_icons_tab.set_ime_composing(still_composing);
+        self.voice_catalog_scroll.scroll_to_item(0);
+    }
+
+    pub(crate) fn open_voice_overlay_in_window(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(ws) = &self.workspace else {
+            return false;
+        };
+        if !self.voice_icons_tab.open_voice_overlay(ws.read(cx)) {
+            return false;
+        }
+        self.reset_voice_search_input_and_ime(window, cx);
+        let fh = self.voice_search_input.read(cx).focus_handle(cx);
+        window.focus(&fh, cx);
+        true
+    }
+
+    pub(crate) fn cancel_voice_overlay_in_window(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.voice_icons_tab.cancel_voice_overlay() {
+            return false;
+        }
+        self.reset_voice_search_input_and_ime(window, cx);
+        self.voice_icons_tab.pending_focus_choose_voice = false;
+        window.focus(&self.voice_choose_focus, cx);
+        true
+    }
+
+    pub(crate) fn confirm_voice_overlay_in_window(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let Some(ws) = self.workspace.clone() else {
+            return Err("シートが開かれていません。".to_owned());
+        };
+        let res = ws.update(cx, |w, cx| {
+            let r = self.voice_icons_tab.confirm_voice_overlay(w);
+            cx.notify();
+            r
+        });
+        if res.is_ok() {
+            self.reset_voice_search_input_and_ime(window, cx);
+            self.voice_icons_tab.pending_focus_choose_voice = false;
+            window.focus(&self.voice_choose_focus, cx);
+        }
+        res
+    }
+
     pub(crate) fn sync_sub_icon_detail_inputs(
         &mut self,
         window: &mut Window,
@@ -265,12 +340,7 @@ impl MainWindow {
             .track_focus(&self.voice_choose_focus)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "enter" || ev.keystroke.key == "space" {
-                    if let Some(ws) = &this.workspace
-                        && this.voice_icons_tab.open_voice_overlay(ws.read(cx))
-                    {
-                        let fh = this.voice_search_input.read(cx).focus_handle(cx);
-                        window.focus(&fh, cx);
-                    }
+                    let _ = this.open_voice_overlay_in_window(window, cx);
                     cx.stop_propagation();
                     cx.notify();
                 }
@@ -282,12 +352,7 @@ impl MainWindow {
                     .label("ボイスを選ぶ")
                     .disabled(!choose_enabled)
                     .on_click(cx.listener(|this, _, window, cx| {
-                        if let Some(ws) = &this.workspace
-                            && this.voice_icons_tab.open_voice_overlay(ws.read(cx))
-                        {
-                            let fh = this.voice_search_input.read(cx).focus_handle(cx);
-                            window.focus(&fh, cx);
-                        }
+                        let _ = this.open_voice_overlay_in_window(window, cx);
                         cx.notify();
                     })),
             );
@@ -695,7 +760,16 @@ impl MainWindow {
                     &self.sub_icon_label_input,
                     main_weak,
                     "追加アイコンの用途",
+                    overlay_open || confirm_snap.is_some(),
                 ))
+                .when(confirm_snap.is_some(), |d| {
+                    d.child(
+                        div()
+                            .text_xs()
+                            .text_color(pal.accent)
+                            .child(Label::new("削除確認中は用途ラベルを編集できません。")),
+                    )
+                })
                 .when(is_selected_blank, |d| {
                     d.child(
                         div()
@@ -1226,30 +1300,27 @@ impl MainWindow {
                 }
             }))
             .on_action(
-                cx.listener(|this, _: &ConfirmSelectedVoiceCandidate, _, cx| {
+                cx.listener(|this, _: &ConfirmSelectedVoiceCandidate, window, cx| {
                     if this.voice_search_input.read(cx).is_composing()
                         || this.voice_icons_tab.overlay.ime_commit_enter_suppressed
                     {
                         this.voice_icons_tab.overlay.ime_commit_enter_suppressed = false;
                         return;
                     }
-                    if let Some(ws) = &this.workspace {
-                        ws.update(cx, |w, cx| {
-                            let _ = this.voice_icons_tab.confirm_voice_overlay(w);
-                            cx.notify();
-                        });
-                    }
+                    let _ = this.confirm_voice_overlay_in_window(window, cx);
                     cx.notify();
                 }),
             )
-            .on_action(cx.listener(|this, _: &CloseVoiceSearchOverlay, _, cx| {
-                if this.voice_search_input.read(cx).is_composing() {
-                    return;
-                }
-                if this.voice_icons_tab.cancel_voice_overlay() {
-                    cx.notify();
-                }
-            }))
+            .on_action(
+                cx.listener(|this, _: &CloseVoiceSearchOverlay, window, cx| {
+                    if this.voice_search_input.read(cx).is_composing() {
+                        return;
+                    }
+                    if this.cancel_voice_overlay_in_window(window, cx) {
+                        cx.notify();
+                    }
+                }),
+            )
             .child(
                 div()
                     .id("voice-search-overlay-card")
@@ -1323,14 +1394,8 @@ impl MainWindow {
                                     .primary()
                                     .label("このボイスに設定")
                                     .disabled(!can_confirm)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(ws) = &this.workspace {
-                                            ws.update(cx, |w, cx| {
-                                                let _ =
-                                                    this.voice_icons_tab.confirm_voice_overlay(w);
-                                                cx.notify();
-                                            });
-                                        }
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let _ = this.confirm_voice_overlay_in_window(window, cx);
                                         cx.notify();
                                     })),
                             )
@@ -1338,8 +1403,8 @@ impl MainWindow {
                                 Button::new("voice-overlay-cancel")
                                     .small()
                                     .label("キャンセル")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let _ = this.voice_icons_tab.cancel_voice_overlay();
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let _ = this.cancel_voice_overlay_in_window(window, cx);
                                         cx.notify();
                                     })),
                             ),
@@ -1567,6 +1632,10 @@ mod tests {
                     .update(cx, |_, w, cx| send_key_no_simulated_ime(w, "ctrl-f", cx))
                     .unwrap();
                 pump_frame(&main_win, cx).await;
+                assert!(
+                    view.read_with(cx, |v, _| v.voice_icons_tab.is_voice_overlay_open()),
+                    "Ctrl+F must open voice overlay"
+                );
                 assert!(view.read_with(cx, |v, _| v.voice_icons_tab.is_voice_overlay_open()));
 
                 // 3. Move down across 100 synthetic voices and verify flat ScrollHandle bounds (AUD-118).
@@ -1931,6 +2000,741 @@ mod tests {
                         w.refresh();
                     })
                     .unwrap();
+
+                done_flag.store(true, Ordering::SeqCst);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(done.load(Ordering::SeqCst));
+    }
+
+    #[::core::prelude::v1::test]
+    fn aud_152_real_window_delete_confirm_label_input_sync_and_guards() {
+        if std::env::var_os("SAGA_SEEKER_RUN_REAL_GPUI_WINDOW").is_none() {
+            println!(
+                "[R4-G4C] CI_SKIPPED_REAL_WINDOW: aud_152 real GPUI window delete-confirm label input test not executed (SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1 unset; NOT counted as real-window pass)."
+            );
+            return;
+        }
+        use crate::bind_shell_keys;
+        use crate::g4c_voice_icons::synthetic_voice_csv_100;
+        use crate::shell::G1ShellState;
+        use sheet_app::{AppSettings, BackgroundMode, SettingsStore, ThemeMode};
+        use sheet_core::parse_voice_catalog_csv;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let dir = std::env::temp_dir().join(format!("saga-seeker-aud152-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = SettingsStore::new(dir.join("settings.ini"));
+        let state = G1ShellState::from_settings(
+            AppSettings {
+                theme: ThemeMode::Light,
+                basic_background: BackgroundMode::None,
+                ..AppSettings::default()
+            },
+            false,
+        );
+        let cat = parse_voice_catalog_csv(&synthetic_voice_csv_100()).unwrap();
+        let extras = format!(
+            r#""voiceId": "syn_voice_001", "subIcons": [{{"label":"笑顔","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_A}"}}}},{{"label":"驚き","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_B}"}}}}],"#
+        );
+        let done = Arc::new(AtomicBool::new(false));
+        let done_flag = done.clone();
+        let opts = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                point(px(40.0), px(40.0)),
+                size(px(1280.0), px(820.0)),
+            ))),
+            titlebar: Some(TitlebarOptions {
+                title: Some(crate::V3_DESKTOP_WINDOW_TITLE.into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        gpui_kit::application().run(move |cx| {
+            gpui_kit::init(cx);
+            bind_shell_keys(cx);
+            let task = gpui_kit::open_window(opts, cx, move |window, cx| {
+                cx.new(|cx| {
+                    let mut mw = MainWindow::with_state(state, store, None, None, window, cx);
+                    mw.set_voice_catalog(Some(cat));
+                    mw.open_sheet_from_bytes(
+                        "aud152.html".to_owned(),
+                        make_tab6_html(&extras),
+                        window,
+                        cx,
+                    )
+                    .expect("open aud152 sheet");
+                    mw
+                })
+            });
+            cx.spawn(async move |cx| {
+                let (main_win, view) = task.await.expect("open main window");
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, w, cx| send_key_no_simulated_ime(w, "alt-6", cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+
+                // Seed sibling icon B with an uncommitted label draft, then switch back to A.
+                main_win
+                    .update(cx, |_, w, cx| {
+                        view.update(cx, |v, cx| {
+                            let ws = v.workspace.as_ref().unwrap().read(cx);
+                            assert!(v.voice_icons_tab.select_sub_icon_index(ws, 1));
+                            v.sync_sub_icon_detail_inputs(w, cx);
+                            v.sub_icon_label_input.update(cx, |s, cx| {
+                                let len = s.value().encode_utf16().count();
+                                s.replace_text_in_range(Some(0..len), "B未反映", w, cx);
+                            });
+                            cx.notify();
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, w, cx| {
+                        view.update(cx, |v, cx| {
+                            let ws = v.workspace.as_ref().unwrap().read(cx);
+                            assert!(v.voice_icons_tab.select_sub_icon_index(ws, 0));
+                            v.sync_sub_icon_detail_inputs(w, cx);
+                            cx.notify();
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+
+                // 1. Open delete confirm on A and try typing into sub_icon_label_input.
+                main_win
+                    .update(cx, |_, _, cx| {
+                        view.update(cx, |v, cx| {
+                            let ws = v.workspace.as_ref().unwrap().read(cx);
+                            v.voice_icons_tab.begin_delete_selected(ws).unwrap();
+                            cx.notify();
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, w, cx| {
+                        view.update(cx, |v, cx| {
+                            assert!(v.voice_icons_tab.has_active_confirm());
+                            let fh = v.sub_icon_label_input.read(cx).focus_handle(cx);
+                            w.focus(&fh, cx);
+                            v.sub_icon_label_input.update(cx, |s, cx| {
+                                s.replace_text_in_range(None, "x", w, cx);
+                            });
+                            cx.notify();
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                let (vis_after_type, internal_after_type) = view.read_with(cx, |v, cx| {
+                    let ws = v.workspace.as_ref().unwrap().read(cx);
+                    (
+                        v.sub_icon_label_input.read(cx).value().to_string(),
+                        v.voice_icons_tab.active_label_text(ws),
+                    )
+                });
+                assert_eq!(
+                    vis_after_type, internal_after_type,
+                    "AUD-152: visual input must match internal state during delete confirm (typed)"
+                );
+
+                // 2. Paste-like replacement while delete confirm is active.
+                main_win
+                    .update(cx, |_, w, cx| {
+                        view.update(cx, |v, cx| {
+                            v.sub_icon_label_input.update(cx, |s, cx| {
+                                s.replace_text_in_range(None, "貼付", w, cx);
+                            });
+                            cx.notify();
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                let (vis_after_paste, internal_after_paste) = view.read_with(cx, |v, cx| {
+                    let ws = v.workspace.as_ref().unwrap().read(cx);
+                    (
+                        v.sub_icon_label_input.read(cx).value().to_string(),
+                        v.voice_icons_tab.active_label_text(ws),
+                    )
+                });
+                assert_eq!(
+                    vis_after_paste, internal_after_paste,
+                    "AUD-152: visual input must match internal state during delete confirm (paste)"
+                );
+
+                // 5. Target change blocked while delete confirm is active.
+                let switched = view.update(cx, |v, cx| {
+                    let ws = v.workspace.as_ref().unwrap().read(cx);
+                    v.voice_icons_tab.select_sub_icon_index(ws, 1)
+                });
+                assert!(
+                    !switched,
+                    "AUD-152: target switch must be blocked during delete confirm"
+                );
+
+                // 3. Cancel delete confirm -> visual & internal state both remain "笑顔".
+                view.update(cx, |v, cx| {
+                    assert!(v.voice_icons_tab.cancel_delete_confirm());
+                    cx.notify();
+                });
+                pump_frame(&main_win, cx).await;
+                let (vis_after_cancel, internal_after_cancel) = view.read_with(cx, |v, cx| {
+                    let ws = v.workspace.as_ref().unwrap().read(cx);
+                    (
+                        v.sub_icon_label_input.read(cx).value().to_string(),
+                        v.voice_icons_tab.active_label_text(ws),
+                    )
+                });
+                assert_eq!(vis_after_cancel, "笑顔");
+                assert_eq!(internal_after_cancel, "笑顔");
+
+                // 4a. IME composing blocks starting delete confirm.
+                main_win
+                    .update(cx, |_, w, cx| {
+                        view.update(cx, |v, cx| {
+                            v.sub_icon_label_input.update(cx, |s, cx| {
+                                s.replace_and_mark_text_in_range(None, "かな", None, w, cx);
+                            });
+                            cx.notify();
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                assert!(
+                    view.update(cx, |v, cx| {
+                        let ws = v.workspace.as_ref().unwrap().read(cx);
+                        v.voice_icons_tab.begin_delete_selected(ws).is_err()
+                    }),
+                    "AUD-152: IME composing must block opening delete confirm"
+                );
+                main_win
+                    .update(cx, |_, w, cx| {
+                        view.update(cx, |v, cx| {
+                            v.sub_icon_label_input.update(cx, |s, cx| {
+                                s.unmark_text(w, cx);
+                            });
+                            let _ = v.voice_icons_tab.discard_selected_uncommitted_label(
+                                v.workspace.as_ref().unwrap().read(cx),
+                            );
+                            v.sync_sub_icon_detail_inputs(w, cx);
+                            cx.notify();
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+
+                // 4b. While delete confirm is active, `Input::disabled(true)` should block
+                //     IME composing; if a programmatic/OS path still initiates composing, the
+                //     stale delete confirm must be cancelled and visual/internal state kept equal.
+                main_win
+                    .update(cx, |_, _, cx| {
+                        view.update(cx, |v, cx| {
+                            let ws = v.workspace.as_ref().unwrap().read(cx);
+                            v.voice_icons_tab.begin_delete_selected(ws).unwrap();
+                            cx.notify();
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, w, cx| {
+                        view.update(cx, |v, cx| {
+                            v.sub_icon_label_input.update(cx, |s, cx| {
+                                s.replace_and_mark_text_in_range(None, "変換", None, w, cx);
+                            });
+                            cx.notify();
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                let (still_composing_4b, confirm_open_4b) = view.read_with(cx, |v, cx| {
+                    (
+                        v.sub_icon_label_input.read(cx).is_composing(),
+                        v.voice_icons_tab.has_active_confirm(),
+                    )
+                });
+                if still_composing_4b {
+                    assert!(
+                        !confirm_open_4b,
+                        "AUD-152: IME composing must cancel stale delete confirm instead of desyncing"
+                    );
+                    main_win
+                        .update(cx, |_, w, cx| {
+                            view.update(cx, |v, cx| {
+                                v.sub_icon_label_input
+                                    .update(cx, |s, cx| s.unmark_text(w, cx));
+                                cx.notify();
+                            });
+                        })
+                        .unwrap();
+                    pump_frame(&main_win, cx).await;
+                } else {
+                    let (vis_blocked, internal_blocked) = view.read_with(cx, |v, cx| {
+                        let ws = v.workspace.as_ref().unwrap().read(cx);
+                        (
+                            v.sub_icon_label_input.read(cx).value().to_string(),
+                            v.voice_icons_tab.active_label_text(ws),
+                        )
+                    });
+                    assert_eq!(vis_blocked, "笑顔");
+                    assert_eq!(internal_blocked, "笑顔");
+                    view.update(cx, |v, cx| {
+                        let _ = v.voice_icons_tab.cancel_delete_confirm();
+                        cx.notify();
+                    });
+                    pump_frame(&main_win, cx).await;
+                    main_win
+                        .update(cx, |_, w, cx| {
+                            view.update(cx, |v, cx| {
+                                v.sub_icon_label_input.update(cx, |s, cx| {
+                                    s.replace_and_mark_text_in_range(None, "変換", None, w, cx);
+                                });
+                                cx.notify();
+                            });
+                        })
+                        .unwrap();
+                    pump_frame(&main_win, cx).await;
+                    assert!(view.read_with(cx, |v, cx| v.sub_icon_label_input.read(cx).is_composing()));
+                    main_win
+                        .update(cx, |_, w, cx| {
+                            view.update(cx, |v, cx| {
+                                v.sub_icon_label_input
+                                    .update(cx, |s, cx| s.unmark_text(w, cx));
+                                cx.notify();
+                            });
+                        })
+                        .unwrap();
+                    pump_frame(&main_win, cx).await;
+                }
+                let (vis_post_ime, internal_post_ime) = view.read_with(cx, |v, cx| {
+                    let ws = v.workspace.as_ref().unwrap().read(cx);
+                    (
+                        v.sub_icon_label_input.read(cx).value().to_string(),
+                        v.voice_icons_tab.active_label_text(ws),
+                    )
+                });
+                assert_eq!(vis_post_ime, internal_post_ime);
+                main_win
+                    .update(cx, |_, w, cx| {
+                        view.update(cx, |v, cx| {
+                            let _ = v.voice_icons_tab.discard_selected_uncommitted_label(
+                                v.workspace.as_ref().unwrap().read(cx),
+                            );
+                            v.sync_sub_icon_detail_inputs(w, cx);
+                            cx.notify();
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+
+                // 6. Stale confirm guard rejects delete when live label drifted.
+                view.update(cx, |v, cx| {
+                    let ws_entity = v.workspace.clone().unwrap();
+                    v.voice_icons_tab
+                        .begin_delete_selected(ws_entity.read(cx))
+                        .unwrap();
+                    ws_entity.update(cx, |w, cx| {
+                        w.edit_sub_icon_label(0, "外部変更").unwrap();
+                        cx.notify();
+                    });
+                    let res = ws_entity.update(cx, |w, cx| {
+                        let r = v.voice_icons_tab.confirm_delete_selected(w);
+                        cx.notify();
+                        r
+                    });
+                    assert!(res.is_err(), "stale confirm must be rejected");
+                    assert!(!v.voice_icons_tab.has_active_confirm());
+                    assert_eq!(ws_entity.read(cx).sub_icons().len(), 2);
+                });
+                pump_frame(&main_win, cx).await;
+
+                // 7. Sibling icon B uncommitted draft is intact.
+                main_win
+                    .update(cx, |_, w, cx| {
+                        view.update(cx, |v, cx| {
+                            let ws = v.workspace.as_ref().unwrap().read(cx);
+                            assert!(v.voice_icons_tab.select_sub_icon_index(ws, 1));
+                            v.sync_sub_icon_detail_inputs(w, cx);
+                            cx.notify();
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                let (vis_b, internal_b) = view.read_with(cx, |v, cx| {
+                    let ws = v.workspace.as_ref().unwrap().read(cx);
+                    (
+                        v.sub_icon_label_input.read(cx).value().to_string(),
+                        v.voice_icons_tab.active_label_text(ws),
+                    )
+                });
+                assert_eq!(vis_b, "B未反映");
+                assert_eq!(internal_b, "B未反映");
+
+                done_flag.store(true, Ordering::SeqCst);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(done.load(Ordering::SeqCst));
+    }
+
+    #[::core::prelude::v1::test]
+    fn aud_153_real_window_voice_overlay_resync_across_reopen_ime_and_sheet_switch() {
+        if std::env::var_os("SAGA_SEEKER_RUN_REAL_GPUI_WINDOW").is_none() {
+            println!(
+                "[R4-G4C] CI_SKIPPED_REAL_WINDOW: aud_153 real GPUI window voice overlay resync test not executed (SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1 unset; NOT counted as real-window pass)."
+            );
+            return;
+        }
+        use crate::bind_shell_keys;
+        use crate::g4c_voice_icons::synthetic_voice_csv_100;
+        use crate::shell::G1ShellState;
+        use sheet_app::{AppSettings, BackgroundMode, SettingsStore, ThemeMode};
+        use sheet_core::{VoiceState, parse_voice_catalog_csv};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let dir = std::env::temp_dir().join(format!("saga-seeker-aud153-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = SettingsStore::new(dir.join("settings.ini"));
+        let state = G1ShellState::from_settings(
+            AppSettings {
+                theme: ThemeMode::Light,
+                basic_background: BackgroundMode::None,
+                ..AppSettings::default()
+            },
+            false,
+        );
+        let cat = parse_voice_catalog_csv(&synthetic_voice_csv_100()).unwrap();
+        let done = Arc::new(AtomicBool::new(false));
+        let done_flag = done.clone();
+        let opts = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                point(px(40.0), px(40.0)),
+                size(px(1280.0), px(820.0)),
+            ))),
+            titlebar: Some(TitlebarOptions {
+                title: Some(crate::V3_DESKTOP_WINDOW_TITLE.into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        gpui_kit::application().run(move |cx| {
+            gpui_kit::init(cx);
+            bind_shell_keys(cx);
+            let task = gpui_kit::open_window(opts, cx, move |window, cx| {
+                cx.new(|cx| {
+                    let mut mw = MainWindow::with_state(state, store, None, None, window, cx);
+                    mw.set_voice_catalog(Some(cat));
+                    mw.open_sheet_from_bytes(
+                        "aud153-a.html".to_owned(),
+                        make_tab6_html(r#""voiceId": "syn_voice_001","#),
+                        window,
+                        cx,
+                    )
+                    .expect("open aud153-a sheet");
+                    mw
+                })
+            });
+            cx.spawn(async move |cx| {
+                let (main_win, view) = task.await.expect("open main window");
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, w, cx| send_key_no_simulated_ime(w, "alt-6", cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+
+                // Case 1: search -> Esc -> reopen must clear visible input AND internal query/filters.
+                main_win
+                    .update(cx, |_, w, cx| send_key_no_simulated_ime(w, "ctrl-f", cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                assert!(
+                    view.read_with(cx, |v, _| v.voice_icons_tab.is_voice_overlay_open()),
+                    "Ctrl+F must open voice overlay"
+                );
+                main_win
+                    .update(cx, |_, w, cx| {
+                        view.update(cx, |v, cx| {
+                            v.voice_search_input.update(cx, |s, cx| {
+                                s.replace_text_in_range(None, "syn_voice_042", w, cx);
+                            });
+                            cx.notify();
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                assert_eq!(
+                    view.read_with(cx, |v, _| v.voice_icons_tab.overlay.results.len()),
+                    1
+                );
+                main_win
+                    .update(cx, |_, w, cx| send_key_no_simulated_ime(w, "escape", cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                assert!(!view.read_with(cx, |v, _| v.voice_icons_tab.is_voice_overlay_open()));
+                main_win
+                    .update(cx, |_, w, cx| send_key_no_simulated_ime(w, "ctrl-f", cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                assert!(
+                    view.read_with(cx, |v, _| v.voice_icons_tab.is_voice_overlay_open()),
+                    "Ctrl+F must open voice overlay"
+                );
+                let (vis1, q1, len1, sel1) = view.read_with(cx, |v, cx| {
+                    (
+                        v.voice_search_input.read(cx).value().to_string(),
+                        v.voice_icons_tab.overlay.query.clone(),
+                        v.voice_icons_tab.overlay.results.len(),
+                        v.voice_icons_tab.overlay.selected_voice_id.clone(),
+                    )
+                });
+                assert_eq!(
+                    vis1, "",
+                    "AUD-153 case1: visible input must reset on reopen"
+                );
+                assert_eq!(q1, "");
+                assert_eq!(len1, 100);
+                assert_eq!(sel1.as_deref(), Some("syn_voice_001"));
+
+                // Case 2: search -> confirm -> reopen resets visible input and keeps confirmed selection.
+                main_win
+                    .update(cx, |_, w, cx| {
+                        view.update(cx, |v, cx| {
+                            v.voice_search_input.update(cx, |s, cx| {
+                                s.replace_text_in_range(None, "syn_voice_007", w, cx);
+                            });
+                            cx.notify();
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, w, cx| send_key_no_simulated_ime(w, "enter", cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                assert_eq!(
+                    view.read_with(cx, |v, cx| v
+                        .workspace
+                        .as_ref()
+                        .unwrap()
+                        .read(cx)
+                        .voice_state()
+                        .clone()),
+                    VoiceState::Set("syn_voice_007".to_owned())
+                );
+                main_win
+                    .update(cx, |_, w, cx| send_key_no_simulated_ime(w, "ctrl-f", cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                assert!(
+                    view.read_with(cx, |v, _| v.voice_icons_tab.is_voice_overlay_open()),
+                    "Ctrl+F must open voice overlay"
+                );
+                let (vis2, q2, len2, sel2) = view.read_with(cx, |v, cx| {
+                    (
+                        v.voice_search_input.read(cx).value().to_string(),
+                        v.voice_icons_tab.overlay.query.clone(),
+                        v.voice_icons_tab.overlay.results.len(),
+                        v.voice_icons_tab.overlay.selected_voice_id.clone(),
+                    )
+                });
+                assert_eq!(
+                    vis2, "",
+                    "AUD-153 case2: visible input must reset after confirm"
+                );
+                assert_eq!(q2, "");
+                assert_eq!(len2, 100);
+                assert_eq!(sel2.as_deref(), Some("syn_voice_007"));
+
+                // Case 3: 0-result search -> Esc -> reopen.
+                main_win
+                    .update(cx, |_, w, cx| {
+                        view.update(cx, |v, cx| {
+                            v.voice_search_input.update(cx, |s, cx| {
+                                s.replace_text_in_range(None, "NO_MATCH_ZZZ", w, cx);
+                            });
+                            cx.notify();
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                assert_eq!(
+                    view.read_with(cx, |v, _| v.voice_icons_tab.overlay.results.len()),
+                    0
+                );
+                main_win
+                    .update(cx, |_, w, cx| send_key_no_simulated_ime(w, "escape", cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, w, cx| send_key_no_simulated_ime(w, "ctrl-f", cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                assert!(
+                    view.read_with(cx, |v, _| v.voice_icons_tab.is_voice_overlay_open()),
+                    "Ctrl+F must open voice overlay"
+                );
+                let (vis3, len3, sel3) = view.read_with(cx, |v, cx| {
+                    (
+                        v.voice_search_input.read(cx).value().to_string(),
+                        v.voice_icons_tab.overlay.results.len(),
+                        v.voice_icons_tab.overlay.selected_voice_id.clone(),
+                    )
+                });
+                assert_eq!(
+                    vis3, "",
+                    "AUD-153 case3: visible input must reset after 0-result"
+                );
+                assert_eq!(len3, 100);
+                assert_eq!(sel3.as_deref(), Some("syn_voice_007"));
+
+                // Case 4: Japanese IME commit -> cancel -> reopen clears stale IME guard flags & input.
+                main_win
+                    .update(cx, |_, w, cx| {
+                        view.update(cx, |v, cx| {
+                            let fh = v.voice_search_input.read(cx).focus_handle(cx);
+                            w.focus(&fh, cx);
+                            v.voice_search_input.update(cx, |s, cx| {
+                                s.replace_and_mark_text_in_range(None, "ごうせい", None, w, cx);
+                            });
+                            cx.notify();
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, w, cx| {
+                        view.update(cx, |v, cx| {
+                            v.voice_search_input
+                                .update(cx, |s, cx| s.unmark_text(w, cx));
+                            cx.notify();
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, w, cx| send_key_no_simulated_ime(w, "escape", cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, w, cx| send_key_no_simulated_ime(w, "ctrl-f", cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                assert!(
+                    view.read_with(cx, |v, _| v.voice_icons_tab.is_voice_overlay_open()),
+                    "Ctrl+F must open voice overlay"
+                );
+                let (vis4, sup4, tgt4) = view.read_with(cx, |v, cx| {
+                    (
+                        v.voice_search_input.read(cx).value().to_string(),
+                        v.voice_icons_tab.overlay.ime_commit_enter_suppressed,
+                        v.ime_voice_search_target.is_some(),
+                    )
+                });
+                assert_eq!(
+                    vis4, "",
+                    "AUD-153 case4: visible input must reset after IME"
+                );
+                assert!(
+                    !sup4,
+                    "AUD-153 case4: ime_commit_enter_suppressed must reset on reopen"
+                );
+                assert!(!tgt4);
+                // Pressing Enter right after reopen must confirm (not be swallowed by stale IME flag).
+                main_win
+                    .update(cx, |_, w, cx| send_key_no_simulated_ime(w, "enter", cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                assert!(
+                    !view.read_with(cx, |v, _| v.voice_icons_tab.is_voice_overlay_open()),
+                    "AUD-153 case4: Enter after reopen must confirm, not be swallowed"
+                );
+
+                // Case 5: sheet switch -> reopen resets input and tracks new sheet voiceId.
+                // First revert the unsaved voice change on sheet A so the unsaved-change guard allows switching.
+                main_win
+                    .update(cx, |_, _, cx| {
+                        view.update(cx, |v, cx| {
+                            v.workspace.as_ref().unwrap().update(cx, |ws, cx| {
+                                ws.restore_baseline_voice_id().unwrap();
+                                cx.notify();
+                            });
+                            cx.notify();
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, w, cx| send_key_no_simulated_ime(w, "ctrl-f", cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                assert!(
+                    view.read_with(cx, |v, _| v.voice_icons_tab.is_voice_overlay_open()),
+                    "Ctrl+F must open voice overlay"
+                );
+                main_win
+                    .update(cx, |_, w, cx| {
+                        view.update(cx, |v, cx| {
+                            v.voice_search_input.update(cx, |s, cx| {
+                                s.replace_text_in_range(None, "syn_voice_015", w, cx);
+                            });
+                            v.open_sheet_from_bytes(
+                                "aud153-b.html".to_owned(),
+                                make_tab6_html(r#""voiceId": "syn_voice_020","#),
+                                w,
+                                cx,
+                            )
+                            .expect("open aud153-b sheet");
+                            cx.notify();
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, w, cx| send_key_no_simulated_ime(w, "alt-6", cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, w, cx| send_key_no_simulated_ime(w, "ctrl-f", cx))
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                assert!(
+                    view.read_with(cx, |v, _| v.voice_icons_tab.is_voice_overlay_open()),
+                    "Ctrl+F must open voice overlay"
+                );
+                let (vis5, q5, len5, sel5) = view.read_with(cx, |v, cx| {
+                    (
+                        v.voice_search_input.read(cx).value().to_string(),
+                        v.voice_icons_tab.overlay.query.clone(),
+                        v.voice_icons_tab.overlay.results.len(),
+                        v.voice_icons_tab.overlay.selected_voice_id.clone(),
+                    )
+                });
+                assert_eq!(
+                    vis5, "",
+                    "AUD-153 case5: visible input must reset after sheet switch"
+                );
+                assert_eq!(q5, "");
+                assert_eq!(len5, 100);
+                assert_eq!(sel5.as_deref(), Some("syn_voice_020"));
 
                 done_flag.store(true, Ordering::SeqCst);
                 cx.update(|cx| cx.quit());

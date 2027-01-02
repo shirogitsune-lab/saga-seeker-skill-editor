@@ -384,6 +384,13 @@ pub struct RemovedSubIconBackup {
     meta: SubIconHistoryMeta,
 }
 
+impl RemovedSubIconBackup {
+    /// Returns the session-local `sub_icon_uid` of the backed-up additional icon (`AUD-151`).
+    pub fn sub_icon_uid(&self) -> u64 {
+        self.meta.sub_icon_uid
+    }
+}
+
 /// Thin SHA-256 helper reusing `sheet-app`'s existing `sha2` dependency (no new crates).
 pub fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
     use sha2::Digest;
@@ -2695,6 +2702,17 @@ impl Session {
         if !baseline.is_section_editable(sheet_core::SectionName::SubIcons) {
             return Err(AppError::Core(CoreError::SectionReadOnly(
                 sheet_core::SectionName::SubIcons,
+            )));
+        }
+        if backup.meta.sub_icon_uid != 0
+            && self
+                .current
+                .sub_icon_meta
+                .iter()
+                .any(|m| m.sub_icon_uid == backup.meta.sub_icon_uid)
+        {
+            return Err(AppError::Core(CoreError::InvalidEdit(
+                "復元対象の追加アイコンは既に存在するため復元できません。".to_owned(),
             )));
         }
         if self.current.semantic.sub_icons.len() >= MAX_ADDITIONAL_ICONS {

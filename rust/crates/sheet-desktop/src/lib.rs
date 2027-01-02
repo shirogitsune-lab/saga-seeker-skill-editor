@@ -2138,7 +2138,7 @@ impl MainWindow {
         let voice_search_sub = cx.subscribe_in(
             &voice_search_input,
             window,
-            |this, input, ev: &InputEvent, _, cx| match ev {
+            |this, input, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Change => {
                     if this.syncing_inputs {
                         return;
@@ -2156,12 +2156,8 @@ impl MainWindow {
                     }
                     if this.voice_icons_tab.is_voice_overlay_open()
                         && !this.is_any_input_composing(cx)
-                        && let Some(ws) = &this.workspace
                     {
-                        ws.update(cx, |w, cx| {
-                            let _ = this.voice_icons_tab.confirm_voice_overlay(w);
-                            cx.notify();
-                        });
+                        let _ = this.confirm_voice_overlay_in_window(window, cx);
                         cx.notify();
                     }
                 }
@@ -2175,6 +2171,13 @@ impl MainWindow {
                     composing || this.voice_search_input.read(cx).is_composing(),
                 );
                 if composing {
+                    if this.voice_icons_tab.has_active_confirm() {
+                        let _ = this.voice_icons_tab.cancel_delete_confirm();
+                        this.voice_icons_tab.set_feedback(
+                            crate::theme::StatusTone::Warning,
+                            "IME 変換開始のため削除確認をキャンセルしました。",
+                        );
+                    }
                     if this.ime_sub_icon_label_target.is_none()
                         && let Some(uid) = this.voice_icons_tab.selected_sub_icon_uid()
                     {
@@ -2202,15 +2205,20 @@ impl MainWindow {
         let sub_icon_label_sub = cx.subscribe_in(
             &sub_icon_label_input,
             window,
-            |this, input, ev: &InputEvent, _, cx| {
+            |this, input, ev: &InputEvent, window, cx| {
                 if let InputEvent::Change = ev {
                     if this.syncing_inputs {
                         return;
                     }
                     let val = input.read(cx).value().to_string();
-                    if let Some(ws) = &this.workspace {
-                        this.voice_icons_tab
-                            .set_selected_label_draft(ws.read(cx), val);
+                    if let Some(ws) = &this.workspace
+                        && this
+                            .voice_icons_tab
+                            .set_selected_label_draft(ws.read(cx), val)
+                            .is_err()
+                        && !input.read(cx).is_composing()
+                    {
+                        this.sync_sub_icon_detail_inputs(window, cx);
                     }
                     cx.notify();
                 }
@@ -2366,6 +2374,7 @@ impl MainWindow {
         self.skill_tab.reset_view_state();
         self.memory_tab.reset_view_state();
         self.memory_confirm_return_focus = None;
+        let voice_overlay_was_open = self.voice_icons_tab.is_voice_overlay_open();
         self.voice_icons_tab.on_sheet_switched_or_closed();
         self.syncing_inputs = true;
         self.personality_search_input
@@ -2408,6 +2417,9 @@ impl MainWindow {
         self.workspace_sub = Some(ws_sub);
         self.open_error = None;
         self.sync_inputs_from_workspace(window, cx);
+        if voice_overlay_was_open {
+            window.focus(&self.focus_handle, cx);
+        }
         cx.notify();
     }
 
@@ -3962,12 +3974,7 @@ impl Render for MainWindow {
                         cx.notify();
                     }
                     TabId::VoiceAndSubIcons => {
-                        if let Some(ws) = &this.workspace
-                            && this.voice_icons_tab.open_voice_overlay(ws.read(cx))
-                        {
-                            let fh = this.voice_search_input.read(cx).focus_handle(cx);
-                            window.focus(&fh, cx);
-                        }
+                        let _ = this.open_voice_overlay_in_window(window, cx);
                         cx.notify();
                     }
                     _ => {}

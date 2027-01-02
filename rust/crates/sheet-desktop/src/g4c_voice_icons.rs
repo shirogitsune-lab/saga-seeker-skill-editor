@@ -789,7 +789,7 @@ impl VoiceIconsTabState {
     /// Called on opening a different sheet or closing the sheet: clears cache, overlay, confirms,
     /// backups, and uncommitted buffers completely.
     pub fn on_sheet_switched_or_closed(&mut self) {
-        self.overlay.close_cancel();
+        self.overlay = VoiceSearchOverlayState::default();
         self.selected_sub_icon_uid = None;
         self.uncommitted_labels.clear();
         self.confirm_delete = None;
@@ -818,6 +818,15 @@ impl VoiceIconsTabState {
 
         let summaries = ws.sub_icon_slot_summaries();
         let live_uids: HashSet<u64> = summaries.iter().map(|s| s.sub_icon_uid).collect();
+
+        // Invalidate unsaved delete backup if Undo or another operation revived its UID (AUD-151).
+        if self
+            .last_removed_backup
+            .as_ref()
+            .is_some_and(|b| b.sub_icon_uid() != 0 && live_uids.contains(&b.sub_icon_uid()))
+        {
+            self.last_removed_backup = None;
+        }
 
         // Drop clean buffers whose UID disappeared or changed committed text; keep dirty buffers
         // strictly bound to their own UID (if UID still exists).
@@ -1064,15 +1073,22 @@ impl VoiceIconsTabState {
         self.select_sub_icon_index(ws, next)
     }
 
-    pub fn set_selected_label_draft(&mut self, ws: &SheetWorkspace, text: impl Into<String>) {
-        if self.overlay.open || self.confirm_delete.is_some() {
-            return;
+    pub fn set_selected_label_draft(
+        &mut self,
+        ws: &SheetWorkspace,
+        text: impl Into<String>,
+    ) -> Result<(), String> {
+        if self.overlay.open {
+            return Err("ボイス検索中は用途を編集できません。".to_owned());
+        }
+        if self.confirm_delete.is_some() {
+            return Err("削除確認中は用途を編集できません。".to_owned());
         }
         let Some(pos) = self.selected_sub_icon_index(ws) else {
-            return;
+            return Ok(());
         };
         let Some(summary) = ws.sub_icon_slot_summary(pos) else {
-            return;
+            return Ok(());
         };
         let next_text = text.into();
         if next_text == summary.label {
@@ -1087,6 +1103,7 @@ impl VoiceIconsTabState {
                 },
             );
         }
+        Ok(())
     }
 
     /// Commits the selected icon's uncommitted label using strict 20 UTF-16 / non-blank checks.
@@ -1286,6 +1303,17 @@ impl VoiceIconsTabState {
         let Some(backup) = self.last_removed_backup.clone() else {
             return Err("復元できる削除控えはありません。".to_owned());
         };
+        if backup.sub_icon_uid() != 0
+            && ws
+                .sub_icon_slot_summaries()
+                .iter()
+                .any(|s| s.sub_icon_uid == backup.sub_icon_uid())
+        {
+            self.last_removed_backup = None;
+            let msg = "追加アイコンを復元できません: 復元対象の追加アイコンは既に存在するため復元できません。".to_owned();
+            self.set_feedback(StatusTone::Warning, msg.clone());
+            return Err(msg);
+        }
         match ws.restore_removed_sub_icon(backup) {
             Ok(pos) => {
                 self.last_removed_backup = None;
@@ -1611,7 +1639,7 @@ mod tests {
 
         // Dirty draft on icon 0 survives unrelated edit (name change), reorder, and select switch.
         tab.select_sub_icon_index(&ws, 0);
-        tab.set_selected_label_draft(&ws, "未反映メモ");
+        tab.set_selected_label_draft(&ws, "未反映メモ").unwrap();
         ws.edit_name("別区画編集").unwrap();
         tab.reconcile_with_workspace(&ws);
         assert!(tab.has_gui_uncommitted_changes());
@@ -1628,12 +1656,13 @@ mod tests {
         assert!(tab.begin_delete_selected(&ws).is_err());
 
         // Strict 20 UTF-16 rejection preserves uncommitted input.
-        tab.set_selected_label_draft(&ws, "😀😀😀😀😀😀😀😀😀😀a");
+        tab.set_selected_label_draft(&ws, "😀😀😀😀😀😀😀😀😀😀a")
+            .unwrap();
         assert!(tab.apply_selected_label(&mut ws).is_err());
         assert_eq!(tab.active_label_text(&ws), "😀😀😀😀😀😀😀😀😀😀a");
 
         // Valid label commits cleanly, clearing dirty buffer; Undo restores legacy blank label.
-        tab.set_selected_label_draft(&ws, "笑顔");
+        tab.set_selected_label_draft(&ws, "笑顔").unwrap();
         tab.apply_selected_label(&mut ws).unwrap();
         assert!(!tab.has_gui_uncommitted_changes());
         assert!(tab.check_undo_for_uncommitted(&ws).is_ok());
@@ -1687,7 +1716,9 @@ mod tests {
         let mut tab_sp = VoiceIconsTabState::new(None);
         tab_sp.reconcile_with_workspace(&ws_sp);
         tab_sp.select_sub_icon_index(&ws_sp, 0);
-        tab_sp.set_selected_label_draft(&ws_sp, "喜<怒>&哀");
+        tab_sp
+            .set_selected_label_draft(&ws_sp, "喜<怒>&哀")
+            .unwrap();
         tab_sp.apply_selected_label(&mut ws_sp).unwrap();
         let out_sp = String::from_utf8(ws_sp.render_draft_bytes().unwrap()).unwrap();
         assert!(out_sp.contains(r#""outerKeep":"OUT_OK""#));
@@ -1834,7 +1865,7 @@ mod tests {
         tab_vro.reconcile_with_workspace(&ws_vro);
         assert!(!tab_vro.voice_display_model(&ws_vro).choose_enabled);
         tab_vro.select_sub_icon_index(&ws_vro, 0);
-        tab_vro.set_selected_label_draft(&ws_vro, "変更可");
+        tab_vro.set_selected_label_draft(&ws_vro, "変更可").unwrap();
         tab_vro.apply_selected_label(&mut ws_vro).unwrap();
 
         let sub_ro = r#""voiceId": "syn_voice_001", "subIcons": "bad","#;
@@ -1860,11 +1891,93 @@ mod tests {
         let mut tab_cross = VoiceIconsTabState::new(Some(synth_catalog_100()));
         tab_cross.reconcile_with_workspace(&ws_cross);
         tab_cross.select_sub_icon_index(&ws_cross, 0);
-        tab_cross.set_selected_label_draft(&ws_cross, "新ラベル");
+        tab_cross
+            .set_selected_label_draft(&ws_cross, "新ラベル")
+            .unwrap();
         tab_cross.apply_selected_label(&mut ws_cross).unwrap();
         let out = String::from_utf8(ws_cross.render_draft_bytes().unwrap()).unwrap();
         assert!(out.contains("冒険者"));
         assert!(out.contains("新ラベル"));
         assert!(out.contains(SAMPLE_WEBP_1));
+    }
+
+    #[test]
+    fn aud_151_gui_backup_invalidated_on_undo_and_double_restore_rejected() {
+        let extras = format!(
+            r#""subIcons": [{{"label":"同一A","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_1}"}},"meta":"A"}},{{"label":"同一B","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_1}"}},"meta":"B"}},{{"label":"別C","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_2}"}},"meta":"C"}}],"#
+        );
+        // 1. Undo + reconcile clears backup when deleted UID reappears.
+        let mut ws = SheetWorkspace::open_bytes(
+            "gui151.html",
+            base_html_with(&extras),
+            ProcessSaveGate::new(),
+        )
+        .unwrap();
+        let mut tab = VoiceIconsTabState::new(Some(synth_catalog_100()));
+        tab.reconcile_with_workspace(&ws);
+        let uid_a = ws.sub_icon_slot_summaries()[0].sub_icon_uid;
+        tab.select_sub_icon_index(&ws, 0);
+        tab.begin_delete_selected(&ws).unwrap();
+        tab.confirm_delete_selected(&mut ws).unwrap();
+        assert!(tab.has_removed_backup());
+        assert!(ws.undo().unwrap());
+        tab.reconcile_with_workspace(&ws);
+        assert!(
+            !tab.has_removed_backup(),
+            "backup must be cleared once Undo revives sub_icon_uid {uid_a}"
+        );
+        let gen_before = ws.generation();
+        let sel_before = tab.selected_sub_icon_uid();
+        assert!(tab.restore_last_removed_icon(&mut ws).is_err());
+        assert_eq!(ws.generation(), gen_before);
+        assert_eq!(tab.selected_sub_icon_uid(), sel_before);
+
+        // 2. Direct restore call after Undo (before reconcile) still rejects, clears backup, and preserves state.
+        let mut ws2 = SheetWorkspace::open_bytes(
+            "gui151b.html",
+            base_html_with(&extras),
+            ProcessSaveGate::new(),
+        )
+        .unwrap();
+        let mut tab2 = VoiceIconsTabState::new(Some(synth_catalog_100()));
+        tab2.reconcile_with_workspace(&ws2);
+        tab2.select_sub_icon_index(&ws2, 0);
+        tab2.begin_delete_selected(&ws2).unwrap();
+        tab2.confirm_delete_selected(&mut ws2).unwrap();
+        assert!(tab2.has_removed_backup());
+        assert!(ws2.undo().unwrap());
+        let gen2 = ws2.generation();
+        let sel2 = tab2.selected_sub_icon_uid();
+        let summaries2 = ws2.sub_icon_slot_summaries();
+        assert!(tab2.restore_last_removed_icon(&mut ws2).is_err());
+        assert!(!tab2.has_removed_backup());
+        assert_eq!(ws2.generation(), gen2);
+        assert_eq!(tab2.selected_sub_icon_uid(), sel2);
+        assert_eq!(ws2.sub_icon_slot_summaries(), summaries2);
+
+        // 3. Reordering remaining icons does NOT prematurely invalidate backup while UID is absent.
+        let mut ws3 = SheetWorkspace::open_bytes(
+            "gui151c.html",
+            base_html_with(&extras),
+            ProcessSaveGate::new(),
+        )
+        .unwrap();
+        let mut tab3 = VoiceIconsTabState::new(Some(synth_catalog_100()));
+        tab3.reconcile_with_workspace(&ws3);
+        let uid3_a = ws3.sub_icon_slot_summaries()[0].sub_icon_uid;
+        tab3.select_sub_icon_index(&ws3, 0);
+        tab3.begin_delete_selected(&ws3).unwrap();
+        tab3.confirm_delete_selected(&mut ws3).unwrap();
+        assert!(tab3.has_removed_backup());
+        ws3.reorder_sub_icons(vec![1, 0]).unwrap();
+        tab3.reconcile_with_workspace(&ws3);
+        assert!(
+            tab3.has_removed_backup(),
+            "backup stays valid while deleted UID {uid3_a} is still absent"
+        );
+        let pos = tab3.restore_last_removed_icon(&mut ws3).unwrap();
+        assert_eq!(pos, 0);
+        assert!(!tab3.has_removed_backup());
+        assert_eq!(ws3.sub_icon_slot_summaries()[0].sub_icon_uid, uid3_a);
     }
 }

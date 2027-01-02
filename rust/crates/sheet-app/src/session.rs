@@ -20,11 +20,13 @@ use crate::identity::{
 };
 use crate::ops::{SaveOps, SaveStage};
 use crate::session_g4a::{
-    MemoryHistoryMeta, SubIconHistoryMeta, emit_memory_recovery_lines,
+    MemoryHistoryMeta, MemoryReplayTarget, SubIconHistoryMeta, emit_memory_recovery_lines,
     emit_sub_icon_recovery_lines, emit_voice_recovery_lines, parse_memory_recovery_lines,
-    parse_sub_icons_recovery_lines, parse_voice_recovery_lines, rebuild_memories_draft,
+    parse_sub_icons_recovery_lines, parse_voice_recovery_lines, patch_memory_raw_json_field,
+    patch_memory_raw_json_tags, patch_memory_raw_json_to_match, rebuild_memories_draft,
     rebuild_sub_icons_draft, replay_memories_into_draft, replay_sub_icons_into_draft,
-    replay_voice_into_draft, snapshot_memory_meta, snapshot_sub_icon_meta,
+    replay_voice_into_draft, sanitize_raw_object_to_arc_str, snapshot_memory_meta,
+    snapshot_sub_icon_meta,
 };
 use crate::session_skills::{
     PendingSkillBackup, SkillHistoryMeta, SkillOpKind, emit_skill_recovery_lines,
@@ -853,6 +855,7 @@ impl Session {
 
         emit_memory_recovery_lines(
             &mut lines,
+            baseline,
             &self.current.semantic.memories,
             &self.current.memory_meta,
         );
@@ -1045,8 +1048,7 @@ impl Session {
             });
         }
 
-        let (parsed_memories, parsed_memory_sources) =
-            parse_memory_recovery_lines(&mut kv, baseline)?;
+        let parsed_memories = parse_memory_recovery_lines(&mut kv, baseline)?;
         let parsed_voice = parse_voice_recovery_lines(&mut kv, baseline)?;
         let parsed_sub_icons = parse_sub_icons_recovery_lines(&mut kv, baseline)?;
 
@@ -1127,10 +1129,14 @@ impl Session {
         replay_memories_into_draft(
             baseline,
             &mut draft,
-            &parsed_memories,
-            &parsed_memory_sources,
+            &MemoryReplayTarget {
+                records: &parsed_memories.records,
+                sources: &parsed_memories.sources,
+                raw_objects: &parsed_memories.raw_objects,
+                html_preservations: &parsed_memories.html_preservations,
+            },
         )?;
-        staged_semantic.memories = parsed_memories;
+        staged_semantic.memories = parsed_memories.records;
 
         if let Some((target_voice, target_empty_kind)) = parsed_voice {
             replay_voice_into_draft(baseline, &mut draft, &target_voice, target_empty_kind)?;
@@ -1228,9 +1234,13 @@ impl Session {
             next_origin_uid = next_origin_uid.saturating_add(1);
             u
         };
-        let staged_memory_meta: Vec<MemoryHistoryMeta> = parsed_memory_sources
+        let staged_memory_meta: Vec<MemoryHistoryMeta> = parsed_memories
+            .sources
             .into_iter()
-            .map(|src| {
+            .zip(parsed_memories.raw_objects)
+            .zip(parsed_memories.html_preservations)
+            .enumerate()
+            .map(|(idx, ((src, parsed_raw), parsed_html))| {
                 let uid = match src.and_then(|si| self.baseline_memory_uids.get(si)) {
                     Some(&u) => u,
                     None => alloc_mem_uid(),
@@ -1239,10 +1249,28 @@ impl Session {
                     Some(&u) => u,
                     None => alloc_origin_uid(),
                 };
+                let (raw_object_json, html_preservation) = if let Some(si) = src {
+                    let raw = baseline.memory_raw_object_json(si).and_then(|b| {
+                        patch_memory_raw_json_to_match(
+                            b,
+                            &baseline.memories()[si].record,
+                            &staged_semantic.memories[idx],
+                        )
+                    });
+                    let html = baseline
+                        .memory_html_preservation(si)
+                        .map(Arc::new)
+                        .or(parsed_html);
+                    (raw, html)
+                } else {
+                    (parsed_raw, parsed_html)
+                };
                 MemoryHistoryMeta {
                     source_index: src,
                     memory_uid: uid,
                     origin_uid,
+                    raw_object_json,
+                    html_preservation,
                 }
             })
             .collect();
@@ -1267,16 +1295,20 @@ impl Session {
                             None => alloc_icon_uid(),
                         };
                         let raw_object_json = if let Some(si) = src {
-                            baseline.sub_icon_raw_object_json(si).and_then(|b| {
-                                let target_lbl = &staged_semantic.sub_icons[idx].label;
-                                if target_lbl != &baseline.sub_icons()[si].label {
-                                    patch_sub_icon_label_in_object(b, target_lbl)
-                                        .ok()
-                                        .and_then(|p| String::from_utf8(p).ok())
-                                } else {
-                                    std::str::from_utf8(b).ok().map(str::to_owned)
-                                }
-                            })
+                            baseline
+                                .sub_icon_raw_object_json(si)
+                                .and_then(|b| sheet_core::sanitize_json_object_for_script(b).ok())
+                                .and_then(|sanitized| {
+                                    let target_lbl = &staged_semantic.sub_icons[idx].label;
+                                    if target_lbl != &baseline.sub_icons()[si].label {
+                                        patch_sub_icon_label_in_object(&sanitized, target_lbl)
+                                            .ok()
+                                            .and_then(|p| String::from_utf8(p).ok())
+                                    } else {
+                                        String::from_utf8(sanitized).ok()
+                                    }
+                                })
+                                .map(|s| Arc::from(s.as_str()))
                         } else {
                             parsed_raw
                         };
@@ -2007,7 +2039,13 @@ impl Session {
             return Ok(());
         }
         if let Some(rec) = next.semantic.memories.get_mut(pos) {
-            rec.set_field_value(field, value);
+            rec.set_field_value(field, value.clone());
+        }
+        if let Some(meta) = next.memory_meta.get_mut(pos)
+            && let Some(raw) = meta.raw_object_json.as_ref()
+            && let Some(patched) = patch_memory_raw_json_field(raw, field, &value)
+        {
+            meta.raw_object_json = Some(patched);
         }
         self.commit_edit(next);
         Ok(())
@@ -2038,7 +2076,13 @@ impl Session {
             return Ok(());
         }
         if let Some(rec) = next.semantic.memories.get_mut(pos) {
-            rec.tags = tags;
+            rec.tags = tags.clone();
+        }
+        if let Some(meta) = next.memory_meta.get_mut(pos)
+            && let Some(raw) = meta.raw_object_json.as_ref()
+            && let Some(patched) = patch_memory_raw_json_tags(raw, &tags)
+        {
+            meta.raw_object_json = Some(patched);
         }
         self.commit_edit(next);
         Ok(())
@@ -2058,6 +2102,8 @@ impl Session {
             source_index: None,
             memory_uid,
             origin_uid,
+            raw_object_json: None,
+            html_preservation: None,
         });
         self.commit_edit(next);
         Ok(pos)
@@ -2082,6 +2128,8 @@ impl Session {
                 source_index: None,
                 memory_uid,
                 origin_uid,
+                raw_object_json: None,
+                html_preservation: None,
             });
         }
         self.commit_edit(next);
@@ -2120,6 +2168,8 @@ impl Session {
         if let Some(meta) = next.memory_meta.get_mut(pos) {
             meta.source_index = None;
             meta.origin_uid = new_origin_uid;
+            meta.raw_object_json = None;
+            meta.html_preservation = None;
         }
         self.commit_edit(next);
         Ok(())
@@ -2138,6 +2188,8 @@ impl Session {
         if let Some(meta) = next.memory_meta.get_mut(pos) {
             meta.source_index = None;
             meta.origin_uid = new_origin_uid;
+            meta.raw_object_json = None;
+            meta.html_preservation = None;
         }
         self.commit_edit(next);
         Ok(())
@@ -2203,8 +2255,7 @@ impl Session {
                     .unwrap_or_else(&mut alloc_icon_uid);
                 let raw_object_json = baseline
                     .sub_icon_raw_object_json(src_idx)
-                    .and_then(|b| std::str::from_utf8(b).ok())
-                    .map(str::to_owned);
+                    .and_then(sanitize_raw_object_to_arc_str);
                 next_meta.push(SubIconHistoryMeta {
                     source_index: Some(src_idx),
                     sub_icon_uid: uid,
@@ -2266,7 +2317,7 @@ impl Session {
             && let Ok(patched) = patch_sub_icon_label_in_object(raw_obj.as_bytes(), &label)
             && let Ok(patched_str) = String::from_utf8(patched)
         {
-            meta.raw_object_json = Some(patched_str);
+            meta.raw_object_json = Some(Arc::from(patched_str.as_str()));
         }
         self.commit_edit(next);
         Ok(())

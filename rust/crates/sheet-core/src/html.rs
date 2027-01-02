@@ -415,6 +415,103 @@ fn find_matching_close_tag(
     )))
 }
 
+/// Parses start-tag attributes in original source order with HTML entity decoding (`AUD-143`).
+pub(crate) fn parse_start_tag_attrs_ordered(raw_tag: &[u8]) -> Vec<(String, String)> {
+    let mut i = 0usize;
+    if raw_tag.get(i) != Some(&b'<') {
+        return Vec::new();
+    }
+    i += 1;
+    if raw_tag.get(i) == Some(&b'/') {
+        return Vec::new();
+    }
+    while let Some(&b) = raw_tag.get(i) {
+        if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b':' {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    let mut attrs = Vec::new();
+    while i < raw_tag.len() {
+        while matches!(raw_tag.get(i), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+            i += 1;
+        }
+        match raw_tag.get(i) {
+            Some(b'>') | None => break,
+            Some(b'/') => {
+                if raw_tag.get(i + 1) == Some(&b'>') {
+                    break;
+                }
+                i += 1;
+            }
+            _ => {
+                let attr_start = i;
+                while let Some(&b) = raw_tag.get(i) {
+                    if matches!(b, b'=' | b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n') {
+                        break;
+                    }
+                    i += 1;
+                }
+                if i == attr_start {
+                    i += 1;
+                    continue;
+                }
+                let Ok(attr_name_raw) = std::str::from_utf8(&raw_tag[attr_start..i]) else {
+                    break;
+                };
+                let attr_name = attr_name_raw.to_ascii_lowercase();
+                while matches!(raw_tag.get(i), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+                    i += 1;
+                }
+                let attr_val = if raw_tag.get(i) == Some(&b'=') {
+                    i += 1;
+                    while matches!(raw_tag.get(i), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+                        i += 1;
+                    }
+                    match raw_tag.get(i) {
+                        Some(&q @ (b'"' | b'\'')) => {
+                            i += 1;
+                            let vstart = i;
+                            while let Some(&b) = raw_tag.get(i) {
+                                if b == q {
+                                    break;
+                                }
+                                i += 1;
+                            }
+                            let vend = i;
+                            if raw_tag.get(i) == Some(&q) {
+                                i += 1;
+                            }
+                            let Ok(s) = std::str::from_utf8(&raw_tag[vstart..vend]) else {
+                                break;
+                            };
+                            unescape_html(s)
+                        }
+                        _ => {
+                            let vstart = i;
+                            while let Some(&b) = raw_tag.get(i) {
+                                if matches!(b, b'>' | b' ' | b'\t' | b'\r' | b'\n') {
+                                    break;
+                                }
+                                i += 1;
+                            }
+                            let Ok(s) = std::str::from_utf8(&raw_tag[vstart..i]) else {
+                                break;
+                            };
+                            unescape_html(s)
+                        }
+                    }
+                } else {
+                    String::new()
+                };
+                attrs.push((attr_name, attr_val));
+            }
+        }
+    }
+    attrs
+}
+
 type ParsedTag = (String, bool, bool, usize, HashMap<String, String>);
 
 fn parse_tag(raw: &[u8], start: usize) -> Option<ParsedTag> {

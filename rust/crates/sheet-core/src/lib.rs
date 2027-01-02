@@ -52,7 +52,9 @@ pub use crate::markdown::{
     render_draft_ai_markdown_v2,
 };
 pub use crate::models::{
-    IconInfo, MemoryEntry, MemoryField, MemoryRecord, MemoryTagEncoding, PersonalityEntry,
+    IconInfo, MAX_MEMORY_EXTRA_ATTR_NAME_BYTES, MAX_MEMORY_EXTRA_ATTR_VALUE_BYTES,
+    MAX_MEMORY_EXTRA_ATTRS, MAX_RAW_MEMORY_OBJECT_JSON_BYTES, MemoryEntry, MemoryField,
+    MemoryHtmlPreservation, MemoryRecord, MemoryTagEncoding, PersonalityEntry,
     PersonalityKeywordRecord, SkillClassification, SkillEntry, SkillKind, StatusField, StatusRank,
     SubIconInfo, VoiceEmptyKind, VoiceState, classify_skill, next_unused_sk_id,
 };
@@ -61,12 +63,13 @@ pub use crate::new_sheet::{
     create_blank_sheet_html, create_blank_sheet_html_with_name_reading,
     create_sheet_html_from_markdown_plan,
 };
-pub use crate::patch::patch_sub_icon_label_in_object;
+pub use crate::patch::{patch_memory_json_object, patch_sub_icon_label_in_object};
 pub use crate::sheet::{
     CharacterSheet, CharacterSheetDraft, DiagnosticBaseline, MAX_HTML_BYTES, MAX_MEMORIES,
     NameReadingState, OriginalBytes, ProfileField, RenderedSheet, SectionDiagnostic, SectionName,
     Severity, VerificationReport, load_character_sheet, render_and_verify,
-    validate_raw_sub_icon_object_json,
+    sanitize_json_object_for_script, validate_memory_html_preservation,
+    validate_raw_memory_object_json, validate_raw_sub_icon_object_json,
 };
 pub use crate::span::{ByteSpan, PatchOp, PatchPlan, PatchResult};
 

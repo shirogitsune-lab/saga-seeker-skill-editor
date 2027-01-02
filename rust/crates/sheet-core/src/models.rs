@@ -365,6 +365,22 @@ impl MemoryRecord {
     }
 }
 
+/// Maximum raw JSON object size retained for memory recovery/Undo preservation (`AUD-143`).
+pub const MAX_RAW_MEMORY_OBJECT_JSON_BYTES: usize = 256 * 1024;
+/// Maximum number of unknown HTML attributes preserved per memory `<li>` (`AUD-143`).
+pub const MAX_MEMORY_EXTRA_ATTRS: usize = 32;
+/// Maximum byte length of a preserved memory HTML attribute name (`AUD-143`).
+pub const MAX_MEMORY_EXTRA_ATTR_NAME_BYTES: usize = 128;
+/// Maximum byte length of a preserved memory HTML attribute value (`AUD-143`).
+pub const MAX_MEMORY_EXTRA_ATTR_VALUE_BYTES: usize = 8 * 1024;
+
+/// Preserved HTML `data-memory-tags` encoding and validated unknown `<li>` attributes (`AUD-143`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryHtmlPreservation {
+    pub tag_encoding: MemoryTagEncoding,
+    pub extra_attrs: Vec<(String, String)>,
+}
+
 /// Parsed memory entry (indices 0..6 have `html_li_span: Some(...)`; 6+ are JSON-only).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoryEntry {

@@ -12,7 +12,8 @@ use crate::escape::{
     replace_double_quoted_attr,
 };
 use crate::models::{
-    MemoryField, MemoryRecord, MemoryTagEncoding, PersonalityKeywordRecord, SubIconInfo,
+    MemoryField, MemoryHtmlPreservation, MemoryRecord, MemoryTagEncoding, PersonalityKeywordRecord,
+    SubIconInfo,
 };
 use crate::span::ByteSpan;
 
@@ -263,12 +264,20 @@ pub fn build_patched_memory_li(
     Ok(out)
 }
 
-/// Builds a canonical `<li>` element for a memory promoted into display slots 0..6 or newly created.
-pub fn build_new_memory_li(record: &MemoryRecord) -> Vec<u8> {
+/// Builds a safe memory `<li>` element restoring original ADR 0012 tag encoding and escaped
+/// validated unknown attributes without inserting raw HTML (`AUD-143`).
+pub fn build_preserved_memory_li(
+    record: &MemoryRecord,
+    html_pres: Option<&MemoryHtmlPreservation>,
+) -> Vec<u8> {
     if record.is_placeholder {
         return b"<li>&nbsp;</li>".to_vec();
     }
-    let tags_json = encode_compact_json_string_array_for_attr(&record.tags);
+    let tag_encoding = html_pres.map_or(MemoryTagEncoding::Json, |p| p.tag_encoding);
+    let tags_encoded = match tag_encoding {
+        MemoryTagEncoding::Pipe => record.tags.join("|"),
+        MemoryTagEncoding::Json => encode_compact_json_string_array_for_attr(&record.tags),
+    };
     let mut out = Vec::new();
     out.extend_from_slice(b"<li data-memory-id=\"");
     out.extend_from_slice(&encode_html_attr(&record.id));
@@ -283,8 +292,18 @@ pub fn build_new_memory_li(record: &MemoryRecord) -> Vec<u8> {
     out.extend_from_slice(b"\" data-memory-outcome=\"");
     out.extend_from_slice(&encode_html_attr(&record.outcome));
     out.extend_from_slice(b"\" data-memory-tags=\"");
-    out.extend_from_slice(&encode_html_attr(&tags_json));
-    out.extend_from_slice(b"\">");
+    out.extend_from_slice(&encode_html_attr(&tags_encoded));
+    out.push(b'"');
+    if let Some(pres) = html_pres {
+        for (name, val) in &pres.extra_attrs {
+            out.push(b' ');
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(b"=\"");
+            out.extend_from_slice(&encode_html_attr(val));
+            out.push(b'"');
+        }
+    }
+    out.push(b'>');
     out.extend_from_slice(&encode_html_text(&record.title));
     out.extend_from_slice(b"</li>");
     out

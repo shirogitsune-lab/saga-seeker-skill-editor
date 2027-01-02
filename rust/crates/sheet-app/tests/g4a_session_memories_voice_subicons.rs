@@ -1176,3 +1176,743 @@ fn aud_142_recovery_reference_integrity_and_semantic_output_parity() {
     let rep_reloaded = load_character_sheet(rep_sess.render_draft_bytes().unwrap()).unwrap();
     assert_eq!(rep_reloaded.sub_icons()[0].data_uri, SAMPLE_WEBP_URI_2);
 }
+
+fn sheet_with_unknown_memory_a_and_j() -> Vec<u8> {
+    let mut s = String::from_utf8(sheet_with_unknown_memory_a_and_extras()).unwrap();
+    s = s.replace(
+        r#"{"id":"mem-7","title":"記憶7","summary":"s7","location":"l7","intent":"i7","outcome":"o7","tags":[],"isPlaceholder":false}"#,
+        r#"{"id":"mem-7","title":"記憶7","summary":"s7","location":"l7","intent":"i7","outcome":"o7","tags":[],"isPlaceholder":false,"customKeep":"KEEP_J"}"#,
+    );
+    s.into_bytes()
+}
+
+fn sheet_with_sub_icon_fragment(sub_icons_json_frag: Option<&str>) -> Vec<u8> {
+    let mut s = String::from_utf8(blank_html()).unwrap();
+    if let Some(frag) = sub_icons_json_frag {
+        s = s.replace("\"icon\": {", &format!("{frag},\n      \"icon\": {{"));
+    }
+    s.into_bytes()
+}
+
+#[test]
+fn aud_143_deleted_and_saved_memory_preserves_unknown_json_html_and_tag_encoding() {
+    let dir = unique_temp_dir("aud-143");
+    let iso_dir = dir.join("isolated");
+    std::fs::create_dir_all(&iso_dir).unwrap();
+    let raw = sheet_with_unknown_memory_a_and_j();
+
+    // (a) Delete mem-A -> save1 -> Undo -> save2 & isolated recovery onto save1 (original deleted) -> save3
+    {
+        let base_path = dir.join("base-a.html");
+        std::fs::write(&base_path, &raw).unwrap();
+        let mut sess =
+            Session::open_file(&base_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        sess.remove_memory(0).unwrap();
+        let save1 = dir.join("save1-a.html");
+        let b1 = save_to(&mut sess, &save1);
+        assert!(
+            !String::from_utf8(b1.clone()).unwrap().contains("KEEP_A"),
+            "save1 must not contain deleted KEEP_A"
+        );
+
+        assert!(sess.undo().unwrap(), "undo delete mem-A");
+        let cp_payload = sess.export_recovery_payload();
+        let save2 = dir.join("save2-a.html");
+        let b2 = save_to(&mut sess, &save2);
+        let txt2 = String::from_utf8(b2.clone()).unwrap();
+        assert!(
+            txt2.contains(r#""customKeep":"KEEP_A""#),
+            "save2 must restore unknown JSON attr KEEP_A"
+        );
+        assert!(
+            txt2.contains(r#"data-extra="HTML_A""#),
+            "save2 must restore unknown HTML attr HTML_A"
+        );
+        assert!(
+            txt2.contains(r#"data-memory-tags="t1|t2""#),
+            "save2 must preserve ADR 0012 pipe tag encoding"
+        );
+        let r2 = load_character_sheet(b2).unwrap();
+        assert_eq!(r2.memories()[0].record.id, "mem-A");
+        assert_eq!(r2.memories()[0].record.tags, vec!["t1", "t2"]);
+
+        let iso_save1 = iso_dir.join("save1-a.html");
+        std::fs::copy(&save1, &iso_save1).unwrap();
+        std::fs::remove_file(&base_path).unwrap();
+        let mut rec =
+            Session::open_file(&iso_save1, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        rec.apply_recovery_payload(&cp_payload)
+            .expect("apply recovery onto save1 without base.html");
+        let save3 = iso_dir.join("save3-a.html");
+        let b3 = save_to(&mut rec, &save3);
+        let txt3 = String::from_utf8(b3).unwrap();
+        assert!(
+            txt3.contains(r#""customKeep":"KEEP_A""#),
+            "save3 must restore KEEP_A"
+        );
+        assert!(
+            txt3.contains(r#"data-extra="HTML_A""#),
+            "save3 must restore HTML_A"
+        );
+        assert!(
+            txt3.contains(r#"data-memory-tags="t1|t2""#),
+            "save3 must preserve pipe tag encoding"
+        );
+    }
+
+    // (b) Normal -> placeholder -> save -> Undo -> save & recovery
+    {
+        let base_path = dir.join("base-b.html");
+        std::fs::write(&base_path, &raw).unwrap();
+        let mut sess =
+            Session::open_file(&base_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        sess.replace_memory_with_placeholder(0).unwrap();
+        let save1 = dir.join("save1-b.html");
+        let b1 = save_to(&mut sess, &save1);
+        assert!(sess.undo().unwrap());
+        let cp = sess.export_recovery_payload();
+        let b2 = save_to(&mut sess, &dir.join("save2-b.html"));
+        let txt2 = String::from_utf8(b2).unwrap();
+        assert!(
+            txt2.contains(r#""customKeep":"KEEP_A""#)
+                && txt2.contains(r#"data-extra="HTML_A""#)
+                && txt2.contains(r#"data-memory-tags="t1|t2""#),
+            "b/save2 must restore KEEP_A, HTML_A, pipe tags"
+        );
+        let mut rec = Session::open_bytes("save1-b.html", b1, ProcessSaveGate::new()).unwrap();
+        rec.apply_recovery_payload(&cp).unwrap();
+        let rtxt = String::from_utf8(rec.render_draft_bytes().unwrap()).unwrap();
+        assert!(
+            rtxt.contains(r#""customKeep":"KEEP_A""#)
+                && rtxt.contains(r#"data-extra="HTML_A""#)
+                && rtxt.contains(r#"data-memory-tags="t1|t2""#),
+            "b/rec must restore KEEP_A, HTML_A, pipe tags"
+        );
+    }
+
+    // (c) Normal mem-A -> placeholder -> mem-B (identical body/tags) -> save_b -> 2x Undo -> save & recovery -> 2x Redo -> save
+    {
+        let base_path = dir.join("base-c.html");
+        std::fs::write(&base_path, &raw).unwrap();
+        let mut sess =
+            Session::open_file(&base_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        sess.replace_memory_with_placeholder(0).unwrap();
+        sess.convert_placeholder_to_normal(0, "mem-B").unwrap();
+        sess.edit_memory_field(0, MemoryField::Title, "旧タイトル")
+            .unwrap();
+        sess.edit_memory_field(0, MemoryField::Summary, "旧要約")
+            .unwrap();
+        sess.edit_memory_field(0, MemoryField::Location, "旧場所")
+            .unwrap();
+        sess.edit_memory_field(0, MemoryField::Intent, "旧意図")
+            .unwrap();
+        sess.edit_memory_field(0, MemoryField::Outcome, "旧結果")
+            .unwrap();
+        sess.set_memory_tags(0, vec!["t1".to_owned(), "t2".to_owned()])
+            .unwrap();
+
+        let save_b = dir.join("save-b-c.html");
+        let bb = save_to(&mut sess, &save_b);
+        let btxt = String::from_utf8(bb.clone()).unwrap();
+        assert!(!btxt.contains("KEEP_A"), "mem-B must NOT inherit KEEP_A");
+        assert!(
+            !btxt.contains(r#"data-extra="HTML_A""#),
+            "mem-B must NOT inherit HTML_A"
+        );
+
+        while sess.memories()[0].id != "mem-A" {
+            assert!(sess.undo().unwrap());
+        }
+        let cp_a = sess.export_recovery_payload();
+        let ba = save_to(&mut sess, &dir.join("save-a-c.html"));
+        let atxt = String::from_utf8(ba).unwrap();
+        assert!(
+            atxt.contains(r#""customKeep":"KEEP_A""#)
+                && atxt.contains(r#"data-extra="HTML_A""#)
+                && atxt.contains(r#"data-memory-tags="t1|t2""#),
+            "c/undo to mem-A must restore KEEP_A, HTML_A, pipe tags"
+        );
+        let mut rec = Session::open_bytes("save-b-c.html", bb, ProcessSaveGate::new()).unwrap();
+        rec.apply_recovery_payload(&cp_a).unwrap();
+        let rtxt = String::from_utf8(rec.render_draft_bytes().unwrap()).unwrap();
+        assert!(
+            rtxt.contains(r#""customKeep":"KEEP_A""#)
+                && rtxt.contains(r#"data-extra="HTML_A""#)
+                && rtxt.contains(r#"data-memory-tags="t1|t2""#),
+            "c/rec to mem-A must restore KEEP_A, HTML_A, pipe tags"
+        );
+
+        while sess.redo().unwrap() {}
+        let br = save_to(&mut sess, &dir.join("save-redo-c.html"));
+        let redotxt = String::from_utf8(br).unwrap();
+        assert_eq!(sess.memories()[0].id, "mem-B");
+        assert!(
+            !redotxt.contains("KEEP_A"),
+            "redo mem-B must NOT get KEEP_A"
+        );
+        assert!(
+            !redotxt.contains(r#"data-extra="HTML_A""#),
+            "redo mem-B must NOT get HTML_A"
+        );
+    }
+
+    // (d) 6<->7 boundary: move mem-A to index 7 -> save -> Undo -> save & recovery; delete mem-7 (KEEP_J) -> save -> Undo -> save & recovery
+    {
+        let base_path = dir.join("base-d.html");
+        std::fs::write(&base_path, &raw).unwrap();
+        let mut sess =
+            Session::open_file(&base_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        sess.move_memory(0, 7).unwrap();
+        let b_moved = save_to(&mut sess, &dir.join("save-moved-d.html"));
+        let mtxt = String::from_utf8(b_moved.clone()).unwrap();
+        assert!(mtxt.contains(r#""customKeep":"KEEP_A""#));
+        assert!(!mtxt.contains(r#"data-extra="HTML_A""#));
+
+        assert!(sess.undo().unwrap());
+        let cp_back = sess.export_recovery_payload();
+        let b_back = save_to(&mut sess, &dir.join("save-back-d.html"));
+        let back_txt = String::from_utf8(b_back).unwrap();
+        assert!(
+            back_txt.contains(r#""customKeep":"KEEP_A""#)
+                && back_txt.contains(r#"data-extra="HTML_A""#)
+                && back_txt.contains(r#"data-memory-tags="t1|t2""#),
+            "d/undo 6<->7 move must restore KEEP_A, HTML_A, pipe tags"
+        );
+        let mut rec =
+            Session::open_bytes("save-moved-d.html", b_moved, ProcessSaveGate::new()).unwrap();
+        rec.apply_recovery_payload(&cp_back).unwrap();
+        let rtxt = String::from_utf8(rec.render_draft_bytes().unwrap()).unwrap();
+        assert!(
+            rtxt.contains(r#""customKeep":"KEEP_A""#)
+                && rtxt.contains(r#"data-extra="HTML_A""#)
+                && rtxt.contains(r#"data-memory-tags="t1|t2""#),
+            "d/rec 6<->7 move must restore KEEP_A, HTML_A, pipe tags"
+        );
+
+        sess.remove_memory(7).unwrap();
+        let b_del_j = save_to(&mut sess, &dir.join("save-del-j.html"));
+        assert!(
+            !String::from_utf8(b_del_j.clone())
+                .unwrap()
+                .contains("KEEP_J")
+        );
+        assert!(sess.undo().unwrap());
+        let cp_j = sess.export_recovery_payload();
+        let b_res_j = save_to(&mut sess, &dir.join("save-res-j.html"));
+        assert!(
+            String::from_utf8(b_res_j)
+                .unwrap()
+                .contains(r#""customKeep":"KEEP_J""#),
+            "d/undo delete JSON-only mem-7 must restore KEEP_J"
+        );
+        let mut rec_j =
+            Session::open_bytes("save-del-j.html", b_del_j, ProcessSaveGate::new()).unwrap();
+        rec_j.apply_recovery_payload(&cp_j).unwrap();
+        assert!(
+            String::from_utf8(rec_j.render_draft_bytes().unwrap())
+                .unwrap()
+                .contains(r#""customKeep":"KEEP_J""#),
+            "d/rec delete JSON-only mem-7 must restore KEEP_J"
+        );
+    }
+
+    // (e) Security & bounds negative checks for memory raw_object_json / extra_attrs (AUD-143)
+    {
+        let base_path = dir.join("base-sec.html");
+        std::fs::write(&base_path, &raw).unwrap();
+        let mut sess =
+            Session::open_file(&base_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        sess.remove_memory(0).unwrap();
+        let save1_bytes = save_to(&mut sess, &dir.join("save1-sec.html"));
+        assert!(sess.undo().unwrap());
+        let valid_cp = sess.export_recovery_payload();
+        assert!(valid_cp.contains("memory.0.raw_object_json="));
+        assert!(valid_cp.contains("memory.0.tag_encoding=pipe"));
+
+        let mut guard = Session::open_bytes(
+            "save1-sec.html",
+            save1_bytes.clone(),
+            ProcessSaveGate::new(),
+        )
+        .unwrap();
+        guard.edit_name("保護名").unwrap();
+        let g0 = guard.generation();
+        let d0 = guard.dirty();
+
+        let replace_line = |payload: &str, prefix: &str, new_line: &str| -> String {
+            payload
+                .lines()
+                .map(|l| {
+                    if l.starts_with(prefix) {
+                        new_line.to_owned()
+                    } else {
+                        l.to_owned()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        let raw_script = format!(
+            "memory.0.raw_object_json={}",
+            json_quote(
+                r#"{"id":"mem-A","title":"旧タイトル","summary":"旧要約","location":"旧場所","intent":"旧意図","outcome":"旧結果","tags":["t1","t2"],"isPlaceholder":false,"x":"<script>"}"#
+            )
+        );
+        let dup_key_raw = format!(
+            "memory.0.raw_object_json={}",
+            json_quote(
+                r#"{"id":"mem-A","id":"mem-A","title":"旧タイトル","summary":"旧要約","location":"旧場所","intent":"旧意図","outcome":"旧結果","tags":["t1","t2"],"isPlaceholder":false}"#
+            )
+        );
+        let mismatch_raw = format!(
+            "memory.0.raw_object_json={}",
+            json_quote(
+                r#"{"id":"mem-A","title":"改ざん","summary":"旧要約","location":"旧場所","intent":"旧意図","outcome":"旧結果","tags":["t1","t2"],"isPlaceholder":false}"#
+            )
+        );
+        let big_pad = "a".repeat(260 * 1024);
+        let oversize_raw = format!(
+            "memory.0.raw_object_json={}",
+            json_quote(&format!(
+                r#"{{"id":"mem-A","title":"旧タイトル","summary":"旧要約","location":"旧場所","intent":"旧意図","outcome":"旧結果","tags":["t1","t2"],"isPlaceholder":false,"pad":"{big_pad}"}}"#
+            ))
+        );
+        let neg_raw_cases = [
+            (
+                "raw_script",
+                replace_line(&valid_cp, "memory.0.raw_object_json=", &raw_script),
+            ),
+            (
+                "dup_key",
+                replace_line(&valid_cp, "memory.0.raw_object_json=", &dup_key_raw),
+            ),
+            (
+                "field_mismatch",
+                replace_line(&valid_cp, "memory.0.raw_object_json=", &mismatch_raw),
+            ),
+            (
+                "oversize_256k",
+                replace_line(&valid_cp, "memory.0.raw_object_json=", &oversize_raw),
+            ),
+            (
+                "raw_on_existing_source",
+                format!(
+                    "{}\nmemory.1.raw_object_json={}",
+                    valid_cp,
+                    json_quote(
+                        r#"{"id":"mem-1","title":"記憶1","summary":"s1","location":"l1","intent":"i1","outcome":"o1","tags":[],"isPlaceholder":false}"#
+                    )
+                ),
+            ),
+            (
+                "unsafe_onclick",
+                replace_line(
+                    &valid_cp,
+                    "memory.0.extra_attr.0.name=",
+                    r#"memory.0.extra_attr.0.name="onclick""#,
+                ),
+            ),
+            (
+                "reserved_data_memory_id",
+                replace_line(
+                    &valid_cp,
+                    "memory.0.extra_attr.0.name=",
+                    r#"memory.0.extra_attr.0.name="data-memory-id""#,
+                ),
+            ),
+            (
+                "invalid_attr_space",
+                replace_line(
+                    &valid_cp,
+                    "memory.0.extra_attr.0.name=",
+                    r#"memory.0.extra_attr.0.name="a b""#,
+                ),
+            ),
+            (
+                "extra_attrs_over_32",
+                replace_line(
+                    &valid_cp,
+                    "memory.0.extra_attrs.count=",
+                    "memory.0.extra_attrs.count=33",
+                ),
+            ),
+            (
+                "dup_extra_attr_name",
+                format!(
+                    "{}\nmemory.0.extra_attr.1.name=\"data-extra\"\nmemory.0.extra_attr.1.value=\"dup\"",
+                    replace_line(
+                        &valid_cp,
+                        "memory.0.extra_attrs.count=",
+                        "memory.0.extra_attrs.count=2"
+                    )
+                ),
+            ),
+        ];
+        for (lbl, bad) in neg_raw_cases {
+            assert!(
+                guard.apply_recovery_payload(&bad).is_err(),
+                "aud_143/{lbl}: must reject invalid payload atomically"
+            );
+            assert_eq!(guard.generation(), g0, "aud_143/{lbl}: gen mutated");
+            assert_eq!(guard.dirty(), d0, "aud_143/{lbl}: dirty mutated");
+            assert_eq!(
+                guard.name_value(),
+                Some("保護名"),
+                "aud_143/{lbl}: name mutated"
+            );
+        }
+
+        // Safe extra attr value containing HTML-special chars MUST be escaped in emitted HTML.
+        let special_val = "\"<script>&'";
+        let escaped_cp = replace_line(
+            &valid_cp,
+            "memory.0.extra_attr.0.value=",
+            &format!("memory.0.extra_attr.0.value={}", json_quote(special_val)),
+        );
+        let mut ok_rec =
+            Session::open_bytes("save1-sec.html", save1_bytes, ProcessSaveGate::new()).unwrap();
+        ok_rec.apply_recovery_payload(&escaped_cp).unwrap();
+        let out_html = String::from_utf8(ok_rec.render_draft_bytes().unwrap()).unwrap();
+        assert!(
+            out_html.contains("data-extra=\"&quot;&lt;script&gt;&amp;&#x27;\""),
+            "safe extra attr value must be HTML-attr escaped"
+        );
+        assert!(
+            !out_html.contains("data-extra=\"\"<script>"),
+            "raw HTML injection must never appear"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn aud_144_sub_icon_character_compatibility_and_script_safe_preservation() {
+    let dir = unique_temp_dir("aud-144");
+    let emoji10 = "😀".repeat(10); // 10 chars, 20 UTF-16
+    let emoji11 = "😀".repeat(11); // 11 chars, 22 UTF-16 (loadable by chars().count()<=20)
+
+    let cases: [(&str, String, &str, Option<&str>); 6] = [
+        (
+            "raw-amp-and-lt-gt",
+            format!(
+                r#""subIcons": [{{"label":"喜び&驚き","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_URI}"}},"note":"A&B<tag>C>D"}}]"#
+            ),
+            "喜び&驚き",
+            Some("A&B<tag>C>D"),
+        ),
+        (
+            "json-escaped",
+            format!(
+                r#""subIcons": [{{"label":"喜\u0026\"\\驚","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_URI}"}},"note":"x\u0026y"}}]"#
+            ),
+            "喜&\"\\驚",
+            Some("x&y"),
+        ),
+        (
+            "empty-label",
+            format!(
+                r#""subIcons": [{{"label":"","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_URI}"}},"meta":"E"}}]"#
+            ),
+            "",
+            Some("E"),
+        ),
+        (
+            "ws-label",
+            format!(
+                r#""subIcons": [{{"label":"   ","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_URI}"}},"meta":"WS"}}]"#
+            ),
+            "   ",
+            Some("WS"),
+        ),
+        (
+            "emoji11-loadable",
+            format!(
+                r#""subIcons": [{{"label":"{emoji11}","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_URI}"}},"meta":"E11"}}]"#
+            ),
+            &emoji11,
+            Some("E11"),
+        ),
+        (
+            "emoji10-boundary",
+            format!(
+                r#""subIcons": [{{"label":"{emoji10}","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_URI}"}},"meta":"E10"}}]"#
+            ),
+            &emoji10,
+            Some("E10"),
+        ),
+    ];
+
+    for (name, frag, expected_label, expected_note) in cases {
+        let raw = sheet_with_sub_icon_fragment(Some(&frag));
+        let base_path = dir.join(format!("base-{name}.html"));
+        std::fs::write(&base_path, &raw).unwrap();
+        let mut sess =
+            Session::open_file(&base_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        assert_eq!(
+            sess.sub_icons()[0].label,
+            expected_label,
+            "{name}: initial load must succeed"
+        );
+
+        sess.remove_sub_icon(0).unwrap();
+        let save1 = dir.join(format!("save1-{name}.html"));
+        let b1 = save_to(&mut sess, &save1);
+        assert!(sess.undo().unwrap(), "{name}: undo after delete");
+        let cp = sess.export_recovery_payload();
+        let b2 = save_to(&mut sess, &dir.join(format!("save2-{name}.html")));
+        let r2 = load_character_sheet(b2.clone()).unwrap();
+        assert_eq!(r2.sub_icons().len(), 1, "{name}: save2 count");
+        assert_eq!(
+            r2.sub_icons()[0].label,
+            expected_label,
+            "{name}: save2 label"
+        );
+        let script2_slice = String::from_utf8(b2).unwrap();
+        let s_start = script2_slice
+            .find("<script id=\"character-sheet-data\"")
+            .unwrap();
+        let s_end = script2_slice[s_start..].find("</script>").unwrap() + s_start;
+        let json2 = &script2_slice[s_start..s_end];
+        assert!(
+            !json2.contains("喜び&驚き") && !json2.contains("A&B<tag>C>D"),
+            "{name}: emitted script JSON must escape raw <, >, &"
+        );
+        if let Some(note) = expected_note {
+            let escaped_note =
+                String::from_utf8(sheet_core::encode_script_safe_json_string(note)).unwrap();
+            assert!(
+                json2.contains(&escaped_note),
+                "{name}: save2 must preserve script-safe unknown attr {escaped_note} (got {json2})"
+            );
+        }
+
+        let mut rec =
+            Session::open_bytes(format!("save1-{name}.html"), b1, ProcessSaveGate::new()).unwrap();
+        rec.apply_recovery_payload(&cp)
+            .unwrap_or_else(|e| panic!("{name}: recovery failed: {e}"));
+        let r3 = load_character_sheet(rec.render_draft_bytes().unwrap()).unwrap();
+        assert_eq!(r3.sub_icons()[0].label, expected_label, "{name}: rec label");
+    }
+
+    // Negative security checks on recovery `sub_icon.0.raw_object_json` (AUD-144).
+    {
+        let raw_valid = sheet_with_sub_icon_fragment(Some(&format!(
+            r#""subIcons": [{{"label":"笑顔","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_URI}"}},"meta":"S"}}]"#
+        )));
+        let base_p = dir.join("base-sec-144.html");
+        std::fs::write(&base_p, &raw_valid).unwrap();
+        let mut s = Session::open_file(&base_p, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        s.remove_sub_icon(0).unwrap();
+        let b1 = save_to(&mut s, &dir.join("save1-sec-144.html"));
+        assert!(s.undo().unwrap());
+        let valid_cp = s.export_recovery_payload();
+        let mut g = Session::open_bytes("save1-sec-144.html", b1, ProcessSaveGate::new()).unwrap();
+        g.edit_name("保護名144").unwrap();
+        let g0 = g.generation();
+        let d0 = g.dirty();
+        for (lbl, bad_json) in [
+            ("invalid_json", "{not-json".to_owned()),
+            (
+                "dup_key",
+                format!(
+                    r#"{{"label":"笑顔","label":"笑顔","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_URI}"}}}}"#
+                ),
+            ),
+            (
+                "uri_mismatch",
+                format!(
+                    r#"{{"label":"笑顔","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_URI_2}"}}}}"#
+                ),
+            ),
+            (
+                "raw_script_close",
+                format!(
+                    r#"{{"label":"笑顔","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_URI}","x":"</script>"}}}}"#
+                ),
+            ),
+        ] {
+            let mutated = valid_cp
+                .lines()
+                .map(|l| {
+                    if l.starts_with("sub_icon.0.raw_object_json=") {
+                        format!("sub_icon.0.raw_object_json={}", json_quote(&bad_json))
+                    } else {
+                        l.to_owned()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(
+                g.apply_recovery_payload(&mutated).is_err(),
+                "aud_144/{lbl}: must reject invalid raw_object_json"
+            );
+            assert_eq!(g.generation(), g0, "aud_144/{lbl}: gen mutated");
+            assert_eq!(g.dirty(), d0, "aud_144/{lbl}: dirty mutated");
+            assert_eq!(g.name_value(), Some("保護名144"));
+        }
+    }
+
+    // New/edited inputs keep strict 20 UTF-16 & non-blank rules.
+    let mut sess = Session::open_bytes("new.html", blank_html(), ProcessSaveGate::new()).unwrap();
+    assert!(
+        sess.add_sub_icon(SubIconInfo {
+            label: "喜び&驚き".to_owned(),
+            data_uri: SAMPLE_WEBP_URI.to_owned(),
+        })
+        .is_ok()
+    );
+    assert!(
+        sess.add_sub_icon(SubIconInfo {
+            label: emoji10.clone(),
+            data_uri: SAMPLE_WEBP_URI.to_owned(),
+        })
+        .is_ok()
+    );
+    for bad_lbl in ["", "   ", emoji11.as_str(), &format!("{emoji10}a")] {
+        assert!(
+            sess.add_sub_icon(SubIconInfo {
+                label: bad_lbl.to_owned(),
+                data_uri: SAMPLE_WEBP_URI.to_owned(),
+            })
+            .is_err(),
+            "new add_sub_icon must reject invalid label {bad_lbl:?}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn aud_145_empty_sub_icons_array_vs_absent_key_roundtrip() {
+    let dir = unique_temp_dir("aud-145");
+    let one_icon_frag = format!(
+        r#""subIcons": [{{"label":"笑顔","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_URI}"}}}}]"#
+    );
+    let cases = [
+        ("absent", None, false, 0usize),
+        ("empty-array", Some(r#""subIcons": []"#), true, 0usize),
+        ("one-icon", Some(one_icon_frag.as_str()), true, 1usize),
+    ];
+
+    for (label, frag, expected_has_key, expected_len) in cases {
+        let raw = sheet_with_sub_icon_fragment(frag);
+        let base_path = dir.join(format!("base-{label}.html"));
+        std::fs::write(&base_path, &raw).unwrap();
+
+        // 1. Unchanged save preserves exact key existence & bytes.
+        {
+            let mut sess =
+                Session::open_file(&base_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+            let b0 = save_to(&mut sess, &dir.join(format!("unchanged-{label}.html")));
+            assert_eq!(b0, raw, "{label}: unchanged save byte-for-byte");
+            let r0 = load_character_sheet(b0).unwrap();
+            assert_eq!(
+                r0.has_sub_icons_key(),
+                expected_has_key,
+                "{label}: unchanged has_key"
+            );
+            assert_eq!(r0.sub_icons().len(), expected_len, "{label}: unchanged len");
+        }
+
+        // 2. add_sub_icon -> save1 -> Undo -> recovery -> save2 -> Redo -> save3
+        {
+            let mut sess =
+                Session::open_file(&base_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+            sess.add_sub_icon(SubIconInfo {
+                label: "追加".to_owned(),
+                data_uri: SAMPLE_WEBP_URI_2.to_owned(),
+            })
+            .unwrap();
+            let save1 = dir.join(format!("add-save1-{label}.html"));
+            let b1 = save_to(&mut sess, &save1);
+            assert_eq!(
+                load_character_sheet(b1.clone()).unwrap().sub_icons().len(),
+                expected_len + 1
+            );
+
+            assert!(sess.undo().unwrap(), "{label}/add: undo");
+            assert!(sess.dirty(), "{label}/add: dirty after undo");
+            assert_eq!(
+                sess.has_sub_icons_key(),
+                expected_has_key,
+                "{label}/add: Session::has_sub_icons_key after undo"
+            );
+            let cp = sess.export_recovery_payload();
+            let b2 = save_to(&mut sess, &dir.join(format!("add-save2-{label}.html")));
+            let r2 = load_character_sheet(b2).unwrap();
+            assert_eq!(
+                r2.has_sub_icons_key(),
+                expected_has_key,
+                "{label}/add: save2 after undo must preserve has_sub_icons_key={expected_has_key}"
+            );
+            assert_eq!(r2.sub_icons().len(), expected_len);
+            assert!(!sess.dirty());
+
+            let mut rec = Session::open_bytes(
+                format!("add-save1-{label}.html"),
+                b1,
+                ProcessSaveGate::new(),
+            )
+            .unwrap();
+            rec.apply_recovery_payload(&cp)
+                .unwrap_or_else(|e| panic!("{label}/add: recovery failed: {e}"));
+            assert_eq!(
+                rec.has_sub_icons_key(),
+                expected_has_key,
+                "{label}/add: recovered Session::has_sub_icons_key"
+            );
+            let rrec = load_character_sheet(rec.render_draft_bytes().unwrap()).unwrap();
+            assert_eq!(
+                rrec.has_sub_icons_key(),
+                expected_has_key,
+                "{label}/add: recovery must preserve has_sub_icons_key={expected_has_key}"
+            );
+            assert_eq!(rrec.sub_icons().len(), expected_len);
+
+            assert!(sess.redo().unwrap(), "{label}/add: redo");
+            let b3 = save_to(&mut sess, &dir.join(format!("add-save3-{label}.html")));
+            assert_eq!(
+                load_character_sheet(b3).unwrap().sub_icons().len(),
+                expected_len + 1
+            );
+        }
+
+        // 3. Explicit delete-all (`remove_sub_icon` or `set_sub_icons(vec![])`) -> save -> Undo -> save
+        if expected_len == 1 {
+            let mut sess =
+                Session::open_file(&base_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+            sess.remove_sub_icon(0).unwrap();
+            let b1 = save_to(&mut sess, &dir.join(format!("del-save1-{label}.html")));
+            assert!(!load_character_sheet(b1).unwrap().has_sub_icons_key());
+            assert!(sess.undo().unwrap());
+            let b2 = save_to(&mut sess, &dir.join(format!("del-save2-{label}.html")));
+            let r2 = load_character_sheet(b2).unwrap();
+            assert!(r2.has_sub_icons_key());
+            assert_eq!(r2.sub_icons().len(), 1);
+        } else if expected_has_key {
+            let mut sess =
+                Session::open_file(&base_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+            let gen0 = sess.generation();
+            sess.set_sub_icons(Vec::new()).unwrap();
+            assert!(
+                sess.dirty(),
+                "empty-array: explicit set_sub_icons([]) must remove key"
+            );
+            assert!(sess.generation() > gen0);
+            let b1 = save_to(&mut sess, &dir.join("del-save1-empty.html"));
+            assert!(!load_character_sheet(b1).unwrap().has_sub_icons_key());
+            assert!(sess.undo().unwrap());
+            let b2 = save_to(&mut sess, &dir.join("del-save2-empty.html"));
+            let r2 = load_character_sheet(b2).unwrap();
+            assert!(
+                r2.has_sub_icons_key(),
+                "empty-array: undo explicit delete-all must restore empty array key"
+            );
+            assert!(r2.sub_icons().is_empty());
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

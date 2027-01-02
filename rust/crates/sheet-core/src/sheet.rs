@@ -16,19 +16,21 @@ use crate::escape::{
 };
 use crate::html::{
     ElementSpan, find_direct_lis, find_unique_descendant_by_attrs, find_unique_element_by_id,
-    find_unique_script_json, find_unique_start_tag_by_id,
+    find_unique_script_json, find_unique_start_tag_by_id, parse_start_tag_attrs_ordered,
 };
 use crate::image_check::{
     MAX_ADDITIONAL_ICONS, validate_additional_icon_label, validate_webp_data_uri,
 };
 use crate::json::{JsonKind, JsonNode, JsonObject, parse_json};
 use crate::models::{
-    IconInfo, MemoryEntry, MemoryField, MemoryRecord, MemoryTagEncoding, PersonalityEntry,
+    IconInfo, MAX_MEMORY_EXTRA_ATTR_NAME_BYTES, MAX_MEMORY_EXTRA_ATTR_VALUE_BYTES,
+    MAX_MEMORY_EXTRA_ATTRS, MAX_RAW_MEMORY_OBJECT_JSON_BYTES, MemoryEntry, MemoryField,
+    MemoryHtmlPreservation, MemoryRecord, MemoryTagEncoding, PersonalityEntry,
     PersonalityKeywordRecord, SkillEntry, SkillKind, StatusField, StatusRank, SubIconInfo,
     VoiceEmptyKind, VoiceState, classify_skill, duplicate_skill_ids, next_unused_sk_id,
 };
 use crate::patch::{
-    build_new_memory_li, build_new_skill_li, build_patched_memory_li, build_patched_skill_li,
+    build_new_skill_li, build_patched_memory_li, build_patched_skill_li, build_preserved_memory_li,
     encode_memory_json, encode_original_skill_json, encode_personality_json,
     encode_single_sub_icon_json, encode_skill_json, is_attr_free_li, json_member_insertion_patch,
     json_member_removal_spans, patch_memory_json_object, patch_sub_icon_label_in_object,
@@ -387,6 +389,36 @@ impl CharacterSheet {
         &self.memories
     }
 
+    /// Returns the original raw JSON bytes for `memories[index]`, preserving unknown keys (`AUD-143`).
+    pub fn memory_raw_object_json(&self, index: usize) -> Option<&[u8]> {
+        self.memories
+            .get(index)
+            .and_then(|entry| entry.json_object_span.slice(self.raw.as_bytes()).ok())
+    }
+
+    /// Extracts ADR 0012 tag encoding and safe unknown HTML attributes for a normal memory `<li>` (`AUD-143`).
+    pub fn memory_html_preservation(&self, index: usize) -> Option<MemoryHtmlPreservation> {
+        let entry = self.memories.get(index)?;
+        if entry.record.is_placeholder {
+            return None;
+        }
+        let li_span = entry.html_li_span?;
+        let tag_encoding = entry.tag_encoding?;
+        let li_bytes = li_span.slice(self.raw.as_bytes()).ok()?;
+        let extra_attrs: Vec<(String, String)> = parse_start_tag_attrs_ordered(li_bytes)
+            .into_iter()
+            .filter(|(name, val)| {
+                is_safe_memory_extra_attr_name(name)
+                    && val.len() <= MAX_MEMORY_EXTRA_ATTR_VALUE_BYTES
+            })
+            .take(MAX_MEMORY_EXTRA_ATTRS)
+            .collect();
+        Some(MemoryHtmlPreservation {
+            tag_encoding,
+            extra_attrs,
+        })
+    }
+
     pub fn voice_state(&self) -> &VoiceState {
         &self.voice_state
     }
@@ -635,6 +667,12 @@ enum MemoryDraftItem {
         source_index: usize,
         field_edits: BTreeMap<MemoryField, String>,
         tags_edit: Option<Vec<String>>,
+        html_preservation: Option<MemoryHtmlPreservation>,
+    },
+    PreservedRaw {
+        raw_object_json: Vec<u8>,
+        record: MemoryRecord,
+        html_preservation: Option<MemoryHtmlPreservation>,
     },
     New(MemoryRecord),
 }
@@ -646,6 +684,7 @@ impl MemoryDraftItem {
                 source_index,
                 field_edits,
                 tags_edit,
+                ..
             } => {
                 let mut rec = baseline.memories()[*source_index].record.clone();
                 for (&field, val) in field_edits {
@@ -656,6 +695,7 @@ impl MemoryDraftItem {
                 }
                 rec
             }
+            Self::PreservedRaw { record, .. } => record.clone(),
             Self::New(rec) => rec.clone(),
         }
     }
@@ -665,6 +705,7 @@ impl MemoryDraftItem {
             Self::Existing { source_index, .. } => {
                 baseline.memories()[*source_index].record.is_placeholder
             }
+            Self::PreservedRaw { record, .. } => record.is_placeholder,
             Self::New(rec) => rec.is_placeholder,
         }
     }
@@ -672,6 +713,7 @@ impl MemoryDraftItem {
     fn id<'a>(&'a self, baseline: &'a CharacterSheet) -> &'a str {
         match self {
             Self::Existing { source_index, .. } => &baseline.memories()[*source_index].record.id,
+            Self::PreservedRaw { record, .. } => &record.id,
             Self::New(rec) => &rec.id,
         }
     }
@@ -697,6 +739,13 @@ enum SubIconDraftItem {
     New(SubIconInfo),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SubIconsEdit {
+    RemoveKey,
+    EmptyArray,
+    Items(Vec<SubIconDraftItem>),
+}
+
 /// Sparse edit intent relative to a [`CharacterSheet`] baseline across supported sections.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CharacterSheetDraft {
@@ -709,7 +758,7 @@ pub struct CharacterSheetDraft {
     personality_slots: Option<Vec<PersonalityKeywordRecord>>,
     memory_items: Option<Vec<MemoryDraftItem>>,
     voice_edit: Option<VoiceEdit>,
-    sub_icons_items: Option<Vec<SubIconDraftItem>>,
+    sub_icons_edit: Option<SubIconsEdit>,
 }
 
 impl CharacterSheetDraft {
@@ -1687,6 +1736,7 @@ impl CharacterSheetDraft {
                     source_index: i,
                     field_edits: BTreeMap::new(),
                     tags_edit: None,
+                    html_preservation: None,
                 })
                 .collect()
         }))
@@ -1706,6 +1756,7 @@ impl CharacterSheetDraft {
                     source_index,
                     field_edits,
                     tags_edit,
+                    ..
                 } if *source_index == pos && field_edits.is_empty() && tags_edit.is_none()
             )
         });
@@ -1744,6 +1795,19 @@ impl CharacterSheetDraft {
                     field_edits.insert(field, value);
                 }
             }
+            MemoryDraftItem::PreservedRaw {
+                raw_object_json,
+                record,
+                ..
+            } => {
+                if record.field_value(field) != value.as_str() {
+                    let mut field_edits = BTreeMap::new();
+                    field_edits.insert(field, value.clone());
+                    *raw_object_json =
+                        patch_memory_json_object(raw_object_json, &field_edits, None)?;
+                    record.set_field_value(field, value);
+                }
+            }
             MemoryDraftItem::New(rec) => {
                 rec.set_field_value(field, value);
             }
@@ -1778,6 +1842,17 @@ impl CharacterSheetDraft {
                     *tags_edit = None;
                 } else {
                     *tags_edit = Some(tags);
+                }
+            }
+            MemoryDraftItem::PreservedRaw {
+                raw_object_json,
+                record,
+                ..
+            } => {
+                if record.tags != tags {
+                    *raw_object_json =
+                        patch_memory_json_object(raw_object_json, &BTreeMap::new(), Some(&tags))?;
+                    record.tags = tags;
                 }
             }
             MemoryDraftItem::New(rec) => {
@@ -1834,6 +1909,115 @@ impl CharacterSheetDraft {
         }
         items.push(MemoryDraftItem::New(MemoryRecord::new_normal(memory_id)));
         Ok(items.len() - 1)
+    }
+
+    /// Appends a validated memory object preserving unknown JSON keys, ADR 0012 tag encoding,
+    /// and validated unknown HTML attributes (`AUD-143`).
+    ///
+    /// Performs all validation and optional field/tag patching BEFORE mutating draft state (`AUD-112`).
+    pub fn add_preserved_memory(
+        &mut self,
+        baseline: &CharacterSheet,
+        raw_object_json: Vec<u8>,
+        target_record: MemoryRecord,
+        html_preservation: Option<MemoryHtmlPreservation>,
+    ) -> Result<usize, CoreError> {
+        if baseline.whole_sheet_read_only() {
+            return Err(CoreError::WholeSheetReadOnly);
+        }
+        if !baseline.is_section_editable(SectionName::Memories) {
+            return Err(CoreError::SectionReadOnly(SectionName::Memories));
+        }
+        if self.memory_count(baseline) >= MAX_MEMORIES {
+            return Err(CoreError::InvalidEdit(format!(
+                "cannot add memory beyond {MAX_MEMORIES}-item limit"
+            )));
+        }
+        if let Some(ref pres) = html_preservation {
+            validate_memory_html_preservation(pres)?;
+        }
+        let parsed = validate_raw_memory_object_json(&raw_object_json)?;
+        if parsed.is_placeholder != target_record.is_placeholder
+            || (!target_record.is_placeholder && parsed.id != target_record.id)
+        {
+            return Err(CoreError::InvalidEdit(
+                "preserved memory raw JSON does not match target id/placeholder".to_owned(),
+            ));
+        }
+        if !target_record.is_placeholder {
+            let duplicate = if let Some(items) = &self.memory_items {
+                items
+                    .iter()
+                    .any(|it| !it.is_placeholder(baseline) && it.id(baseline) == target_record.id)
+            } else {
+                baseline
+                    .memories()
+                    .iter()
+                    .any(|e| !e.record.is_placeholder && e.record.id == target_record.id)
+            };
+            if duplicate {
+                return Err(CoreError::InvalidEdit(format!(
+                    "duplicate memory id {}",
+                    target_record.id
+                )));
+            }
+        }
+        let mut field_edits = BTreeMap::new();
+        for field in [
+            MemoryField::Title,
+            MemoryField::Summary,
+            MemoryField::Location,
+            MemoryField::Intent,
+            MemoryField::Outcome,
+        ] {
+            if parsed.field_value(field) != target_record.field_value(field) {
+                field_edits.insert(field, target_record.field_value(field).to_owned());
+            }
+        }
+        let tags_edit =
+            (parsed.tags != target_record.tags).then_some(target_record.tags.as_slice());
+        let final_raw = if !field_edits.is_empty() || tags_edit.is_some() {
+            patch_memory_json_object(&raw_object_json, &field_edits, tags_edit)?
+        } else {
+            raw_object_json
+        };
+        let items = self.ensure_memory_items(baseline)?;
+        items.push(MemoryDraftItem::PreservedRaw {
+            raw_object_json: final_raw,
+            record: target_record,
+            html_preservation,
+        });
+        Ok(items.len() - 1)
+    }
+
+    /// Attaches validated HTML tag encoding / unknown attributes to a memory draft item (`AUD-143`).
+    pub fn set_memory_html_preservation(
+        &mut self,
+        baseline: &CharacterSheet,
+        pos: usize,
+        html_preservation: Option<MemoryHtmlPreservation>,
+    ) -> Result<(), CoreError> {
+        if let Some(ref pres) = html_preservation {
+            validate_memory_html_preservation(pres)?;
+        }
+        let items = self.ensure_memory_items(baseline)?;
+        let item = items
+            .get_mut(pos)
+            .ok_or_else(|| CoreError::InvalidEdit(format!("memory index {pos} out of range")))?;
+        match item {
+            MemoryDraftItem::Existing {
+                html_preservation: slot,
+                ..
+            }
+            | MemoryDraftItem::PreservedRaw {
+                html_preservation: slot,
+                ..
+            } => {
+                *slot = html_preservation;
+            }
+            MemoryDraftItem::New(_) => {}
+        }
+        Ok(())
     }
 
     /// Appends a blank placeholder memory (`isPlaceholder: true`) while enforcing the 15-item limit.
@@ -2063,38 +2247,87 @@ impl CharacterSheetDraft {
         if !baseline.is_section_editable(SectionName::SubIcons) {
             return Err(CoreError::SectionReadOnly(SectionName::SubIcons));
         }
-        Ok(self.sub_icons_items.get_or_insert_with(|| {
-            (0..baseline.sub_icons().len())
-                .map(|i| SubIconDraftItem::Existing {
-                    source_index: i,
-                    label_edit: None,
-                })
-                .collect()
-        }))
+        let needs_init = !matches!(self.sub_icons_edit, Some(SubIconsEdit::Items(_)));
+        if needs_init {
+            let seeded = if matches!(
+                self.sub_icons_edit,
+                Some(SubIconsEdit::RemoveKey | SubIconsEdit::EmptyArray)
+            ) {
+                Vec::new()
+            } else {
+                (0..baseline.sub_icons().len())
+                    .map(|i| SubIconDraftItem::Existing {
+                        source_index: i,
+                        label_edit: None,
+                    })
+                    .collect()
+            };
+            self.sub_icons_edit = Some(SubIconsEdit::Items(seeded));
+        }
+        match self.sub_icons_edit.as_mut() {
+            Some(SubIconsEdit::Items(items)) => Ok(items),
+            _ => unreachable!("sub_icons_edit initialized to Items"),
+        }
+    }
+
+    fn current_sub_icon_len(&self, baseline: &CharacterSheet) -> usize {
+        match &self.sub_icons_edit {
+            Some(SubIconsEdit::Items(items)) => items.len(),
+            Some(SubIconsEdit::RemoveKey | SubIconsEdit::EmptyArray) => 0,
+            None => baseline.sub_icons().len(),
+        }
     }
 
     fn prune_sub_icons_if_unchanged(&mut self, baseline: &CharacterSheet) {
-        let Some(items) = &self.sub_icons_items else {
-            return;
-        };
-        if items.is_empty() && baseline.has_sub_icons_key() {
-            return;
+        match &self.sub_icons_edit {
+            None => {}
+            Some(SubIconsEdit::RemoveKey) => {
+                if !baseline.has_sub_icons_key() {
+                    self.sub_icons_edit = None;
+                }
+            }
+            Some(SubIconsEdit::EmptyArray) => {
+                if baseline.has_sub_icons_key() && baseline.sub_icons().is_empty() {
+                    self.sub_icons_edit = None;
+                }
+            }
+            Some(SubIconsEdit::Items(items)) => {
+                if items.len() != baseline.sub_icons().len() {
+                    return;
+                }
+                let unchanged = items.iter().enumerate().all(|(pos, it)| {
+                    matches!(
+                        it,
+                        SubIconDraftItem::Existing {
+                            source_index,
+                            label_edit: None
+                        } if *source_index == pos
+                    )
+                });
+                if unchanged {
+                    self.sub_icons_edit = None;
+                }
+            }
         }
-        if items.len() != baseline.sub_icons().len() {
-            return;
+    }
+
+    /// Restores an explicit empty `"subIcons": []` array distinct from key omission (`AUD-145`).
+    pub fn restore_empty_sub_icons_array(
+        &mut self,
+        baseline: &CharacterSheet,
+    ) -> Result<(), CoreError> {
+        if baseline.whole_sheet_read_only() {
+            return Err(CoreError::WholeSheetReadOnly);
         }
-        let unchanged = items.iter().enumerate().all(|(pos, it)| {
-            matches!(
-                it,
-                SubIconDraftItem::Existing {
-                    source_index,
-                    label_edit: None
-                } if *source_index == pos
-            )
-        });
-        if unchanged {
-            self.sub_icons_items = None;
+        if !baseline.is_section_editable(SectionName::SubIcons) {
+            return Err(CoreError::SectionReadOnly(SectionName::SubIcons));
         }
+        if baseline.has_sub_icons_key() && baseline.sub_icons().is_empty() {
+            self.sub_icons_edit = None;
+        } else {
+            self.sub_icons_edit = Some(SubIconsEdit::EmptyArray);
+        }
+        Ok(())
     }
 
     /// Updates `data.subIcons` (0..=8 validated WebP entries; empty removes `subIcons` member) (R3-S3 / AUD-75).
@@ -2113,6 +2346,11 @@ impl CharacterSheetDraft {
             return Err(CoreError::InvalidEdit(format!(
                 "at most {MAX_ADDITIONAL_ICONS} additional icons are allowed"
             )));
+        }
+        if icons.is_empty() {
+            self.sub_icons_edit = Some(SubIconsEdit::RemoveKey);
+            self.prune_sub_icons_if_unchanged(baseline);
+            return Ok(());
         }
         let mut used_src = vec![false; baseline.sub_icons().len()];
         let mut next_items = Vec::with_capacity(icons.len());
@@ -2134,7 +2372,7 @@ impl CharacterSheetDraft {
                 next_items.push(SubIconDraftItem::New(icon));
             }
         }
-        self.sub_icons_items = Some(next_items);
+        self.sub_icons_edit = Some(SubIconsEdit::Items(next_items));
         self.prune_sub_icons_if_unchanged(baseline);
         Ok(())
     }
@@ -2154,11 +2392,7 @@ impl CharacterSheetDraft {
         if !baseline.is_section_editable(SectionName::SubIcons) {
             return Err(CoreError::SectionReadOnly(SectionName::SubIcons));
         }
-        let current_len = self
-            .sub_icons_items
-            .as_ref()
-            .map_or_else(|| baseline.sub_icons().len(), Vec::len);
-        if current_len >= MAX_ADDITIONAL_ICONS {
+        if self.current_sub_icon_len(baseline) >= MAX_ADDITIONAL_ICONS {
             return Err(CoreError::InvalidEdit(format!(
                 "at most {MAX_ADDITIONAL_ICONS} additional icons are allowed"
             )));
@@ -2186,11 +2420,7 @@ impl CharacterSheetDraft {
         if !baseline.is_section_editable(SectionName::SubIcons) {
             return Err(CoreError::SectionReadOnly(SectionName::SubIcons));
         }
-        let current_len = self
-            .sub_icons_items
-            .as_ref()
-            .map_or_else(|| baseline.sub_icons().len(), Vec::len);
-        if current_len >= MAX_ADDITIONAL_ICONS {
+        if self.current_sub_icon_len(baseline) >= MAX_ADDITIONAL_ICONS {
             return Err(CoreError::InvalidEdit(format!(
                 "at most {MAX_ADDITIONAL_ICONS} additional icons are allowed"
             )));
@@ -2296,6 +2526,9 @@ impl CharacterSheetDraft {
             )));
         }
         items.remove(pos);
+        if items.is_empty() {
+            self.sub_icons_edit = Some(SubIconsEdit::RemoveKey);
+        }
         self.prune_sub_icons_if_unchanged(baseline);
         Ok(())
     }
@@ -2310,7 +2543,7 @@ impl CharacterSheetDraft {
             || self.personality_slots.is_some()
             || self.memory_items.is_some()
             || self.voice_edit.is_some()
-            || self.sub_icons_items.is_some()
+            || self.sub_icons_edit.is_some()
     }
 
     pub fn clear(&mut self) {
@@ -2323,7 +2556,7 @@ impl CharacterSheetDraft {
         self.personality_slots = None;
         self.memory_items = None;
         self.voice_edit = None;
-        self.sub_icons_items = None;
+        self.sub_icons_edit = None;
     }
 
     pub fn name_value<'a>(&'a self, baseline: &'a CharacterSheet) -> Option<&'a str> {
@@ -3205,6 +3438,7 @@ pub fn render_and_verify(
                         source_index,
                         field_edits,
                         tags_edit,
+                        ..
                     } => {
                         let token = *source_index as isize;
                         order.push(token);
@@ -3216,6 +3450,13 @@ pub fn render_and_verify(
                             )?;
                             overrides.insert(token, obj_patched);
                         }
+                    }
+                    MemoryDraftItem::PreservedRaw {
+                        raw_object_json, ..
+                    } => {
+                        let token = -((pos as isize) + 1);
+                        order.push(token);
+                        overrides.insert(token, raw_object_json.clone());
                     }
                     MemoryDraftItem::New(rec) => {
                         let token = -((pos as isize) + 1);
@@ -3237,6 +3478,7 @@ pub fn render_and_verify(
                             source_index,
                             field_edits,
                             tags_edit,
+                            html_preservation,
                         } => {
                             let entry = &base_entries[*source_index];
                             if let Some(src_li_span) = entry.html_li_span {
@@ -3253,10 +3495,15 @@ pub fn render_and_verify(
                                 }
                             } else {
                                 let resolved = item.resolve_record(sheet);
-                                build_new_memory_li(&resolved)
+                                build_preserved_memory_li(&resolved, html_preservation.as_ref())
                             }
                         }
-                        MemoryDraftItem::New(rec) => build_new_memory_li(rec),
+                        MemoryDraftItem::PreservedRaw {
+                            record,
+                            html_preservation,
+                            ..
+                        } => build_preserved_memory_li(record, html_preservation.as_ref()),
+                        MemoryDraftItem::New(rec) => build_preserved_memory_li(rec, None),
                     }
                 } else {
                     b"<li>&nbsp;</li>".to_vec()
@@ -3342,98 +3589,118 @@ pub fn render_and_verify(
             }
         }
     }
-    if let Some(items) = &draft.sub_icons_items {
+    if let Some(sub_edit) = &draft.sub_icons_edit {
         if !sheet.is_section_editable(SectionName::SubIcons) {
             return Err(CoreError::SectionReadOnly(SectionName::SubIcons));
         }
-        if items.is_empty() {
-            if let Some(mem_span) = sheet.sub_icons_member_span {
-                member_removals.push(mem_span);
+        match sub_edit {
+            SubIconsEdit::RemoveKey => {
+                if let Some(mem_span) = sheet.sub_icons_member_span {
+                    member_removals.push(mem_span);
+                }
             }
-        } else if let Some(val_span) = sheet.sub_icons_value_span {
-            let raw = sheet.raw_bytes();
-            let mut order: Vec<isize> = Vec::with_capacity(items.len());
-            let mut overrides: BTreeMap<isize, Vec<u8>> = BTreeMap::new();
-            for (pos, item) in items.iter().enumerate() {
-                match item {
-                    SubIconDraftItem::Existing {
-                        source_index,
-                        label_edit,
-                    } => {
-                        let token = *source_index as isize;
-                        order.push(token);
-                        if let Some(new_label) = label_edit {
-                            let obj_bytes =
-                                sheet.sub_icon_object_spans[*source_index].slice(raw)?;
-                            overrides.insert(
-                                token,
-                                patch_sub_icon_label_in_object(obj_bytes, new_label)?,
-                            );
+            SubIconsEdit::EmptyArray => {
+                if let Some(val_span) = sheet.sub_icons_value_span {
+                    plan.push(val_span, b"[]".to_vec());
+                    patch_count += 1;
+                } else {
+                    tail_insertions.push(("subIcons", b"[]".to_vec()));
+                }
+            }
+            SubIconsEdit::Items(items) => {
+                if items.is_empty() {
+                    if let Some(mem_span) = sheet.sub_icons_member_span {
+                        member_removals.push(mem_span);
+                    }
+                } else if let Some(val_span) = sheet.sub_icons_value_span {
+                    let raw = sheet.raw_bytes();
+                    let mut order: Vec<isize> = Vec::with_capacity(items.len());
+                    let mut overrides: BTreeMap<isize, Vec<u8>> = BTreeMap::new();
+                    for (pos, item) in items.iter().enumerate() {
+                        match item {
+                            SubIconDraftItem::Existing {
+                                source_index,
+                                label_edit,
+                            } => {
+                                let token = *source_index as isize;
+                                order.push(token);
+                                if let Some(new_label) = label_edit {
+                                    let obj_bytes =
+                                        sheet.sub_icon_object_spans[*source_index].slice(raw)?;
+                                    overrides.insert(
+                                        token,
+                                        patch_sub_icon_label_in_object(obj_bytes, new_label)?,
+                                    );
+                                }
+                            }
+                            SubIconDraftItem::PreservedRaw {
+                                raw_object_json, ..
+                            } => {
+                                let token = -((pos as isize) + 1);
+                                order.push(token);
+                                overrides.insert(token, raw_object_json.clone());
+                            }
+                            SubIconDraftItem::New(info) => {
+                                let token = -((pos as isize) + 1);
+                                order.push(token);
+                                overrides.insert(token, encode_single_sub_icon_json(info));
+                            }
                         }
                     }
-                    SubIconDraftItem::PreservedRaw {
-                        raw_object_json, ..
-                    } => {
-                        let token = -((pos as isize) + 1);
-                        order.push(token);
-                        overrides.insert(token, raw_object_json.clone());
-                    }
-                    SubIconDraftItem::New(info) => {
-                        let token = -((pos as isize) + 1);
-                        order.push(token);
-                        overrides.insert(token, encode_single_sub_icon_json(info));
-                    }
-                }
-            }
-            let rebuilt = rebuild_object_array(
-                raw,
-                val_span,
-                &sheet.sub_icon_object_spans,
-                &order,
-                &overrides,
-            )?;
-            plan.push(val_span, rebuilt);
-            patch_count += 1;
-        } else {
-            let mut array_bytes = Vec::new();
-            array_bytes.push(b'[');
-            for (idx, it) in items.iter().enumerate() {
-                if idx > 0 {
-                    array_bytes.extend_from_slice(b", ");
-                }
-                match it {
-                    SubIconDraftItem::PreservedRaw {
-                        raw_object_json, ..
-                    } => {
-                        array_bytes.extend_from_slice(raw_object_json);
-                    }
-                    SubIconDraftItem::New(info) => {
-                        array_bytes.extend_from_slice(&encode_single_sub_icon_json(info));
-                    }
-                    SubIconDraftItem::Existing {
-                        source_index,
-                        label_edit,
-                    } => {
-                        if let Some(obj_bytes) = sheet.sub_icon_raw_object_json(*source_index) {
-                            if let Some(lbl) = label_edit {
-                                array_bytes.extend_from_slice(&patch_sub_icon_label_in_object(
-                                    obj_bytes, lbl,
-                                )?);
-                            } else {
-                                array_bytes.extend_from_slice(obj_bytes);
+                    let rebuilt = rebuild_object_array(
+                        raw,
+                        val_span,
+                        &sheet.sub_icon_object_spans,
+                        &order,
+                        &overrides,
+                    )?;
+                    plan.push(val_span, rebuilt);
+                    patch_count += 1;
+                } else {
+                    let mut array_bytes = Vec::new();
+                    array_bytes.push(b'[');
+                    for (idx, it) in items.iter().enumerate() {
+                        if idx > 0 {
+                            array_bytes.extend_from_slice(b", ");
+                        }
+                        match it {
+                            SubIconDraftItem::PreservedRaw {
+                                raw_object_json, ..
+                            } => {
+                                array_bytes.extend_from_slice(raw_object_json);
                             }
-                        } else {
-                            let mut info = sheet.sub_icons()[*source_index].clone();
-                            if let Some(lbl) = label_edit {
-                                info.label = lbl.clone();
+                            SubIconDraftItem::New(info) => {
+                                array_bytes.extend_from_slice(&encode_single_sub_icon_json(info));
                             }
-                            array_bytes.extend_from_slice(&encode_single_sub_icon_json(&info));
+                            SubIconDraftItem::Existing {
+                                source_index,
+                                label_edit,
+                            } => {
+                                if let Some(obj_bytes) =
+                                    sheet.sub_icon_raw_object_json(*source_index)
+                                {
+                                    if let Some(lbl) = label_edit {
+                                        array_bytes.extend_from_slice(
+                                            &patch_sub_icon_label_in_object(obj_bytes, lbl)?,
+                                        );
+                                    } else {
+                                        array_bytes.extend_from_slice(obj_bytes);
+                                    }
+                                } else {
+                                    let mut info = sheet.sub_icons()[*source_index].clone();
+                                    if let Some(lbl) = label_edit {
+                                        info.label = lbl.clone();
+                                    }
+                                    array_bytes
+                                        .extend_from_slice(&encode_single_sub_icon_json(&info));
+                                }
+                            }
                         }
                     }
+                    array_bytes.push(b']');
+                    tail_insertions.push(("subIcons", array_bytes));
                 }
             }
-            array_bytes.push(b']');
-            tail_insertions.push(("subIcons", array_bytes));
         }
     }
     if !member_removals.is_empty() {
@@ -3490,7 +3757,7 @@ pub fn render_and_verify(
                 )));
             }
             if ((sec_name == SectionName::VoiceId && draft.voice_edit.is_none())
-                || (sec_name == SectionName::SubIcons && draft.sub_icons_items.is_none()))
+                || (sec_name == SectionName::SubIcons && draft.sub_icons_edit.is_none()))
                 && cand_sec.json_bytes != base_sec.json_bytes
             {
                 return Err(CoreError::PostRenderValidation(format!(
@@ -5094,6 +5361,158 @@ fn diagnose_voice_id(
         },
         if err_code.is_none() { empty_kind } else { None },
     )
+}
+
+fn is_safe_memory_extra_attr_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > MAX_MEMORY_EXTRA_ATTR_NAME_BYTES {
+        return false;
+    }
+    let bytes = name.as_bytes();
+    if !bytes[0].is_ascii_alphabetic()
+        || !bytes[1..]
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'-'))
+    {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with("on") {
+        return false;
+    }
+    !matches!(
+        lower.as_str(),
+        "srcdoc"
+            | "href"
+            | "src"
+            | "action"
+            | "formaction"
+            | "xlink:href"
+            | "data-memory-id"
+            | "data-memory-title"
+            | "data-memory-summary"
+            | "data-memory-location"
+            | "data-memory-intent"
+            | "data-memory-outcome"
+            | "data-memory-tags"
+    )
+}
+
+/// Validates preserved memory HTML attributes strictly before draft/recovery use (`AUD-143`).
+pub fn validate_memory_html_preservation(pres: &MemoryHtmlPreservation) -> Result<(), CoreError> {
+    if pres.extra_attrs.len() > MAX_MEMORY_EXTRA_ATTRS {
+        return Err(CoreError::InvalidEdit(format!(
+            "preserved memory extra_attrs count ({}) exceeds maximum ({MAX_MEMORY_EXTRA_ATTRS})",
+            pres.extra_attrs.len()
+        )));
+    }
+    let mut seen = HashSet::new();
+    for (name, value) in &pres.extra_attrs {
+        if !is_safe_memory_extra_attr_name(name) {
+            return Err(CoreError::InvalidEdit(format!(
+                "unsafe or reserved memory HTML attribute name '{name}'"
+            )));
+        }
+        if !seen.insert(name.to_ascii_lowercase()) {
+            return Err(CoreError::InvalidEdit(format!(
+                "duplicate preserved memory HTML attribute name '{name}'"
+            )));
+        }
+        if value.len() > MAX_MEMORY_EXTRA_ATTR_VALUE_BYTES {
+            return Err(CoreError::InvalidEdit(format!(
+                "preserved memory HTML attribute '{name}' value exceeds {MAX_MEMORY_EXTRA_ATTR_VALUE_BYTES} bytes"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn collect_unsafe_json_string_spans(node: &JsonNode, out: &mut Vec<ByteSpan>) {
+    match &node.kind {
+        JsonKind::String { .. } => out.push(node.span),
+        JsonKind::Array(arr) => {
+            for item in arr {
+                collect_unsafe_json_string_spans(item, out);
+            }
+        }
+        JsonKind::Object(obj) => {
+            for member in &obj.members {
+                out.push(member.key_span);
+                collect_unsafe_json_string_spans(&member.value, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Re-encodes any raw `<`, `>`, `&` inside JSON string tokens (keys and values) of a single JSON
+/// object as `\u003c`, `\u003e`, `\u0026` while preserving unknown keys, order, and formatting
+/// verbatim (`AUD-143` / `AUD-144`).
+pub fn sanitize_json_object_for_script(raw_object_json: &[u8]) -> Result<Vec<u8>, CoreError> {
+    let node = parse_json(raw_object_json)?;
+    if node.contains_duplicate_keys() {
+        return Err(CoreError::InvalidEdit(
+            "raw JSON object contains duplicate keys".to_owned(),
+        ));
+    }
+    if node.as_object().is_none() {
+        return Err(CoreError::InvalidEdit(
+            "raw JSON payload must be a single JSON object".to_owned(),
+        ));
+    }
+    let mut string_spans = Vec::new();
+    collect_unsafe_json_string_spans(&node, &mut string_spans);
+    let mut plan = PatchPlan::new();
+    let mut any = false;
+    for span in string_spans {
+        let slice = span.slice(raw_object_json)?;
+        if slice.iter().any(|&b| matches!(b, b'<' | b'>' | b'&')) {
+            let mut escaped = Vec::with_capacity(slice.len() + 12);
+            for &b in slice {
+                match b {
+                    b'<' => escaped.extend_from_slice(br"\u003c"),
+                    b'>' => escaped.extend_from_slice(br"\u003e"),
+                    b'&' => escaped.extend_from_slice(br"\u0026"),
+                    other => escaped.push(other),
+                }
+            }
+            plan.push(span, escaped);
+            any = true;
+        }
+    }
+    if !any {
+        return Ok(raw_object_json.to_vec());
+    }
+    Ok(plan.apply_and_verify(raw_object_json)?.bytes)
+}
+
+/// Strictly validates a raw `memories[*]` JSON object fragment for recovery/Undo preservation (`AUD-143`).
+pub fn validate_raw_memory_object_json(raw_object_json: &[u8]) -> Result<MemoryRecord, CoreError> {
+    if raw_object_json.len() > MAX_RAW_MEMORY_OBJECT_JSON_BYTES {
+        return Err(CoreError::InvalidEdit(format!(
+            "raw memory JSON size ({}) exceeds maximum ({MAX_RAW_MEMORY_OBJECT_JSON_BYTES} bytes)",
+            raw_object_json.len()
+        )));
+    }
+    if raw_object_json
+        .iter()
+        .any(|&b| matches!(b, b'<' | b'>' | b'&'))
+    {
+        return Err(CoreError::InvalidEdit(
+            "raw memory JSON must escape <, >, and & for script safety".to_owned(),
+        ));
+    }
+    let node = parse_json(raw_object_json)?;
+    if node.contains_duplicate_keys() {
+        return Err(CoreError::InvalidEdit(
+            "raw memory JSON contains duplicate keys".to_owned(),
+        ));
+    }
+    let obj = node.as_object().ok_or_else(|| {
+        CoreError::InvalidEdit("raw memory JSON must be a single JSON object".to_owned())
+    })?;
+    parse_memory_record(obj).ok_or_else(|| {
+        CoreError::InvalidEdit("raw memory JSON has invalid record fields".to_owned())
+    })
 }
 
 /// Strictly validates a raw `subIcons[*]` JSON object fragment for recovery/Undo preservation (`AUD-141`).

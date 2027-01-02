@@ -3,17 +3,21 @@
 
 //! Variable-length `memories` (0..=15), `voiceId`, and `subIcons` (0..=8) history tracking,
 //! post-save draft reconstruction, and 4-stage backward-compatible `SSSE-DRAFT-2` recovery
-//! helpers for [`crate::Session`] (`R4-G4a` / `AUD-135`).
+//! helpers for [`crate::Session`] (`R4-G4a` / `AUD-135` / `AUD-139`–`145`).
 //!
-//! Ephemeral `memory_uid` / `sub_icon_uid` identifiers stay strictly in-memory and are NEVER
-//! serialized to HTML, JSON, or `SSSE-DRAFT-2`.
+//! Ephemeral `memory_uid` / `origin_uid` / `sub_icon_uid` identifiers stay strictly in-memory
+//! and are NEVER serialized to HTML, JSON, or `SSSE-DRAFT-2`.
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 use sheet_core::{
     CharacterSheet, CharacterSheetDraft, CoreError, MAX_ADDITIONAL_ICONS, MAX_MEMORIES,
-    MemoryField, MemoryRecord, SubIconInfo, VoiceEmptyKind, VoiceState,
-    validate_additional_icon_label, validate_raw_sub_icon_object_json, validate_webp_data_uri,
+    MAX_MEMORY_EXTRA_ATTRS, MemoryField, MemoryHtmlPreservation, MemoryRecord, MemoryTagEncoding,
+    SubIconInfo, VoiceEmptyKind, VoiceState, patch_memory_json_object,
+    patch_sub_icon_label_in_object, sanitize_json_object_for_script,
+    validate_additional_icon_label, validate_memory_html_preservation,
+    validate_raw_memory_object_json, validate_raw_sub_icon_object_json, validate_webp_data_uri,
 };
 
 use crate::AppError;
@@ -31,22 +35,71 @@ const ALL_MEM_FIELDS: [MemoryField; 5] = [
 ///
 /// `memory_uid` tracks UI slot continuity while `origin_uid` tracks item identity across
 /// placeholder recreation so recreated memories never inherit stale baseline unknown attrs (`AUD-139`).
+/// `raw_object_json` and `html_preservation` use `Arc` for zero-copy cloning across Undo history (`AUD-143`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MemoryHistoryMeta {
     pub(crate) source_index: Option<usize>,
     pub(crate) memory_uid: u64,
     pub(crate) origin_uid: u64,
+    pub(crate) raw_object_json: Option<Arc<str>>,
+    pub(crate) html_preservation: Option<Arc<MemoryHtmlPreservation>>,
 }
 
 /// Ephemeral per-additional-icon history metadata aligned with `SemanticState::sub_icons`.
 ///
-/// `raw_object_json` preserves unknown outer/inner JSON attributes across deletion, save, Undo,
-/// and recovery without requiring the original file to remain on disk (`AUD-141`).
+/// `raw_object_json` preserves script-safe unknown outer/inner JSON attributes across deletion,
+/// save, Undo, and recovery without requiring the original file to remain on disk (`AUD-141` / `AUD-144`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SubIconHistoryMeta {
     pub(crate) source_index: Option<usize>,
     pub(crate) sub_icon_uid: u64,
-    pub(crate) raw_object_json: Option<String>,
+    pub(crate) raw_object_json: Option<Arc<str>>,
+}
+
+pub(crate) fn sanitize_raw_object_to_arc_str(bytes: &[u8]) -> Option<Arc<str>> {
+    let sanitized = sanitize_json_object_for_script(bytes).ok()?;
+    let s = std::str::from_utf8(&sanitized).ok()?;
+    Some(Arc::from(s))
+}
+
+pub(crate) fn patch_memory_raw_json_field(
+    raw: &Arc<str>,
+    field: MemoryField,
+    value: &str,
+) -> Option<Arc<str>> {
+    let mut edits = BTreeMap::new();
+    edits.insert(field, value.to_owned());
+    let patched = patch_memory_json_object(raw.as_bytes(), &edits, None).ok()?;
+    let s = std::str::from_utf8(&patched).ok()?;
+    Some(Arc::from(s))
+}
+
+pub(crate) fn patch_memory_raw_json_tags(raw: &Arc<str>, tags: &[String]) -> Option<Arc<str>> {
+    let patched = patch_memory_json_object(raw.as_bytes(), &BTreeMap::new(), Some(tags)).ok()?;
+    let s = std::str::from_utf8(&patched).ok()?;
+    Some(Arc::from(s))
+}
+
+pub(crate) fn patch_memory_raw_json_to_match(
+    raw_bytes: &[u8],
+    base_rec: &MemoryRecord,
+    target_rec: &MemoryRecord,
+) -> Option<Arc<str>> {
+    let sanitized = sanitize_json_object_for_script(raw_bytes).ok()?;
+    let mut field_edits = BTreeMap::new();
+    for field in ALL_MEM_FIELDS {
+        if base_rec.field_value(field) != target_rec.field_value(field) {
+            field_edits.insert(field, target_rec.field_value(field).to_owned());
+        }
+    }
+    let tags_edit = (base_rec.tags != target_rec.tags).then_some(target_rec.tags.as_slice());
+    let final_bytes = if !field_edits.is_empty() || tags_edit.is_some() {
+        patch_memory_json_object(&sanitized, &field_edits, tags_edit).ok()?
+    } else {
+        sanitized
+    };
+    let s = std::str::from_utf8(&final_bytes).ok()?;
+    Some(Arc::from(s))
 }
 
 pub(crate) fn snapshot_memory_meta(
@@ -55,10 +108,18 @@ pub(crate) fn snapshot_memory_meta(
     baseline_origins: &[u64],
 ) -> Vec<MemoryHistoryMeta> {
     (0..sheet.memories().len())
-        .map(|i| MemoryHistoryMeta {
-            source_index: Some(i),
-            memory_uid: baseline_uids.get(i).copied().unwrap_or(0),
-            origin_uid: baseline_origins.get(i).copied().unwrap_or(0),
+        .map(|i| {
+            let raw_object_json = sheet
+                .memory_raw_object_json(i)
+                .and_then(sanitize_raw_object_to_arc_str);
+            let html_preservation = sheet.memory_html_preservation(i).map(Arc::new);
+            MemoryHistoryMeta {
+                source_index: Some(i),
+                memory_uid: baseline_uids.get(i).copied().unwrap_or(0),
+                origin_uid: baseline_origins.get(i).copied().unwrap_or(0),
+                raw_object_json,
+                html_preservation,
+            }
         })
         .collect()
 }
@@ -71,8 +132,7 @@ pub(crate) fn snapshot_sub_icon_meta(
         .map(|i| {
             let raw_object_json = sheet
                 .sub_icon_raw_object_json(i)
-                .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                .map(str::to_owned);
+                .and_then(sanitize_raw_object_to_arc_str);
             SubIconHistoryMeta {
                 source_index: Some(i),
                 sub_icon_uid: baseline_uids.get(i).copied().unwrap_or(0),
@@ -88,15 +148,15 @@ pub(crate) fn snapshot_sub_icon_meta(
 
 pub(crate) fn emit_memory_recovery_lines(
     lines: &mut Vec<String>,
+    baseline: &CharacterSheet,
     memories: &[MemoryRecord],
     memory_meta: &[MemoryHistoryMeta],
 ) {
     lines.push(format!("memories.count={}", memories.len()));
     for (idx, m) in memories.iter().enumerate() {
-        let src_str = memory_meta
-            .get(idx)
-            .and_then(|meta| meta.source_index)
-            .map_or_else(|| "null".to_owned(), |i| i.to_string());
+        let meta = memory_meta.get(idx);
+        let src_idx = meta.and_then(|mt| mt.source_index);
+        let src_str = src_idx.map_or_else(|| "null".to_owned(), |i| i.to_string());
         lines.push(format!("memory.{idx}.source_index={src_str}"));
         lines.push(format!("memory.{idx}.placeholder={}", m.is_placeholder));
         lines.push(format!("memory.{idx}.id={}", encode_recovery_str(&m.id)));
@@ -126,6 +186,40 @@ pub(crate) fn emit_memory_recovery_lines(
                 "memory.{idx}.tag.{t_idx}={}",
                 encode_recovery_str(tag)
             ));
+        }
+        if src_idx.is_none()
+            && let Some(raw_obj) = meta.and_then(|mt| mt.raw_object_json.as_deref())
+        {
+            lines.push(format!(
+                "memory.{idx}.raw_object_json={}",
+                encode_recovery_str(raw_obj)
+            ));
+        }
+        let baseline_lacks_html_li =
+            src_idx.is_some_and(|si| baseline.memories()[si].html_li_span.is_none());
+        if !m.is_placeholder
+            && (src_idx.is_none() || baseline_lacks_html_li)
+            && let Some(pres) = meta.and_then(|mt| mt.html_preservation.as_deref())
+        {
+            let enc = match pres.tag_encoding {
+                MemoryTagEncoding::Pipe => "pipe",
+                MemoryTagEncoding::Json => "json",
+            };
+            lines.push(format!("memory.{idx}.tag_encoding={enc}"));
+            lines.push(format!(
+                "memory.{idx}.extra_attrs.count={}",
+                pres.extra_attrs.len()
+            ));
+            for (k, (name, value)) in pres.extra_attrs.iter().enumerate() {
+                lines.push(format!(
+                    "memory.{idx}.extra_attr.{k}.name={}",
+                    encode_recovery_str(name)
+                ));
+                lines.push(format!(
+                    "memory.{idx}.extra_attr.{k}.value={}",
+                    encode_recovery_str(value)
+                ));
+            }
         }
     }
 }
@@ -231,10 +325,68 @@ fn parse_optional_source_index(
     Ok(Some(idx))
 }
 
+/// Parsed `memories.*` recovery payload result (`AUD-143`).
+pub(crate) struct ParsedMemories {
+    pub(crate) records: Vec<MemoryRecord>,
+    pub(crate) sources: Vec<Option<usize>>,
+    pub(crate) raw_objects: Vec<Option<Arc<str>>>,
+    pub(crate) html_preservations: Vec<Option<Arc<MemoryHtmlPreservation>>>,
+}
+
+fn parse_memory_html_preservation_lines(
+    kv: &mut BTreeMap<&str, &str>,
+    idx: usize,
+) -> Result<Option<Arc<MemoryHtmlPreservation>>, AppError> {
+    let enc_key = format!("memory.{idx}.tag_encoding");
+    let count_key = format!("memory.{idx}.extra_attrs.count");
+    let extra_prefix = format!("memory.{idx}.extra_attr.");
+
+    let Some(enc_raw) = kv.remove(enc_key.as_str()) else {
+        if kv.contains_key(count_key.as_str())
+            || kv.keys().any(|k| k.starts_with(extra_prefix.as_str()))
+        {
+            return Err(AppError::Io(format!(
+                "recovery memory.{idx} has stray extra_attr keys without tag_encoding"
+            )));
+        }
+        return Ok(None);
+    };
+    let tag_encoding = match enc_raw {
+        "pipe" => MemoryTagEncoding::Pipe,
+        "json" => MemoryTagEncoding::Json,
+        other => {
+            return Err(AppError::Io(format!(
+                "invalid recovery memory.{idx}.tag_encoding '{other}'"
+            )));
+        }
+    };
+    let extra_count: usize = take(kv, &count_key)?
+        .parse()
+        .map_err(|_| AppError::Io(format!("invalid recovery memory.{idx}.extra_attrs.count")))?;
+    // AUD-86 / AUD-143: Bound before allocation.
+    if extra_count > MAX_MEMORY_EXTRA_ATTRS || extra_count > kv.len() {
+        return Err(AppError::Core(CoreError::InvalidEdit(format!(
+            "recovery memory.{idx}.extra_attrs.count ({extra_count}) exceeds allowed maximum ({MAX_MEMORY_EXTRA_ATTRS})"
+        ))));
+    }
+    let mut extra_attrs = Vec::with_capacity(extra_count);
+    for k in 0..extra_count {
+        let name = decode_recovery_json_string(take(kv, &format!("{extra_prefix}{k}.name"))?)?;
+        let value = decode_recovery_json_string(take(kv, &format!("{extra_prefix}{k}.value"))?)?;
+        extra_attrs.push((name, value));
+    }
+    let pres = MemoryHtmlPreservation {
+        tag_encoding,
+        extra_attrs,
+    };
+    validate_memory_html_preservation(&pres)?;
+    Ok(Some(Arc::new(pres)))
+}
+
 pub(crate) fn parse_memory_recovery_lines(
     kv: &mut BTreeMap<&str, &str>,
     baseline: &CharacterSheet,
-) -> Result<(Vec<MemoryRecord>, Vec<Option<usize>>), AppError> {
+) -> Result<ParsedMemories, AppError> {
     let base_len = baseline.memories().len();
     let max_allowed = MAX_MEMORIES.max(base_len);
     let memories_count: usize = take(kv, "memories.count")?
@@ -250,6 +402,9 @@ pub(crate) fn parse_memory_recovery_lines(
 
     let mut parsed_memories = Vec::with_capacity(memories_count);
     let mut parsed_sources: Vec<Option<usize>> = Vec::with_capacity(memories_count);
+    let mut parsed_raws: Vec<Option<Arc<str>>> = Vec::with_capacity(memories_count);
+    let mut parsed_html_pres: Vec<Option<Arc<MemoryHtmlPreservation>>> =
+        Vec::with_capacity(memories_count);
     let mut seen_sources = HashSet::new();
     let mut seen_normal_ids = HashSet::new();
     let mut present_source_keys = 0usize;
@@ -323,7 +478,7 @@ pub(crate) fn parse_memory_recovery_lines(
                 "recovery placeholder memory.{idx} must have empty fields and tags"
             )));
         }
-        parsed_memories.push(MemoryRecord {
+        let record = MemoryRecord {
             id,
             title,
             summary,
@@ -332,8 +487,48 @@ pub(crate) fn parse_memory_recovery_lines(
             outcome,
             tags,
             is_placeholder,
-        });
+        };
+
+        let raw_obj_key = format!("memory.{idx}.raw_object_json");
+        let raw_object_json: Option<Arc<str>> =
+            if let Some(encoded_raw) = kv.remove(raw_obj_key.as_str()) {
+                Some(Arc::from(decode_recovery_json_string(encoded_raw)?))
+            } else {
+                None
+            };
+        let html_pres = parse_memory_html_preservation_lines(kv, idx)?;
+
+        if let Some(si) = src_idx {
+            if raw_object_json.is_some() {
+                return Err(AppError::Io(format!(
+                    "recovery memory.{idx}.raw_object_json is invalid when source_index is {si}"
+                )));
+            }
+            if html_pres.is_some() && baseline.memories()[si].html_li_span.is_some() {
+                return Err(AppError::Io(format!(
+                    "recovery memory.{idx} HTML preservation is invalid when baseline slot {si} already has HTML <li>"
+                )));
+            }
+        } else {
+            if let Some(ref raw_obj) = raw_object_json {
+                let parsed_raw = validate_raw_memory_object_json(raw_obj.as_bytes())?;
+                if parsed_raw != record {
+                    return Err(AppError::Io(format!(
+                        "recovery memory.{idx}.raw_object_json mismatches parsed memory record"
+                    )));
+                }
+            }
+            if is_placeholder && html_pres.is_some() {
+                return Err(AppError::Io(format!(
+                    "recovery placeholder memory.{idx} must not carry HTML preservation"
+                )));
+            }
+        }
+
+        parsed_memories.push(record);
         parsed_sources.push(src_idx);
+        parsed_raws.push(raw_object_json);
+        parsed_html_pres.push(html_pres);
     }
 
     // AUD-142: Reject partially omitted `memory.*.source_index`.
@@ -365,7 +560,12 @@ pub(crate) fn parse_memory_recovery_lines(
         }
     }
 
-    Ok((parsed_memories, parsed_sources))
+    Ok(ParsedMemories {
+        records: parsed_memories,
+        sources: parsed_sources,
+        raw_objects: parsed_raws,
+        html_preservations: parsed_html_pres,
+    })
 }
 
 /// Returns `Ok(None)` when legacy payload omits `voice.*` (meaning: inherit baseline).
@@ -445,7 +645,7 @@ pub(crate) struct ParsedSubIcons {
     pub(crate) has_key: bool,
     pub(crate) icons: Vec<SubIconInfo>,
     pub(crate) sources: Vec<Option<usize>>,
-    pub(crate) raw_objects: Vec<Option<String>>,
+    pub(crate) raw_objects: Vec<Option<Arc<str>>>,
 }
 
 /// Returns `Ok(None)` when legacy payload omits `sub_icons.*` (meaning: inherit baseline).
@@ -488,7 +688,7 @@ pub(crate) fn parse_sub_icons_recovery_lines(
     let base_len = baseline.sub_icons().len();
     let mut icons = Vec::with_capacity(count);
     let mut sources: Vec<Option<usize>> = Vec::with_capacity(count);
-    let mut raw_objects: Vec<Option<String>> = Vec::with_capacity(count);
+    let mut raw_objects: Vec<Option<Arc<str>>> = Vec::with_capacity(count);
     let mut seen_sources = HashSet::new();
 
     for idx in 0..count {
@@ -501,11 +701,13 @@ pub(crate) fn parse_sub_icons_recovery_lines(
         let data_uri = decode_recovery_json_string(take(kv, &format!("sub_icon.{idx}.data_uri"))?)?;
         validate_webp_data_uri(&data_uri)?;
         let raw_obj_key = format!("sub_icon.{idx}.raw_object_json");
-        let raw_object_json = if let Some(encoded_raw) = kv.remove(raw_obj_key.as_str()) {
-            Some(decode_recovery_json_string(encoded_raw)?)
-        } else {
-            None
-        };
+        let raw_object_json: Option<Arc<str>> =
+            if let Some(encoded_raw) = kv.remove(raw_obj_key.as_str()) {
+                Some(Arc::from(decode_recovery_json_string(encoded_raw)?))
+            } else {
+                None
+            };
+        let mut preserved_unchanged = false;
         if let Some(si) = src_idx {
             // AUD-142: Existing reference MUST match baseline `data_uri` and MUST NOT carry `raw_object_json`.
             if baseline.sub_icons()[si].data_uri != data_uri {
@@ -525,12 +727,16 @@ pub(crate) fn parse_sub_icons_recovery_lines(
                     "recovery sub_icon.{idx}.raw_object_json mismatches label or data_uri"
                 )));
             }
+            // AUD-144: `validate_raw_sub_icon_object_json` enforces load rules (`chars().count() <= 20`,
+            // script-safe JSON, valid mime/dataUri). Existing blank or 11-emoji labels round-trip intact
+            // without forcing new-input 20 UTF-16/non-blank validation during unchanged restoration.
+            preserved_unchanged = true;
         }
-        // Validate edited/new labels strictly while preserving untouched legacy labels verbatim.
+        // Validate edited/new labels strictly while preserving untouched legacy/recovered labels verbatim.
         let untouched_existing = src_idx.is_some_and(|si| {
             baseline.sub_icons()[si].label == label && baseline.sub_icons()[si].data_uri == data_uri
         });
-        if !untouched_existing {
+        if !untouched_existing && !preserved_unchanged {
             validate_additional_icon_label(&label)?;
         }
         icons.push(SubIconInfo { label, data_uri });
@@ -550,24 +756,29 @@ pub(crate) fn parse_sub_icons_recovery_lines(
 // Stage 3 & 4: Replay into `CharacterSheetDraft` & post-save `rebuild_draft`
 // ---------------------------------------------------------------------------
 
+pub(crate) struct MemoryReplayTarget<'a> {
+    pub(crate) records: &'a [MemoryRecord],
+    pub(crate) sources: &'a [Option<usize>],
+    pub(crate) raw_objects: &'a [Option<Arc<str>>],
+    pub(crate) html_preservations: &'a [Option<Arc<MemoryHtmlPreservation>>],
+}
+
 pub(crate) fn replay_memories_into_draft(
     baseline: &CharacterSheet,
     draft: &mut CharacterSheetDraft,
-    target_records: &[MemoryRecord],
-    target_sources: &[Option<usize>],
+    target: &MemoryReplayTarget<'_>,
 ) -> Result<(), AppError> {
     let base_entries = baseline.memories();
-    let unchanged = target_records.len() == base_entries.len()
-        && target_records.iter().enumerate().all(|(i, rec)| {
-            target_sources.get(i).copied().flatten() == Some(i) && base_entries[i].record == *rec
+    let unchanged = target.records.len() == base_entries.len()
+        && target.records.iter().enumerate().all(|(i, rec)| {
+            target.sources.get(i).copied().flatten() == Some(i) && base_entries[i].record == *rec
         });
     if unchanged {
         // Short-circuit so a read-only memories section NEVER blocks recovery/Undo of other sections.
         return Ok(());
     }
 
-    // Build working list of `(Option<baseline_index>, MemoryRecord)`.
-    let keep: HashSet<usize> = target_sources.iter().copied().flatten().collect();
+    let keep: HashSet<usize> = target.sources.iter().copied().flatten().collect();
     let mut working: Vec<(usize, MemoryRecord)> = base_entries
         .iter()
         .enumerate()
@@ -583,16 +794,20 @@ pub(crate) fn replay_memories_into_draft(
     }
 
     // 2. Insert/reorder/patch items into exact target positions.
-    for (pos, target) in target_records.iter().enumerate() {
-        let matched_src = target_sources.get(pos).copied().flatten();
+    for (pos, target_rec) in target.records.iter().enumerate() {
+        let matched_src = target.sources.get(pos).copied().flatten();
+        let html_pres = target
+            .html_preservations
+            .get(pos)
+            .and_then(|o| o.as_ref().map(|arc| arc.as_ref().clone()));
         if let Some(src_bi) = matched_src {
             let base_rec = &base_entries[src_bi].record;
-            if base_rec.is_placeholder != target.is_placeholder
-                || (!target.is_placeholder && base_rec.id != target.id)
+            if base_rec.is_placeholder != target_rec.is_placeholder
+                || (!target_rec.is_placeholder && base_rec.id != target_rec.id)
             {
                 return Err(AppError::Core(CoreError::InvalidEdit(format!(
                     "memory baseline index {src_bi} does not match target id '{}' / placeholder={}",
-                    target.id, target.is_placeholder
+                    target_rec.id, target_rec.is_placeholder
                 ))));
             }
             let cur_idx = working
@@ -608,46 +823,63 @@ pub(crate) fn replay_memories_into_draft(
                 let item = working.remove(cur_idx);
                 working.insert(pos, item);
             }
-            if !target.is_placeholder {
+            if !target_rec.is_placeholder {
                 for field in ALL_MEM_FIELDS {
-                    if working[pos].1.field_value(field) != target.field_value(field) {
+                    if working[pos].1.field_value(field) != target_rec.field_value(field) {
                         draft.set_memory_field(
                             baseline,
                             pos,
                             field,
-                            target.field_value(field).to_owned(),
+                            target_rec.field_value(field).to_owned(),
                         )?;
                         working[pos]
                             .1
-                            .set_field_value(field, target.field_value(field).to_owned());
+                            .set_field_value(field, target_rec.field_value(field).to_owned());
                     }
                 }
-                if working[pos].1.tags != target.tags {
-                    draft.set_memory_tags(baseline, pos, target.tags.clone())?;
-                    working[pos].1.tags = target.tags.clone();
+                if working[pos].1.tags != target_rec.tags {
+                    draft.set_memory_tags(baseline, pos, target_rec.tags.clone())?;
+                    working[pos].1.tags = target_rec.tags.clone();
+                }
+                if base_entries[src_bi].html_li_span.is_none() && html_pres.is_some() {
+                    draft.set_memory_html_preservation(baseline, pos, html_pres)?;
                 }
             }
-        } else if target.is_placeholder {
+        } else if let Some(raw_obj) = target.raw_objects.get(pos).and_then(|o| o.as_deref()) {
+            let end_pos = draft.add_preserved_memory(
+                baseline,
+                raw_obj.as_bytes().to_vec(),
+                target_rec.clone(),
+                html_pres,
+            )?;
+            if end_pos != pos {
+                draft.move_memory(baseline, end_pos, pos)?;
+            }
+            working.insert(pos, (usize::MAX, target_rec.clone()));
+        } else if target_rec.is_placeholder {
             let end_pos = draft.add_placeholder_memory(baseline)?;
             if end_pos != pos {
                 draft.move_memory(baseline, end_pos, pos)?;
             }
             working.insert(pos, (usize::MAX, MemoryRecord::empty_placeholder()));
         } else {
-            let end_pos = draft.add_normal_memory(baseline, target.id.clone())?;
+            let end_pos = draft.add_normal_memory(baseline, target_rec.id.clone())?;
             for field in ALL_MEM_FIELDS {
-                let val = target.field_value(field);
+                let val = target_rec.field_value(field);
                 if !val.is_empty() {
                     draft.set_memory_field(baseline, end_pos, field, val.to_owned())?;
                 }
             }
-            if !target.tags.is_empty() {
-                draft.set_memory_tags(baseline, end_pos, target.tags.clone())?;
+            if !target_rec.tags.is_empty() {
+                draft.set_memory_tags(baseline, end_pos, target_rec.tags.clone())?;
             }
             if end_pos != pos {
                 draft.move_memory(baseline, end_pos, pos)?;
             }
-            working.insert(pos, (usize::MAX, target.clone()));
+            if html_pres.is_some() {
+                draft.set_memory_html_preservation(baseline, pos, html_pres)?;
+            }
+            working.insert(pos, (usize::MAX, target_rec.clone()));
         }
     }
     Ok(())
@@ -661,6 +893,9 @@ pub(crate) fn rebuild_memories_draft(
     baseline_memory_origins: &[u64],
 ) -> Result<Vec<MemoryHistoryMeta>, AppError> {
     let mut mapped_sources: Vec<Option<usize>> = Vec::with_capacity(target_records.len());
+    let mut raw_objects: Vec<Option<Arc<str>>> = Vec::with_capacity(target_records.len());
+    let mut html_preservations: Vec<Option<Arc<MemoryHtmlPreservation>>> =
+        Vec::with_capacity(target_records.len());
     let mut used = HashSet::new();
     for (idx, meta) in target_meta.iter().enumerate() {
         // AUD-139: Match strictly by `origin_uid` (item origin, NOT UI slot `memory_uid`) AND
@@ -683,17 +918,52 @@ pub(crate) fn rebuild_memories_draft(
             used.insert(si);
         }
         mapped_sources.push(by_origin);
+        raw_objects.push(meta.raw_object_json.clone());
+        html_preservations.push(meta.html_preservation.clone());
     }
 
-    replay_memories_into_draft(baseline, draft, target_records, &mapped_sources)?;
+    replay_memories_into_draft(
+        baseline,
+        draft,
+        &MemoryReplayTarget {
+            records: target_records,
+            sources: &mapped_sources,
+            raw_objects: &raw_objects,
+            html_preservations: &html_preservations,
+        },
+    )?;
 
     Ok(target_meta
         .iter()
         .zip(mapped_sources)
-        .map(|(m, si)| MemoryHistoryMeta {
-            source_index: si,
-            memory_uid: m.memory_uid,
-            origin_uid: m.origin_uid,
+        .enumerate()
+        .map(|(idx, (m, si))| {
+            let (raw_object_json, html_preservation) = if let Some(s) = si {
+                let raw = baseline
+                    .memory_raw_object_json(s)
+                    .and_then(|b| {
+                        patch_memory_raw_json_to_match(
+                            b,
+                            &baseline.memories()[s].record,
+                            &target_records[idx],
+                        )
+                    })
+                    .or_else(|| m.raw_object_json.clone());
+                let html = baseline
+                    .memory_html_preservation(s)
+                    .map(Arc::new)
+                    .or_else(|| m.html_preservation.clone());
+                (raw, html)
+            } else {
+                (m.raw_object_json.clone(), m.html_preservation.clone())
+            };
+            MemoryHistoryMeta {
+                source_index: si,
+                memory_uid: m.memory_uid,
+                origin_uid: m.origin_uid,
+                raw_object_json,
+                html_preservation,
+            }
         })
         .collect())
 }
@@ -729,7 +999,7 @@ pub(crate) fn replay_sub_icons_into_draft(
     target_has_key: bool,
     target_icons: &[SubIconInfo],
     target_sources: &[Option<usize>],
-    target_raw_objects: &[Option<String>],
+    target_raw_objects: &[Option<Arc<str>>],
 ) -> Result<(), AppError> {
     let base_icons = baseline.sub_icons();
     for (pos, icon) in target_icons.iter().enumerate() {
@@ -763,6 +1033,12 @@ pub(crate) fn replay_sub_icons_into_draft(
         for i in (0..base_icons.len()).rev() {
             draft.remove_sub_icon(baseline, i)?;
         }
+        return Ok(());
+    }
+
+    // AUD-145: Preserve explicit empty `"subIcons": []` distinct from key omission.
+    if target_icons.is_empty() {
+        draft.restore_empty_sub_icons_array(baseline)?;
         return Ok(());
     }
 
@@ -845,7 +1121,7 @@ pub(crate) fn rebuild_sub_icons_draft(
     baseline_sub_icon_uids: &[u64],
 ) -> Result<Vec<SubIconHistoryMeta>, AppError> {
     let mut mapped_sources: Vec<Option<usize>> = Vec::with_capacity(target_icons.len());
-    let mut raw_objects: Vec<Option<String>> = Vec::with_capacity(target_icons.len());
+    let mut raw_objects: Vec<Option<Arc<str>>> = Vec::with_capacity(target_icons.len());
     let mut used = HashSet::new();
     for (idx, meta) in target_meta.iter().enumerate() {
         let by_uid = if meta.sub_icon_uid != 0 {
@@ -883,16 +1159,18 @@ pub(crate) fn rebuild_sub_icons_draft(
             let raw_object_json = if let Some(s) = si {
                 baseline
                     .sub_icon_raw_object_json(s)
-                    .and_then(|b| {
+                    .and_then(|b| sanitize_json_object_for_script(b).ok())
+                    .and_then(|sanitized| {
                         let target_lbl = &target_icons[idx].label;
                         if target_lbl != &baseline.sub_icons()[s].label {
-                            sheet_core::patch_sub_icon_label_in_object(b, target_lbl)
+                            patch_sub_icon_label_in_object(&sanitized, target_lbl)
                                 .ok()
                                 .and_then(|p| String::from_utf8(p).ok())
                         } else {
-                            std::str::from_utf8(b).ok().map(str::to_owned)
+                            String::from_utf8(sanitized).ok()
                         }
                     })
+                    .map(|s| Arc::from(s.as_str()))
                     .or_else(|| m.raw_object_json.clone())
             } else {
                 m.raw_object_json.clone()

@@ -219,6 +219,9 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "aud_140_voice_null_empty_string_absent_and_set_roundtrip",
         "aud_141_deleted_and_saved_sub_icons_preserve_unknown_outer_and_inner_attrs",
         "aud_142_recovery_reference_integrity_and_semantic_output_parity",
+        "aud_143_deleted_and_saved_memory_preserves_unknown_json_html_and_tag_encoding",
+        "aud_144_sub_icon_character_compatibility_and_script_safe_preservation",
+        "aud_145_empty_sub_icons_array_vs_absent_key_roundtrip",
     ),
 }
 
@@ -558,6 +561,9 @@ def run_self_test() -> int:
         ("aud_140_voice_null_empty_string_absent_and_set_roundtrip", "R4-G4A"),
         ("aud_141_deleted_and_saved_sub_icons_preserve_unknown_outer_and_inner_attrs", "R4-G4A"),
         ("aud_142_recovery_reference_integrity_and_semantic_output_parity", "R4-G4A"),
+        ("aud_143_deleted_and_saved_memory_preserves_unknown_json_html_and_tag_encoding", "R4-G4A"),
+        ("aud_144_sub_icon_character_compatibility_and_script_safe_preservation", "R4-G4A"),
+        ("aud_145_empty_sub_icons_array_vs_absent_key_roundtrip", "R4-G4A"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -566,7 +572,7 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (103/103 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (106/106 cases passed)")
     return 0
 
 

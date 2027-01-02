@@ -21,7 +21,7 @@ sources:
 
 # 試験ID・再現手順・CI対象SHAマトリクス
 
-確認日: 2027-01-02（`R4-G3` 正式合格 `ba44a58` / 実機 `e92a792`、`R4-G4a` 正式合格 `aea1764` / `AUD-147` 正式クローズ・`AUD-135` 完了。`R4-G4b` 条件付き合格基点 `e9888ba`［CI #89/#90/#135 全成功・CI 実窓未実行・通常 CI Release PE 未実行・`AUD-148`〜`150` 登録］。後続ローカル検証 **`13e0c9b`**［Rust **175/175**＝必須 **172/172**＋doc **3/3**、`R4-G4B=12/12`、`verify_rust_test_results.py --self-test` **123/123**、`REAL_WINDOW_GATED_TESTS` **18 件**・`--real-window-mode {auto,executed,skipped_in_ci}`、欠落否定 **3/3**、`nextest` **172/172**、PE **7/7**・`--require-release` Release PE=`2` `29,447,680` B・DLL **0**、Windows 実窓 **18/18**＋`aud_90`、`wasm32` 両系、`cargo-audit` 両 **0/5**、`cargo-deny`、変異 **4/4 killed**、push 後 CI・GPT 独立再監査待ち］）。
+確認日: 2027-01-02（`R4-G3` 正式合格 `ba44a58` / 実機 `e92a792`、`R4-G4a` 正式合格 `aea1764` / `AUD-147` 正式クローズ・`AUD-135` 完了、**`R4-G4b` 正式合格 `4151998`［CI #93/#94/#137 全成功・`real_window_mode=skipped_in_ci`/`19`/`false`・通常 CI Release PE 未実行・開発者差分実機合格・`AUD-148`/`149`/`150` 正式クローズ］**。最新ローカル検証 **`5e1adf7`**（`R4-G4c` Tab 6 GUI）: Rust **185/185**＝必須 **182/182**＋doc **3/3**、`R4-G4C=8/8`、`verify_rust_test_results.py --self-test` **133/133**、`REAL_WINDOW_GATED_TESTS` **21 件**、欠落否定 **8/8** 検出、`nextest` **182/182**、PE **7/7**・`--require-release` Release PE=`2` **`30,141,440` B**・DLL **0**、Windows 実窓 **22/22**［21 gated＋`aud_90`］、`wasm32` 両系、`cargo-audit` 両 **0/5**、`cargo-deny`、監査スクリプト全合格、変異 **4/4 killed**、push 後 CI・GPT 独立監査待ち）。
 
 ## 1. 現行の実行済み試験スイート（合成データ）
 

@@ -410,3 +410,13 @@ Wasm 監査スクリプトの独立確認結果は、既存自己試験 `5/5`・
 | **Wasm・GPUI 第三者クレート** | `gpui-kit` / `gpui-component` / `gpui` / `gpui_platform_web`（Apache-2.0）、`wasm-bindgen` / `web-sys` / `js-sys` / `image`（MIT OR Apache-2.0）、`libwebp-sys`（MIT ラッパー＋上流 `libwebp` BSD-3-Clause、Windows 版のみ） | `cargo about`＋上流ソース照合により Windows 版・Web 版それぞれの第三者通知（`THIRD_PARTY_NOTICES`）を生成し、Web 版にも静的テキストとして同梱・リンクする |
 | **Web 版同梱フォント（本番候補）** | SIL Open Font License 1.1（[SIL OFL 公式](https://openfontlicense.org/)） | OFL 1.1 は静的配信・サブセット化を許可するが、著作権表示と OFL 本文の同梱、およびサブセット化時に予約フォント名（Reserved Font Name）を使用しない条件を満たす必要がある。選定フォントごとに予約名の有無を確認し、第三者通知へ全文を収録する |
 | **GitHub Pages 利用条件** | [GitHub Pages の制限](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)、[GitHub 利用規約](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service) | 公開サイト容量目安 1 GB・月間帯域目安 100 GB・1 時間あたりビルド 10 回・単一ファイル 100 MB の範囲に対し、本試作の静的配信一式は約 20 MB（gzip 約 6 MiB）で十分余裕がある。サーバー処理・利用者データ収集を一切行わない静的クライアント配信であり、規約上の禁止用途に該当しない。また、試作ブランチの push で Pages 公開ワークフローや既存の配布ビルドが自動起動しないことを `.github/workflows/{ci.yml,rust-product.yml}` で確認済みである |
+
+---
+
+## 8. 2027-01-02 追補: Web 版製品化マトリクス・`wasm32` 実行時ハザード監査・計画更新
+
+> **履歴保持注記**: 上記 §1〜§7 の基点 `022bb07`（`R4-G2` 直後）当時の記録・見積もり（「進め方 1: G2 Web 追いつき後に G3〜G5 並行」／案 B +38.0 人日）は改変せず保持する。
+
+その後の開発は Windows 先行で進み、`R4-G3`（`ba44a58`）・`R4-G4a`（`aea1764`）・`R4-G4b`（`4151998`）が正式合格し、`R4-G4c`（Tab 6）もローカル実装段階へ到達した。一方、`experiments/wasm-gpui` の試作は Tab 1〜2 のみに留まっている。
+
+最新の **19 領域 × 9 区分パリティ表**、実ソース確認済みの **`wasm32` 実行時パニック候補（`sheet-app/src/session.rs:2318` `SystemTime::now()` / `:3648-3663` `SystemTime::now()`・`process::id()`・`RandomState` および `recovery.rs:218` `process::id()`）**、**更新版ロードマップ 3 案比較**、および Web 製品化の不変前提条件は、新設した [web-productization-matrix.md](web-productization-matrix.md) を正本として参照すること。Web 製品 GUI の新規実装・公開方針確定・GitHub Pages 有効化・リポジトリ改名は引き続き未承認・未着手である。

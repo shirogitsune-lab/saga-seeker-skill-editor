@@ -1,5 +1,5 @@
 ---
-title: "AUD-01〜147 全体台帳"
+title: "AUD-01〜150 全体台帳"
 type: concept
 status: active
 generated: 2026-12-26
@@ -15,9 +15,9 @@ sources:
     resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/135d070"
 ---
 
-# AUD-01〜147 全体台帳
+# AUD-01〜150 全体台帳
 
-確認日: 2027-01-02（`R4-G3` 正式合格監査基点 `ba44a58`［#77/#78/#129・実機 `e92a792`］。最新独立再監査基点 `aea1764dd46d226c6176a019e835a539f6852073`［コードコミット `c92b567`、CI #87 `53247954819` / #88 `53247958619` / #134 `53247958602` 全成功、**通常 CI では Windows Release PE 検査未実行**、`R4-G4a` 正式合格、`AUD-147` 正式クローズ、`AUD-135` G4a 4 段階復旧契約完了・正式合格］。後続ローカル実装 **`689586c`**［`R4-G4b` Tab 5 思い出 GUI、ローカル検証済み・push 後 CI/GPT 独立監査待ち・未正式合格］）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
+確認日: 2027-01-02（`R4-G3` 正式合格 `ba44a58` / 実機 `e92a792`、`R4-G4a` 正式合格 `aea1764` / `AUD-147` 正式クローズ・`AUD-135` 完了。最新独立監査基点 `e9888ba`［G4b `689586c`、CI #89/#90/#135 全成功・CI 実窓未実行・通常 CI Release PE 未実行・**`R4-G4b` 条件付き合格・`AUD-148`〜`150` 新規登録**］。後続ローカル修正 **`13e0c9b`**［`AUD-148`〜`150` 是正・§8 UI 微改善・§9 CI 実窓表記明確化・ローカル検証済み・push 後 CI/GPT 独立再監査待ち］）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
 
 ## 監査フェーズ別サマリー
 
@@ -106,6 +106,9 @@ sources:
 | `AUD-145` | 空の `subIcons: []` 配列とキー欠落の区別復元（`SubIconsEdit::{RemoveKey, EmptyArray, Items}`・`restore_empty_sub_icons_array`・明示全削除のキー削除維持・復旧 `sub_icons.present=true`＋`count=0`） | `90edc02`・`2033859`、`rust/crates/sheet-core/src/sheet.rs`・`rust/crates/sheet-app/src/session_g4a.rs` | **当初指摘は是正合格（`2033859`、CI #83/#84 成功・欠落否定 24/24 検出）** | `docs/rust-migration/r4-g4-plan-and-matrix.md` |
 | `AUD-146` | 既存追加アイコンの旧仕様ラベル（空/空白/11 絵文字/`emoji10+a`/`喜び&驚き`/通常）変更後 Undo・復旧・再保存・Redo（`validate_loadable_sub_icon_label`・`restore_sub_icon_label`・非永続 `restorable_legacy_label`・`sub_icon.{idx}.legacy_label_restore=true`、新規入力 20 UTF-16/非空白厳格維持・改ざん拒否） | `bb11883`・`ad81c15`、`rust/crates/sheet-core/src/{image_check.rs,lib.rs,sheet.rs}`・`rust/crates/sheet-app/src/{session_g4a.rs,session.rs}`・`rust/crates/sheet-app/tests/g4a_session_memories_voice_subicons.rs` | **是正合格・クローズ（`ad81c15`、CI #85/#86/#133 成功・欠落否定 28/28 検出）** | `docs/rust-migration/r4-g4-plan-and-matrix.md` |
 | `AUD-147` | 思い出未知 HTML/JSON 属性の保持上限超過（33 件・8193 B 値・129 B 名・256 KiB 超 JSON・危険/予約/重複属性）の黙示脱落防止＋`262,145 B` JSON 6↔7 境界移動不整合・ライブ編集超過判定・`raw_object_json` 256 KiB フィルタ統一（`CharacterSheetDraft::{memory_preservation_report, check_remove_memory, check_replace_memory_with_placeholder, check_move_memory}`・`Session::can_*` 単一ソース化） | `bb11883`・`ad81c15`・`c92b567`・`aea1764`、`rust/crates/sheet-core/src/sheet.rs`・`rust/crates/sheet-app/src/{session_g4a.rs,session.rs}`・`rust/crates/sheet-app/tests/g4a_session_memories_voice_subicons.rs` | **正式クローズ（`aea1764`、CI #87/#88/#134 成功・欠落否定 30/30 検出・独立 Python 境界移動モデル 1240/1240 一致［Rust 製品実行試験とは別］。修正前消失再現・単一ソース保持判定・直接/間接移動ガード・ライブ編集 JSON 超過検出・Undo 復帰・復旧拒否・回帰試験を検証済み）** | `docs/rust-migration/r4-g4-plan-and-matrix.md` |
+| `AUD-148` | タグ入力欄の未確定入力保護（`tag_input_draft` が思い出切替で消去され `has_gui_uncommitted_changes()`・`apply_selected_memory`・閉窓/Undo/Redo ガード対象外だった欠陥） | `13e0c9b`、`rust/crates/sheet-desktop/src/{g4b_memories.rs,g4b_memories_view.rs,lib.rs}` | **ローカル再現・修正・検証済み（`13e0c9b`、push 後 CI・GPT 独立再監査待ち／未クローズ）** | `docs/rust-migration/r4-g4-plan-and-matrix.md` |
+| `AUD-149` | マウスなし Tab 巡回・タグ一覧キーボード操作（`gpui 0.3.0` で外部 `FocusHandle` の `tab_stop` が既定 `false` のため一覧・タグ欄が Tab からスキップされた欠陥） | `13e0c9b`、`rust/crates/sheet-desktop/src/{lib.rs,g4b_memories.rs,g4b_memories_view.rs,g3b_personalities_view.rs}` | **ローカル再現・修正・検証済み（`13e0c9b`、push 後 CI・GPT 独立再監査待ち／未クローズ）** | `docs/rust-migration/r4-g4-plan-and-matrix.md` |
+| `AUD-150` | 確認フロー中の競合操作・状態変化ガード（確認バナー表示中に編集/状態変化しても古い確認が確定でき得た欠陥） | `13e0c9b`、`rust/crates/sheet-desktop/src/{g4b_memories.rs,g4b_memories_view.rs,lib.rs}` | **ローカル再現・修正・検証済み（`13e0c9b`、push 後 CI・GPT 独立再監査待ち／未クローズ）** | `docs/rust-migration/r4-g4-plan-and-matrix.md` |
 
 ## 公開根拠が残る初期監査（AUD-01〜33）の要点
 

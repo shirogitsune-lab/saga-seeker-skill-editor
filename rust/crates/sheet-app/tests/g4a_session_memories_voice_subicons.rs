@@ -2845,3 +2845,386 @@ fn aud_147_oversize_json_boundary_move_and_shared_eligibility() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn is_valid_memory_id_v230(id: &str) -> bool {
+    // Contract: ^memory_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}_\d{4}-\d{2}-\d{2}-\d{2}-\d{2}$
+    let Some(rest) = id.strip_prefix("memory_") else {
+        return false;
+    };
+    let Some((uuid, ts)) = rest.split_once('_') else {
+        return false;
+    };
+    if uuid.len() != 36 || ts.len() != 16 {
+        return false;
+    }
+    let ub = uuid.as_bytes();
+    let is_lower_hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    for (i, &b) in ub.iter().enumerate() {
+        match i {
+            8 | 13 | 18 | 23 => {
+                if b != b'-' {
+                    return false;
+                }
+            }
+            14 => {
+                if b != b'4' {
+                    return false;
+                }
+            }
+            19 => {
+                if !matches!(b, b'8' | b'9' | b'a' | b'b') {
+                    return false;
+                }
+            }
+            _ => {
+                if !is_lower_hex(b) {
+                    return false;
+                }
+            }
+        }
+    }
+    let tb = ts.as_bytes();
+    for (i, &b) in tb.iter().enumerate() {
+        match i {
+            4 | 7 | 10 | 13 => {
+                if b != b'-' {
+                    return false;
+                }
+            }
+            _ => {
+                if !b.is_ascii_digit() {
+                    return false;
+                }
+            }
+        }
+    }
+    let month: u32 = ts[5..7].parse().unwrap_or(0);
+    let day: u32 = ts[8..10].parse().unwrap_or(0);
+    let hour: u32 = ts[11..13].parse().unwrap_or(99);
+    let minute: u32 = ts[14..16].parse().unwrap_or(99);
+    (1..=12).contains(&month) && (1..=31).contains(&day) && hour <= 23 && minute <= 59
+}
+
+#[test]
+fn g4b_api_atomic_commit_slot_summaries_and_memory_id() {
+    // 1. Atomic commit_memory_edits: 5 fields + tags in ONE Undo and ONE Redo step,
+    //    no-op invariant, mid-commit/error invariants, >1000 chars/multiline/Unicode/special chars,
+    //    empty/duplicate/ordered tags, and unedited byte preservation.
+    {
+        let raw = rich_pipe_and_optional_html(false, false, false, false, false);
+        let mut sess = Session::open_bytes("g4b-commit.html", raw, ProcessSaveGate::new()).unwrap();
+        let orig_rendered = sess.render_draft_bytes().unwrap();
+        let orig_gen = sess.generation();
+        let orig_dirty = sess.dirty();
+        assert_eq!(sess.peek_undo_memory_slot_summaries(), None);
+        assert_eq!(sess.peek_redo_memory_slot_summaries(), None);
+
+        // No-op commit leaves generation, dirty, and Undo stack untouched.
+        let m0 = sess.memories()[0].clone();
+        sess.commit_memory_edits(
+            0,
+            m0.title.clone(),
+            m0.summary.clone(),
+            m0.location.clone(),
+            m0.intent.clone(),
+            m0.outcome.clone(),
+            m0.tags.clone(),
+        )
+        .unwrap();
+        assert_eq!(sess.generation(), orig_gen);
+        assert_eq!(sess.dirty(), orig_dirty);
+        assert_eq!(sess.peek_undo_memory_slot_summaries(), None);
+
+        // Out-of-range error leaves Session completely invariant.
+        assert!(
+            sess.commit_memory_edits(
+                99,
+                "t".into(),
+                "s".into(),
+                "l".into(),
+                "i".into(),
+                "o".into(),
+                vec![]
+            )
+            .is_err()
+        );
+        assert_eq!(sess.generation(), orig_gen);
+        assert_eq!(sess.dirty(), orig_dirty);
+        assert_eq!(sess.render_draft_bytes().unwrap(), orig_rendered);
+
+        // Placeholder error leaves Session completely invariant.
+        sess.fill_placeholder_memories().unwrap();
+        let ph_pos = sess.memories().len() - 1;
+        let ph_gen = sess.generation();
+        let ph_rendered = sess.render_draft_bytes().unwrap();
+        let ph_undo_before = sess.peek_undo_memory_slot_summaries();
+        assert!(
+            sess.commit_memory_edits(
+                ph_pos,
+                "bad".into(),
+                "s".into(),
+                "l".into(),
+                "i".into(),
+                "o".into(),
+                vec!["x".into()]
+            )
+            .is_err()
+        );
+        assert_eq!(sess.generation(), ph_gen);
+        assert_eq!(sess.peek_undo_memory_slot_summaries(), ph_undo_before);
+        assert_eq!(sess.render_draft_bytes().unwrap(), ph_rendered);
+        assert!(sess.undo().unwrap()); // revert fill_placeholder_memories
+
+        // Atomic 6-part edit with >1000 chars, multiline, Unicode, special chars <>&"', empty/dup/ordered tags.
+        let long_summary = format!(
+            "冒頭<script>alert(\"x&y\")</script>\n2行目'quote'🌟\r\n{}",
+            "あ".repeat(1050)
+        );
+        let new_tags = vec![
+            "".to_owned(),
+            "dup".to_owned(),
+            "a<b>&\"'".to_owned(),
+            "dup".to_owned(),
+            "tail|pipe".to_owned(),
+        ];
+        let before_edit_summaries = sess.memory_slot_summaries();
+        let gen_before = sess.generation();
+        sess.commit_memory_edits(
+            0,
+            "新タイトル<&>\"'".to_owned(),
+            long_summary.clone(),
+            "港町\n北桟橋".to_owned(),
+            "追跡・調査🧭".to_owned(),
+            "記録完了\n次章へ".to_owned(),
+            new_tags.clone(),
+        )
+        .unwrap();
+        assert_eq!(sess.generation().get(), gen_before.get() + 1);
+        assert!(sess.dirty());
+        assert_eq!(
+            sess.peek_undo_memory_slot_summaries(),
+            Some(before_edit_summaries.clone())
+        );
+        assert_eq!(sess.peek_redo_memory_slot_summaries(), None);
+
+        let after_edit_summaries = sess.memory_slot_summaries();
+        let edited = &sess.memories()[0];
+        assert_eq!(edited.title, "新タイトル<&>\"'");
+        assert_eq!(edited.summary, long_summary);
+        assert_eq!(edited.location, "港町\n北桟橋");
+        assert_eq!(edited.intent, "追跡・調査🧭");
+        assert_eq!(edited.outcome, "記録完了\n次章へ");
+        assert_eq!(edited.tags, new_tags);
+
+        // Verify HTML/JSON round-trip and untouched second memory byte preservation.
+        let out_bytes = sess.render_draft_bytes().unwrap();
+        let out_str = String::from_utf8(out_bytes.clone()).unwrap();
+        assert!(out_str.contains(r#""customKeep":"KEEP_PIPE""#));
+        assert!(out_str.contains(r#""customKeep":"KEEP_JSON""#));
+        assert!(out_str.contains(
+            r#"data-memory-tags="[&quot;x|y&quot;,&quot;&quot;,&quot;x|y&quot;,&quot;end&quot;]""#
+        ));
+        let reloaded = load_character_sheet(out_bytes).unwrap();
+        assert_eq!(reloaded.memories()[0].record.title, "新タイトル<&>\"'");
+        assert_eq!(reloaded.memories()[0].record.summary, long_summary);
+        assert_eq!(reloaded.memories()[0].record.tags, new_tags);
+
+        // ONE Undo reverts all 5 fields + tags together.
+        assert!(sess.undo().unwrap());
+        assert_eq!(sess.memory_slot_summaries(), before_edit_summaries);
+        assert_eq!(sess.memories()[0], m0);
+        assert!(!sess.dirty());
+        assert_eq!(
+            sess.peek_redo_memory_slot_summaries(),
+            Some(after_edit_summaries.clone())
+        );
+
+        // ONE Redo re-applies all 5 fields + tags together.
+        assert!(sess.redo().unwrap());
+        assert_eq!(sess.memory_slot_summaries(), after_edit_summaries);
+        assert_eq!(sess.memories()[0].summary, long_summary);
+        assert_eq!(sess.memories()[0].tags, new_tags);
+    }
+
+    // 2. Read-only memories section refuses commit_memory_edits without mutating Session.
+    {
+        let ro_raw = rich_pipe_and_optional_html(false, false, true, false, false);
+        let mut ro_sess =
+            Session::open_bytes("g4b-ro.html", ro_raw, ProcessSaveGate::new()).unwrap();
+        let g0 = ro_sess.generation();
+        let d0 = ro_sess.dirty();
+        let mem0 = ro_sess.memories().to_vec();
+        let bytes0 = ro_sess.render_draft_bytes().unwrap();
+        assert!(
+            ro_sess
+                .commit_memory_edits(
+                    0,
+                    "x".into(),
+                    "y".into(),
+                    "z".into(),
+                    "i".into(),
+                    "o".into(),
+                    vec!["t".into()]
+                )
+                .is_err()
+        );
+        assert_eq!(ro_sess.generation(), g0);
+        assert_eq!(ro_sess.dirty(), d0);
+        assert_eq!(ro_sess.memories(), mem0.as_slice());
+        assert_eq!(ro_sess.render_draft_bytes().unwrap(), bytes0);
+    }
+
+    // 3. Live raw_object_json > 256 KiB via commit_memory_edits triggers AUD-147 Unpreservable,
+    //    and single Undo restores Preservable + boundary-move eligibility.
+    {
+        let mut s = String::from_utf8(blank_html()).unwrap();
+        let mem0 = mem0_json_with_exact_bytes(262_140);
+        let mut mems = vec![mem0];
+        for i in 1..8 {
+            mems.push(format!(
+                r#"{{"id":"mem-{i}","title":"記憶{i}","summary":"s{i}","location":"l{i}","intent":"i{i}","outcome":"o{i}","tags":[],"isPlaceholder":false}}"#
+            ));
+        }
+        s = s.replace(
+            "\"memories\": []",
+            &format!("\"memories\": [{}]", mems.join(",\n      ")),
+        );
+        let mut lis = vec![
+            r#"<li data-memory-id="mem-A" data-memory-title="旧タイトル" data-memory-summary="旧要約" data-memory-location="旧場所" data-memory-intent="旧意図" data-memory-outcome="旧結果" data-memory-tags="t1|t2" data-extra="OK">旧タイトル</li>"#.to_owned(),
+        ];
+        for i in 1..6 {
+            lis.push(format!(
+                r#"<li data-memory-id="mem-{i}" data-memory-title="記憶{i}" data-memory-summary="s{i}" data-memory-location="l{i}" data-memory-intent="i{i}" data-memory-outcome="o{i}" data-memory-tags="">記憶{i}</li>"#
+            ));
+        }
+        let ul_start = s.find("<ul id=\"memories-value\"").unwrap();
+        let ul_end = s[ul_start..].find("</ul>").unwrap() + ul_start + 5;
+        s.replace_range(
+            ul_start..ul_end,
+            &format!(
+                "<ul id=\"memories-value\" class=\"item-list grid\">{}</ul>",
+                lis.join("")
+            ),
+        );
+        let mut sess = Session::open_bytes(
+            "g4b-live-overflow.html",
+            s.into_bytes(),
+            ProcessSaveGate::new(),
+        )
+        .unwrap();
+        assert!(matches!(
+            sess.memory_preservation_report(0),
+            Some(MemoryPreservationReport::Preservable(_))
+        ));
+        assert!(sess.can_move_memory(0, 6).is_ok());
+
+        sess.commit_memory_edits(
+            0,
+            "旧タイトル".to_owned(),
+            "旧要約XXXXXXXXXX".to_owned(),
+            "旧場所".to_owned(),
+            "旧意図".to_owned(),
+            "旧結果".to_owned(),
+            vec!["t1".to_owned(), "t2".to_owned()],
+        )
+        .unwrap();
+        assert!(matches!(
+            sess.memory_preservation_report(0),
+            Some(MemoryPreservationReport::Unpreservable { ref issues })
+            if issues.iter().any(|i| matches!(i, MemoryPreservationIssue::RawJsonSizeExceeded { .. }))
+        ));
+        assert!(sess.can_move_memory(0, 6).is_err());
+        assert!(sess.can_remove_memory(0).is_err());
+        assert!(sess.can_replace_memory_with_placeholder(0).is_err());
+
+        // Single Undo restores Preservable and move eligibility.
+        assert!(sess.undo().unwrap());
+        assert!(matches!(
+            sess.memory_preservation_report(0),
+            Some(MemoryPreservationReport::Preservable(_))
+        ));
+        assert!(sess.can_move_memory(0, 6).is_ok());
+    }
+
+    // 4. memory_slot_summary / summaries / peek_undo / peek_redo:
+    //    memory_uid stays stable on reorder & placeholder replacement/recreation;
+    //    origin_uid stays stable on reorder and CHANGES on replacement & recreation.
+    {
+        let raw = rich_pipe_and_optional_html(false, false, false, false, false);
+        let mut sess =
+            Session::open_bytes("g4b-slot-ids.html", raw, ProcessSaveGate::new()).unwrap();
+        assert!(sess.memory_slot_summary(2).is_none());
+        let s0 = sess.memory_slot_summary(0).unwrap();
+        let s1 = sess.memory_slot_summary(1).unwrap();
+        assert_ne!(s0.memory_uid, s1.memory_uid);
+        assert_ne!(s0.origin_uid, s1.origin_uid);
+
+        // Reorder 0 -> 1 keeps both memory_uid and origin_uid attached to each item.
+        sess.move_memory(0, 1).unwrap();
+        assert_eq!(
+            sess.memory_slot_summary(0).unwrap().memory_uid,
+            s1.memory_uid
+        );
+        assert_eq!(
+            sess.memory_slot_summary(0).unwrap().origin_uid,
+            s1.origin_uid
+        );
+        assert_eq!(
+            sess.memory_slot_summary(1).unwrap().memory_uid,
+            s0.memory_uid
+        );
+        assert_eq!(
+            sess.memory_slot_summary(1).unwrap().origin_uid,
+            s0.origin_uid
+        );
+        assert_eq!(
+            sess.peek_undo_memory_slot_summaries(),
+            Some(vec![s0.clone(), s1.clone()])
+        );
+
+        // Replace slot 0 with placeholder: memory_uid stays s1.memory_uid, origin_uid changes!
+        sess.replace_memory_with_placeholder(0).unwrap();
+        let ph = sess.memory_slot_summary(0).unwrap();
+        assert!(ph.record.is_placeholder);
+        assert_eq!(ph.memory_uid, s1.memory_uid);
+        assert_ne!(ph.origin_uid, s1.origin_uid);
+
+        // Convert placeholder back to normal: memory_uid stays s1.memory_uid, origin_uid changes again!
+        let recreated_id = sess.generate_unique_memory_id();
+        assert!(is_valid_memory_id_v230(&recreated_id));
+        sess.convert_placeholder_to_normal(0, recreated_id.clone())
+            .unwrap();
+        let rec = sess.memory_slot_summary(0).unwrap();
+        assert!(!rec.record.is_placeholder);
+        assert_eq!(rec.record.id, recreated_id);
+        assert_eq!(rec.memory_uid, s1.memory_uid);
+        assert_ne!(rec.origin_uid, ph.origin_uid);
+        assert_ne!(rec.origin_uid, s1.origin_uid);
+
+        // Peek does not mutate generation or stacks.
+        let gen_check = sess.generation();
+        assert_eq!(sess.peek_undo_memory_slot_summaries().unwrap()[0], ph);
+        assert_eq!(sess.peek_redo_memory_slot_summaries(), None);
+        assert_eq!(sess.generation(), gen_check);
+        assert!(sess.undo().unwrap());
+        assert_eq!(sess.peek_redo_memory_slot_summaries().unwrap()[0], rec);
+        assert_eq!(sess.memory_slot_summary(0).unwrap(), ph);
+    }
+
+    // 5. generate_unique_memory_id: contract check + uniqueness across 15 generated calls.
+    {
+        let mut sess =
+            Session::open_bytes("g4b-id-gen.html", blank_html(), ProcessSaveGate::new()).unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..MAX_MEMORIES {
+            let id = sess.generate_unique_memory_id();
+            assert!(
+                is_valid_memory_id_v230(&id),
+                "generated memory id violates v2.3.0 contract: {id}"
+            );
+            assert!(seen.insert(id.clone()), "duplicate generated id: {id}");
+            sess.add_normal_memory(id).unwrap();
+        }
+        assert_eq!(seen.len(), 15);
+    }
+}

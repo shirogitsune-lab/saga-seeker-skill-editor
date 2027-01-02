@@ -226,6 +226,17 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "aud_147_memory_html_and_json_preservation_bounds_and_loss_prevention",
         "aud_147_oversize_json_boundary_move_and_shared_eligibility",
     ),
+    "R4-G4B": (
+        "g4b_api_atomic_commit_slot_summaries_and_memory_id",
+        "g4b_memories::tests::g4b_01_memory_list_bounds_0_1_6_7_15_16_and_all_6_commands",
+        "g4b_memories::tests::g4b_02_aud147_shared_eligibility_direct_indirect_and_live_overflow",
+        "g4b_memories::tests::g4b_03_bound_uncommitted_drafts_recreation_isolation_and_multi_item",
+        "g4b_memories::tests::g4b_04_tags_empty_dup_order_special_guideline_counter_and_atomic_apply",
+        "g4b_memories::tests::g4b_05_undo_redo_recovery_readonly_isolation_tab1_to_5_and_source_bytes",
+        "g4b_memories_view::tests::g4b_06_keybindings_layout_and_focus_contexts",
+        "g4b_memories_view::tests::g4b_06_real_window_tab5_gui_event_flow_and_scroll_bounds",
+        "g4b_memories_view::tests::g4b_07_real_window_tab5_ime_uncommitted_conflicts_and_aud147_controls",
+    ),
 }
 
 S1_GROUPS = ("S1-01", "S1-02", "S1-03", "S1-04", "S1-05", "S1-06", "S1-07")
@@ -248,7 +259,7 @@ S2_GROUPS = (
 S3_GROUPS = ("S3-01", "S3-03", "S3-04", "S3-05", "S3-06", "S3-07", "S3-08", "S3-09")
 S4_GROUPS = ("S4-01", "S4-02", "S4-03", "S4-04", "S4-05")
 S5_GROUPS = ("S5-01", "S5-02", "S5-03")
-R4_GROUPS = ("R4-INIT", "R4-G1", "R4-G2", "V3-NR", "R4-G3-INIT", "R4-G3A", "R4-G3B", "R4-G3C", "R4-G3D", "R4-G4A")
+R4_GROUPS = ("R4-INIT", "R4-G1", "R4-G2", "V3-NR", "R4-G3-INIT", "R4-G3A", "R4-G3B", "R4-G3C", "R4-G3D", "R4-G4A", "R4-G4B")
 
 REQUIRED_COMPILE_FAIL_DOCTESTS = 3
 DOCTEST_COMPILE_FAIL_RE = re.compile(
@@ -570,6 +581,15 @@ def run_self_test() -> int:
         ("aud_146_sub_icon_legacy_label_edit_save_undo_recovery_and_parity", "R4-G4A"),
         ("aud_147_memory_html_and_json_preservation_bounds_and_loss_prevention", "R4-G4A"),
         ("aud_147_oversize_json_boundary_move_and_shared_eligibility", "R4-G4A"),
+        ("g4b_api_atomic_commit_slot_summaries_and_memory_id", "R4-G4B"),
+        ("g4b_01_memory_list_bounds_0_1_6_7_15_16_and_all_6_commands", "R4-G4B"),
+        ("g4b_02_aud147_shared_eligibility_direct_indirect_and_live_overflow", "R4-G4B"),
+        ("g4b_03_bound_uncommitted_drafts_recreation_isolation_and_multi_item", "R4-G4B"),
+        ("g4b_04_tags_empty_dup_order_special_guideline_counter_and_atomic_apply", "R4-G4B"),
+        ("g4b_05_undo_redo_recovery_readonly_isolation_tab1_to_5_and_source_bytes", "R4-G4B"),
+        ("g4b_06_keybindings_layout_and_focus_contexts", "R4-G4B"),
+        ("g4b_06_real_window_tab5_gui_event_flow_and_scroll_bounds", "R4-G4B"),
+        ("g4b_07_real_window_tab5_ime_uncommitted_conflicts_and_aud147_controls", "R4-G4B"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -578,7 +598,7 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (109/109 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (118/118 cases passed)")
     return 0
 
 

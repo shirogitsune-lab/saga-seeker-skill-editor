@@ -12,12 +12,13 @@
 use std::path::Path;
 
 use sheet_app::{
-    AppError, ProcessSaveGate, RecoveredCheckpoint, RecoveryStore, SaveDestination, SaveFailure,
-    SaveOps, SaveOutcome, Session, SessionGeneration, SkillHistorySlotSummary, SkillSnapshot,
+    AppError, MemoryHistorySlotSummary, ProcessSaveGate, RecoveredCheckpoint, RecoveryStore,
+    SaveDestination, SaveFailure, SaveOps, SaveOutcome, Session, SessionGeneration,
+    SkillHistorySlotSummary, SkillSnapshot,
 };
 use sheet_core::{
-    DefaultSkillRecord, PersonalityKeywordRecord, ProfileField, SectionName, StatusField,
-    StatusRank,
+    DefaultSkillRecord, MemoryPreservationReport, MemoryRecord, PersonalityKeywordRecord,
+    ProfileField, SectionName, StatusField, StatusRank,
 };
 
 /// Display mode of the profile comparison view (R2 §4.5: starts `Hidden`, `Ctrl+Shift+P` toggles
@@ -56,6 +57,12 @@ pub enum ImeEditTarget {
     SkillCatalogSearch,
     SkillReplaceName(usize),
     SkillReplaceDescription(usize),
+    MemoryTitle(u64),
+    MemorySummary(u64),
+    MemoryLocation(u64),
+    MemoryIntent(u64),
+    MemoryOutcome(u64),
+    MemoryTagInput(u64),
 }
 
 /// Identifies which input control across `MainWindow` or `CompareWindow` owns an active IME lock.
@@ -71,6 +78,12 @@ pub enum ImeCompositionSource {
     MainSkillCatalogSearch,
     MainSkillReplaceName,
     MainSkillReplaceDescription,
+    MainMemoryTitle,
+    MainMemorySummary,
+    MainMemoryLocation,
+    MainMemoryIntent,
+    MainMemoryOutcome,
+    MainMemoryTagInput,
     DetachedLeft,
     DetachedRight,
     ModelDirect,
@@ -399,6 +412,58 @@ impl SheetWorkspace {
         self.session.has_pending_default_skills()
     }
 
+    pub fn memories(&self) -> &[MemoryRecord] {
+        self.session.memories()
+    }
+
+    pub fn memories_section_editable(&self) -> bool {
+        let sheet = self.session.verified_baseline().sheet();
+        !sheet.whole_sheet_read_only() && sheet.is_section_editable(SectionName::Memories)
+    }
+
+    pub fn memories_read_only_reason(&self) -> Option<String> {
+        let sheet = self.session.verified_baseline().sheet();
+        if sheet.whole_sheet_read_only() {
+            return Some("シート全体が読取専用のため思い出を編集できません。".to_owned());
+        }
+        if !sheet.is_section_editable(SectionName::Memories) {
+            return Some("思い出区画は構造保護のため読取専用です。".to_owned());
+        }
+        None
+    }
+
+    pub fn memory_slot_summary(&self, pos: usize) -> Option<MemoryHistorySlotSummary> {
+        self.session.memory_slot_summary(pos)
+    }
+
+    pub fn memory_slot_summaries(&self) -> Vec<MemoryHistorySlotSummary> {
+        self.session.memory_slot_summaries()
+    }
+
+    pub fn peek_undo_memory_slot_summaries(&self) -> Option<Vec<MemoryHistorySlotSummary>> {
+        self.session.peek_undo_memory_slot_summaries()
+    }
+
+    pub fn peek_redo_memory_slot_summaries(&self) -> Option<Vec<MemoryHistorySlotSummary>> {
+        self.session.peek_redo_memory_slot_summaries()
+    }
+
+    pub fn memory_preservation_report(&self, pos: usize) -> Option<MemoryPreservationReport> {
+        self.session.memory_preservation_report(pos)
+    }
+
+    pub fn can_remove_memory(&self, pos: usize) -> Result<(), AppError> {
+        self.session.can_remove_memory(pos)
+    }
+
+    pub fn can_replace_memory_with_placeholder(&self, pos: usize) -> Result<(), AppError> {
+        self.session.can_replace_memory_with_placeholder(pos)
+    }
+
+    pub fn can_move_memory(&self, from_pos: usize, to_pos: usize) -> Result<(), AppError> {
+        self.session.can_move_memory(from_pos, to_pos)
+    }
+
     pub fn clear_last_error(&mut self) {
         self.last_error = None;
     }
@@ -635,7 +700,13 @@ impl SheetWorkspace {
             | ImeEditTarget::SkillDescription(_)
             | ImeEditTarget::SkillCatalogSearch
             | ImeEditTarget::SkillReplaceName(_)
-            | ImeEditTarget::SkillReplaceDescription(_) => Ok(()),
+            | ImeEditTarget::SkillReplaceDescription(_)
+            | ImeEditTarget::MemoryTitle(_)
+            | ImeEditTarget::MemorySummary(_)
+            | ImeEditTarget::MemoryLocation(_)
+            | ImeEditTarget::MemoryIntent(_)
+            | ImeEditTarget::MemoryOutcome(_)
+            | ImeEditTarget::MemoryTagInput(_) => Ok(()),
         }
     }
 
@@ -1131,6 +1202,154 @@ impl SheetWorkspace {
                 self.last_error = Some(EditorErrorNotice {
                     section: SectionName::Skills,
                     message: format!("スキルを並べ替えできません: {e}"),
+                });
+                Err(e)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn commit_memory_edits(
+        &mut self,
+        pos: usize,
+        title: String,
+        summary: String,
+        location: String,
+        intent: String,
+        outcome: String,
+        tags: Vec<String>,
+    ) -> Result<(), AppError> {
+        if self.ime_composing {
+            return Ok(());
+        }
+        match self
+            .session
+            .commit_memory_edits(pos, title, summary, location, intent, outcome, tags)
+        {
+            Ok(()) => {
+                self.last_error = None;
+                Ok(())
+            }
+            Err(e) => {
+                self.last_error = Some(EditorErrorNotice {
+                    section: SectionName::Memories,
+                    message: format!("思い出を反映できません: {e}"),
+                });
+                Err(e)
+            }
+        }
+    }
+
+    pub fn move_memory(&mut self, from_pos: usize, to_pos: usize) -> Result<(), AppError> {
+        if self.ime_composing {
+            return Ok(());
+        }
+        match self.session.move_memory(from_pos, to_pos) {
+            Ok(()) => {
+                self.last_error = None;
+                Ok(())
+            }
+            Err(e) => {
+                self.last_error = Some(EditorErrorNotice {
+                    section: SectionName::Memories,
+                    message: format!("思い出を移動できません: {e}"),
+                });
+                Err(e)
+            }
+        }
+    }
+
+    pub fn add_normal_memory_auto_id(&mut self) -> Result<Option<usize>, AppError> {
+        if self.ime_composing {
+            return Ok(None);
+        }
+        let id = self.session.generate_unique_memory_id();
+        match self.session.add_normal_memory(id) {
+            Ok(pos) => {
+                self.last_error = None;
+                Ok(Some(pos))
+            }
+            Err(e) => {
+                self.last_error = Some(EditorErrorNotice {
+                    section: SectionName::Memories,
+                    message: format!("通常思い出を追加できません: {e}"),
+                });
+                Err(e)
+            }
+        }
+    }
+
+    pub fn fill_placeholder_memories(&mut self) -> Result<usize, AppError> {
+        if self.ime_composing {
+            return Ok(0);
+        }
+        match self.session.fill_placeholder_memories() {
+            Ok(added) => {
+                self.last_error = None;
+                Ok(added)
+            }
+            Err(e) => {
+                self.last_error = Some(EditorErrorNotice {
+                    section: SectionName::Memories,
+                    message: format!("空白保持枠を補充できません: {e}"),
+                });
+                Err(e)
+            }
+        }
+    }
+
+    pub fn remove_memory(&mut self, pos: usize) -> Result<(), AppError> {
+        if self.ime_composing {
+            return Ok(());
+        }
+        match self.session.remove_memory(pos) {
+            Ok(()) => {
+                self.last_error = None;
+                Ok(())
+            }
+            Err(e) => {
+                self.last_error = Some(EditorErrorNotice {
+                    section: SectionName::Memories,
+                    message: format!("思い出を削除できません: {e}"),
+                });
+                Err(e)
+            }
+        }
+    }
+
+    pub fn convert_placeholder_to_normal_auto_id(&mut self, pos: usize) -> Result<(), AppError> {
+        if self.ime_composing {
+            return Ok(());
+        }
+        let id = self.session.generate_unique_memory_id();
+        match self.session.convert_placeholder_to_normal(pos, id) {
+            Ok(()) => {
+                self.last_error = None;
+                Ok(())
+            }
+            Err(e) => {
+                self.last_error = Some(EditorErrorNotice {
+                    section: SectionName::Memories,
+                    message: format!("通常思い出へ変換できません: {e}"),
+                });
+                Err(e)
+            }
+        }
+    }
+
+    pub fn replace_memory_with_placeholder(&mut self, pos: usize) -> Result<(), AppError> {
+        if self.ime_composing {
+            return Ok(());
+        }
+        match self.session.replace_memory_with_placeholder(pos) {
+            Ok(()) => {
+                self.last_error = None;
+                Ok(())
+            }
+            Err(e) => {
+                self.last_error = Some(EditorErrorNotice {
+                    section: SectionName::Memories,
+                    message: format!("空白保持枠へ置換できません: {e}"),
                 });
                 Err(e)
             }

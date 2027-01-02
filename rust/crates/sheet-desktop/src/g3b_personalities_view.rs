@@ -915,6 +915,11 @@ mod tests {
                 "SkillCatalog",
             ),
             ("escape", "g1_shell::CloseSkillCatalog", "SkillCatalog"),
+            ("up", "g1_shell::SelectPrevMemorySlot", "MemoryList"),
+            ("down", "g1_shell::SelectNextMemorySlot", "MemoryList"),
+            ("delete", "g1_shell::DeleteSelectedMemory", "MemoryList"),
+            ("escape", "g1_shell::DismissMemoryConfirm", "MemoryList"),
+            ("escape", "g1_shell::DismissMemoryTagConfirm", "MemoryTags"),
         ];
         assert_eq!(bindings.len(), expected.len());
         for (binding, (key, action, ctx_name)) in bindings.iter().zip(expected.iter()) {

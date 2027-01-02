@@ -354,6 +354,15 @@ impl SkillHistorySlotSummary {
     }
 }
 
+/// Ephemeral identity and record summary of one memory slot in a history snapshot (`R4-G4b`).
+/// Never serialized to HTML, JSON, or `SSSE-DRAFT-2`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryHistorySlotSummary {
+    pub memory_uid: u64,
+    pub origin_uid: u64,
+    pub record: MemoryRecord,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SemanticState {
     name: Option<String>,
@@ -613,6 +622,40 @@ impl Session {
     /// without mutating state (AUD-128).
     pub fn peek_redo_skill_slot_summaries(&self) -> Option<Vec<SkillHistorySlotSummary>> {
         self.redo_stack.last().map(snapshot_skill_history_summaries)
+    }
+
+    /// Returns the ephemeral `(memory_uid, origin_uid, record)` summary for the memory currently
+    /// at `pos`, if present (never serialized to HTML, JSON, or `SSSE-DRAFT-2`).
+    pub fn memory_slot_summary(&self, pos: usize) -> Option<MemoryHistorySlotSummary> {
+        let record = self.current.semantic.memories.get(pos)?;
+        let meta = self.current.memory_meta.get(pos)?;
+        Some(MemoryHistorySlotSummary {
+            memory_uid: meta.memory_uid,
+            origin_uid: meta.origin_uid,
+            record: record.clone(),
+        })
+    }
+
+    /// Returns ephemeral `(memory_uid, origin_uid, record)` summaries for all memories in the
+    /// current snapshot without mutating state.
+    pub fn memory_slot_summaries(&self) -> Vec<MemoryHistorySlotSummary> {
+        snapshot_memory_history_summaries(&self.current)
+    }
+
+    /// Peeks ephemeral `(memory_uid, origin_uid, record)` summaries of the next Undo target
+    /// snapshot without mutating state.
+    pub fn peek_undo_memory_slot_summaries(&self) -> Option<Vec<MemoryHistorySlotSummary>> {
+        self.undo_stack
+            .last()
+            .map(snapshot_memory_history_summaries)
+    }
+
+    /// Peeks ephemeral `(memory_uid, origin_uid, record)` summaries of the next Redo target
+    /// snapshot without mutating state.
+    pub fn peek_redo_memory_slot_summaries(&self) -> Option<Vec<MemoryHistorySlotSummary>> {
+        self.redo_stack
+            .last()
+            .map(snapshot_memory_history_summaries)
     }
 
     /// Returns the pending catalog skill record at `index`, if any (R4-G3a / AUD-107).
@@ -2146,6 +2189,106 @@ impl Session {
         Ok(())
     }
 
+    /// Atomically applies all 5 text fields and tags of a normal memory at `pos` as a single
+    /// Undo/Redo step (`R4-G4b`). Leaves session state untouched on error or no-op.
+    #[allow(clippy::too_many_arguments)]
+    pub fn commit_memory_edits(
+        &mut self,
+        pos: usize,
+        title: String,
+        summary: String,
+        location: String,
+        intent: String,
+        outcome: String,
+        tags: Vec<String>,
+    ) -> Result<(), AppError> {
+        let baseline = self.verified_baseline.sheet();
+        let mut next = self.current.clone();
+        next.draft
+            .set_memory_field(baseline, pos, MemoryField::Title, title.clone())?;
+        next.draft
+            .set_memory_field(baseline, pos, MemoryField::Summary, summary.clone())?;
+        next.draft
+            .set_memory_field(baseline, pos, MemoryField::Location, location.clone())?;
+        next.draft
+            .set_memory_field(baseline, pos, MemoryField::Intent, intent.clone())?;
+        next.draft
+            .set_memory_field(baseline, pos, MemoryField::Outcome, outcome.clone())?;
+        next.draft.set_memory_tags(baseline, pos, tags.clone())?;
+        if next.draft == self.current.draft {
+            return Ok(());
+        }
+        let prev_rec = &self.current.semantic.memories[pos];
+        if let Some(rec) = next.semantic.memories.get_mut(pos) {
+            rec.title = title;
+            rec.summary = summary;
+            rec.location = location;
+            rec.intent = intent;
+            rec.outcome = outcome;
+            rec.tags = tags;
+        }
+        if let Some(meta) = next.memory_meta.get_mut(pos)
+            && let Some(raw) = meta.raw_object_json.as_ref()
+        {
+            meta.raw_object_json = patch_memory_raw_json_to_match(
+                raw.as_bytes(),
+                prev_rec,
+                &next.semantic.memories[pos],
+            )
+            .filter(|s| s.len() <= sheet_core::MAX_RAW_MEMORY_OBJECT_JSON_BYTES);
+        }
+        self.commit_edit(next);
+        Ok(())
+    }
+
+    /// Generates a unique memory ID matching the v2.3.0 `format_memory_id` contract:
+    /// `memory_<uuid-v4>_YYYY-MM-DD-HH-MM` (UTC), checking non-collision against existing
+    /// non-placeholder IDs in `self.memories()`. Uses pure stdlib (no new deps, no `unsafe`).
+    pub fn generate_unique_memory_id(&self) -> String {
+        let (year, month, day, hour, minute) = utc_timestamp_minutes(std::time::SystemTime::now());
+        let salt = self.memories().len() as u64;
+        let existing: std::collections::HashSet<&str> = self
+            .current
+            .semantic
+            .memories
+            .iter()
+            .filter(|m| !m.is_placeholder)
+            .map(|m| m.id.as_str())
+            .collect();
+        let mut attempt = 0u64;
+        loop {
+            let b = generate_uuid_v4_bytes(salt, attempt);
+            let candidate = format!(
+                "memory_{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}_{:04}-{:02}-{:02}-{:02}-{:02}",
+                b[0],
+                b[1],
+                b[2],
+                b[3],
+                b[4],
+                b[5],
+                b[6],
+                b[7],
+                b[8],
+                b[9],
+                b[10],
+                b[11],
+                b[12],
+                b[13],
+                b[14],
+                b[15],
+                year,
+                month,
+                day,
+                hour,
+                minute
+            );
+            if !existing.contains(candidate.as_str()) {
+                return candidate;
+            }
+            attempt = attempt.wrapping_add(1);
+        }
+    }
+
     /// Appends a new normal memory with `id` (up to `MAX_MEMORIES = 15`), recording Undo history.
     pub fn add_normal_memory(&mut self, id: impl Into<String>) -> Result<usize, AppError> {
         let id = id.into();
@@ -3292,6 +3435,75 @@ fn snapshot_skill_history_summaries(snapshot: &EditSnapshot) -> Vec<SkillHistory
             is_pending: meta.pending_default.is_some(),
         })
         .collect()
+}
+
+fn snapshot_memory_history_summaries(snapshot: &EditSnapshot) -> Vec<MemoryHistorySlotSummary> {
+    snapshot
+        .semantic
+        .memories
+        .iter()
+        .zip(&snapshot.memory_meta)
+        .map(|(record, meta)| MemoryHistorySlotSummary {
+            memory_uid: meta.memory_uid,
+            origin_uid: meta.origin_uid,
+            record: record.clone(),
+        })
+        .collect()
+}
+
+/// Converts Unix epoch seconds (UTC) into `(year, month, day, hour, minute)` using Howard
+/// Hinnant's `civil_from_days` algorithm. Clamps `year` to `0..=9999` for fixed 4-digit format.
+fn utc_timestamp_minutes(now: std::time::SystemTime) -> (i64, u32, u32, u32, u32) {
+    let secs = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let days = secs.div_euclid(86_400);
+    let day_secs = secs.rem_euclid(86_400) as u32;
+    let hour = day_secs / 3_600;
+    let minute = (day_secs % 3_600) / 60;
+
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = (y + i64::from(m <= 2)).clamp(0, 9999);
+    (year, m as u32, d as u32, hour, minute)
+}
+
+fn generate_uuid_v4_bytes(salt: u64, attempt: u64) -> [u8; 16] {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+
+    let mut h1 = RandomState::new().build_hasher();
+    h1.write_u128(nanos);
+    h1.write_u64(salt);
+    h1.write_u64(attempt);
+    h1.write_u32(std::process::id());
+    let part1 = h1.finish();
+
+    let mut h2 = RandomState::new().build_hasher();
+    h2.write_u64(part1);
+    h2.write_u128(nanos.rotate_left(17));
+    h2.write_u64(salt.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    h2.write_u64(attempt.wrapping_add(1));
+    let part2 = h2.finish();
+
+    let mut bytes = [0u8; 16];
+    bytes[..8].copy_from_slice(&part1.to_be_bytes());
+    bytes[8..].copy_from_slice(&part2.to_be_bytes());
+    // RFC 4122 version 4 (0100xxxx) and variant 1 (10xxxxxx).
+    bytes[6] = (bytes[6] & 0x0F) | 0x40;
+    bytes[8] = (bytes[8] & 0x3F) | 0x80;
+    bytes
 }
 
 fn snapshot_semantic(sheet: &CharacterSheet) -> SemanticState {

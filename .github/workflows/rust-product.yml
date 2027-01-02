@@ -281,7 +281,7 @@ jobs:
               }
               $s5GroupsLine = ($s5Pairs -join ', ')
               $r4Pairs = @()
-              foreach ($g in 'R4-INIT','R4-G1','R4-G2','V3-NR','R4-G3-INIT','R4-G3A','R4-G3B','R4-G3C','R4-G3D','R4-G4A') {
+              foreach ($g in 'R4-INIT','R4-G1','R4-G2','V3-NR','R4-G3-INIT','R4-G3A','R4-G3B','R4-G3C','R4-G3D','R4-G4A','R4-G4B') {
                 $st = $ts.groups.$g
                 if (-not $st) { $st = '結果取得不能' }
                 $r4Pairs += "$g=$st"
@@ -347,7 +347,7 @@ jobs:
           - **Required S3 Groups (S3-01..S3-09)**: $s3GroupsLine
           - **Required S4 Groups (S4-01..S4-05)**: $s4GroupsLine
           - **Required S5 Groups (S5-01..S5-03)**: $s5GroupsLine
-          - **Required R4 & V3-NR Groups (R4-INIT / R4-G1 / R4-G2 / V3-NR / R4-G3-INIT / R4-G3A / R4-G3B / R4-G3C / R4-G3D / R4-G4A)**: $r4GroupsLine
+          - **Required R4 & V3-NR Groups (R4-INIT / R4-G1 / R4-G2 / V3-NR / R4-G3-INIT / R4-G3A / R4-G3B / R4-G3C / R4-G3D / R4-G4A / R4-G4B)**: $r4GroupsLine
           - **AUD-94/95 Execution Scope**: CI runs pure state-transition and ``Alt+F4`` keybinding checks only. Real GPUI window checks require ``SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1`` on a desktop host (not executed on CI). Windows manual OS-window, physical Japanese IME, and standalone ``QuitApp`` UI/shortcut (currently unconnected) remain ``未判定``/未接続.
           - **Supply Chain (cargo audit / cargo deny / SBOM / NOTICE)**: $stSupply (``cargo audit``: $auditVulnLine)
           - **PE Subsystem Verification (AUD-136 / AUD-137)**: $peScopeLine

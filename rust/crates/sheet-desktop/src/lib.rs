@@ -22,6 +22,8 @@ pub mod g3c_skills;
 pub mod g3c_skills_view;
 #[cfg(test)]
 mod g3d_integration;
+pub mod g4b_memories;
+pub mod g4b_memories_view;
 pub mod shell;
 pub mod theme;
 
@@ -59,6 +61,7 @@ use crate::g2_editor::{
 };
 use crate::g3b_personalities::{PersonalityTabState, format_personality_summary};
 use crate::g3c_skills::SkillTabState;
+use crate::g4b_memories::{MemoryTabState, MemoryTextField};
 use crate::shell::{G1ShellState, TabId};
 use crate::theme::{StatusTone, ThemePalette, background_button_label, theme_button_label};
 
@@ -99,6 +102,11 @@ actions!(
         SelectNextSkillCandidate,
         ApplySelectedSkillCandidate,
         CloseSkillCatalog,
+        SelectPrevMemorySlot,
+        SelectNextMemorySlot,
+        DeleteSelectedMemory,
+        DismissMemoryConfirm,
+        DismissMemoryTagConfirm,
         CloseWindow,
         QuitApp,
         Tab1,
@@ -197,6 +205,11 @@ fn shell_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("down", SelectNextSkillCandidate, Some("SkillCatalog")),
         KeyBinding::new("enter", ApplySelectedSkillCandidate, Some("SkillCatalog")),
         KeyBinding::new("escape", CloseSkillCatalog, Some("SkillCatalog")),
+        KeyBinding::new("up", SelectPrevMemorySlot, Some("MemoryList")),
+        KeyBinding::new("down", SelectNextMemorySlot, Some("MemoryList")),
+        KeyBinding::new("delete", DeleteSelectedMemory, Some("MemoryList")),
+        KeyBinding::new("escape", DismissMemoryConfirm, Some("MemoryList")),
+        KeyBinding::new("escape", DismissMemoryTagConfirm, Some("MemoryTags")),
     ]
 }
 
@@ -771,6 +784,25 @@ pub struct MainWindow {
     skill_catalog_focus: FocusHandle,
     skill_list_scroll: ScrollHandle,
     skill_catalog_scroll: ScrollHandle,
+    memory_tab: MemoryTabState,
+    memory_title_input: Entity<InputState>,
+    memory_summary_area: Entity<TextareaState>,
+    memory_location_area: Entity<TextareaState>,
+    memory_intent_area: Entity<TextareaState>,
+    memory_outcome_area: Entity<TextareaState>,
+    memory_tag_input: Entity<InputState>,
+    memory_list_focus: FocusHandle,
+    memory_tags_focus: FocusHandle,
+    memory_confirm_return_focus: Option<FocusHandle>,
+    memory_list_scroll: ScrollHandle,
+    memory_tag_scroll: ScrollHandle,
+    #[cfg(test)]
+    test_disable_memory_list_scroll_follow: bool,
+    #[cfg(test)]
+    test_memory_button_bounds:
+        Rc<std::cell::RefCell<std::collections::BTreeMap<&'static str, Bounds<Pixels>>>>,
+    #[cfg(test)]
+    test_memory_content_bounds: Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
     #[cfg(test)]
     test_disable_skill_catalog_scroll_follow: bool,
     #[cfg(test)]
@@ -794,6 +826,12 @@ pub struct MainWindow {
     ime_skill_catalog_search_target: Option<ImeEditTarget>,
     ime_skill_replace_name_target: Option<ImeEditTarget>,
     ime_skill_replace_desc_target: Option<ImeEditTarget>,
+    ime_memory_title_target: Option<ImeEditTarget>,
+    ime_memory_summary_target: Option<ImeEditTarget>,
+    ime_memory_location_target: Option<ImeEditTarget>,
+    ime_memory_intent_target: Option<ImeEditTarget>,
+    ime_memory_outcome_target: Option<ImeEditTarget>,
+    ime_memory_tag_input_target: Option<ImeEditTarget>,
     syncing_inputs: bool,
     focus_handle: FocusHandle,
     _input_subs: Vec<Subscription>,
@@ -848,6 +886,17 @@ impl MainWindow {
         let skill_catalog_focus = cx.focus_handle();
         let skill_list_scroll = ScrollHandle::new();
         let skill_catalog_scroll = ScrollHandle::new();
+        let memory_title_input = cx.new(|cx| InputState::new(window, cx));
+        let memory_summary_area = cx.new(|cx| TextareaState::new(window, cx));
+        let memory_location_area = cx.new(|cx| TextareaState::new(window, cx));
+        let memory_intent_area = cx.new(|cx| TextareaState::new(window, cx));
+        let memory_outcome_area = cx.new(|cx| TextareaState::new(window, cx));
+        let memory_tag_input = cx.new(|cx| InputState::new(window, cx));
+        let memory_list_focus = cx.focus_handle();
+        let memory_tags_focus = cx.focus_handle();
+        let memory_list_scroll = ScrollHandle::new();
+        let memory_tag_scroll = ScrollHandle::new();
+        let memory_tab = MemoryTabState::new();
         let status_selects: [Entity<SelectState<SearchableVec<g2_status::StatusRankSelectItem>>>;
             6] = std::array::from_fn(|_| {
             cx.new(|cx| SelectState::new(g2_status::status_rank_select_items(), None, window, cx))
@@ -893,6 +942,26 @@ impl MainWindow {
             skill_catalog_focus,
             skill_list_scroll,
             skill_catalog_scroll,
+            memory_tab,
+            memory_title_input: memory_title_input.clone(),
+            memory_summary_area: memory_summary_area.clone(),
+            memory_location_area: memory_location_area.clone(),
+            memory_intent_area: memory_intent_area.clone(),
+            memory_outcome_area: memory_outcome_area.clone(),
+            memory_tag_input: memory_tag_input.clone(),
+            memory_list_focus,
+            memory_tags_focus,
+            memory_confirm_return_focus: None,
+            memory_list_scroll,
+            memory_tag_scroll,
+            #[cfg(test)]
+            test_disable_memory_list_scroll_follow: false,
+            #[cfg(test)]
+            test_memory_button_bounds: Rc::new(std::cell::RefCell::new(
+                std::collections::BTreeMap::new(),
+            )),
+            #[cfg(test)]
+            test_memory_content_bounds: Rc::new(std::cell::RefCell::new(None)),
             #[cfg(test)]
             test_disable_skill_catalog_scroll_follow: false,
             #[cfg(test)]
@@ -918,6 +987,12 @@ impl MainWindow {
             ime_skill_catalog_search_target: None,
             ime_skill_replace_name_target: None,
             ime_skill_replace_desc_target: None,
+            ime_memory_title_target: None,
+            ime_memory_summary_target: None,
+            ime_memory_location_target: None,
+            ime_memory_intent_target: None,
+            ime_memory_outcome_target: None,
+            ime_memory_tag_input_target: None,
             syncing_inputs: false,
             focus_handle,
             _input_subs: Vec::new(),
@@ -1564,6 +1639,392 @@ impl MainWindow {
             },
         );
 
+        let obs_mem_title = cx.observe_in(&memory_title_input, window, |this, input, _, cx| {
+            if this.syncing_inputs {
+                return;
+            }
+            let composing = input.read(cx).is_composing();
+            if composing && this.ime_memory_title_target.is_none() {
+                let uid = this.memory_tab.selected_memory_uid().unwrap_or(0);
+                let target = ImeEditTarget::MemoryTitle(uid);
+                this.ime_memory_title_target = Some(target);
+                let preedit = input.read(cx).value().to_string();
+                if let Some(ws) = &this.workspace {
+                    ws.update(cx, |w, cx| {
+                        w.begin_ime_for_target(
+                            ImeCompositionSource::MainMemoryTitle,
+                            target,
+                            preedit,
+                        );
+                        cx.notify();
+                    });
+                }
+            } else if !composing && this.ime_memory_title_target.is_some() {
+                this.ime_memory_title_target = None;
+                if let Some(ws) = &this.workspace {
+                    ws.update(cx, |w, cx| {
+                        w.end_ime_for_source(ImeCompositionSource::MainMemoryTitle);
+                        cx.notify();
+                    });
+                }
+            }
+        });
+        let obs_mem_summary = cx.observe_in(&memory_summary_area, window, |this, area, _, cx| {
+            if this.syncing_inputs {
+                return;
+            }
+            let composing = area.read(cx).is_composing();
+            if composing && this.ime_memory_summary_target.is_none() {
+                let uid = this.memory_tab.selected_memory_uid().unwrap_or(0);
+                let target = ImeEditTarget::MemorySummary(uid);
+                this.ime_memory_summary_target = Some(target);
+                let preedit = area.read(cx).value().to_string();
+                if let Some(ws) = &this.workspace {
+                    ws.update(cx, |w, cx| {
+                        w.begin_ime_for_target(
+                            ImeCompositionSource::MainMemorySummary,
+                            target,
+                            preedit,
+                        );
+                        cx.notify();
+                    });
+                }
+            } else if !composing && this.ime_memory_summary_target.is_some() {
+                this.ime_memory_summary_target = None;
+                if let Some(ws) = &this.workspace {
+                    ws.update(cx, |w, cx| {
+                        w.end_ime_for_source(ImeCompositionSource::MainMemorySummary);
+                        cx.notify();
+                    });
+                }
+            }
+        });
+        let obs_mem_location = cx.observe_in(&memory_location_area, window, |this, area, _, cx| {
+            if this.syncing_inputs {
+                return;
+            }
+            let composing = area.read(cx).is_composing();
+            if composing && this.ime_memory_location_target.is_none() {
+                let uid = this.memory_tab.selected_memory_uid().unwrap_or(0);
+                let target = ImeEditTarget::MemoryLocation(uid);
+                this.ime_memory_location_target = Some(target);
+                let preedit = area.read(cx).value().to_string();
+                if let Some(ws) = &this.workspace {
+                    ws.update(cx, |w, cx| {
+                        w.begin_ime_for_target(
+                            ImeCompositionSource::MainMemoryLocation,
+                            target,
+                            preedit,
+                        );
+                        cx.notify();
+                    });
+                }
+            } else if !composing && this.ime_memory_location_target.is_some() {
+                this.ime_memory_location_target = None;
+                if let Some(ws) = &this.workspace {
+                    ws.update(cx, |w, cx| {
+                        w.end_ime_for_source(ImeCompositionSource::MainMemoryLocation);
+                        cx.notify();
+                    });
+                }
+            }
+        });
+        let obs_mem_intent = cx.observe_in(&memory_intent_area, window, |this, area, _, cx| {
+            if this.syncing_inputs {
+                return;
+            }
+            let composing = area.read(cx).is_composing();
+            if composing && this.ime_memory_intent_target.is_none() {
+                let uid = this.memory_tab.selected_memory_uid().unwrap_or(0);
+                let target = ImeEditTarget::MemoryIntent(uid);
+                this.ime_memory_intent_target = Some(target);
+                let preedit = area.read(cx).value().to_string();
+                if let Some(ws) = &this.workspace {
+                    ws.update(cx, |w, cx| {
+                        w.begin_ime_for_target(
+                            ImeCompositionSource::MainMemoryIntent,
+                            target,
+                            preedit,
+                        );
+                        cx.notify();
+                    });
+                }
+            } else if !composing && this.ime_memory_intent_target.is_some() {
+                this.ime_memory_intent_target = None;
+                if let Some(ws) = &this.workspace {
+                    ws.update(cx, |w, cx| {
+                        w.end_ime_for_source(ImeCompositionSource::MainMemoryIntent);
+                        cx.notify();
+                    });
+                }
+            }
+        });
+        let obs_mem_outcome = cx.observe_in(&memory_outcome_area, window, |this, area, _, cx| {
+            if this.syncing_inputs {
+                return;
+            }
+            let composing = area.read(cx).is_composing();
+            if composing && this.ime_memory_outcome_target.is_none() {
+                let uid = this.memory_tab.selected_memory_uid().unwrap_or(0);
+                let target = ImeEditTarget::MemoryOutcome(uid);
+                this.ime_memory_outcome_target = Some(target);
+                let preedit = area.read(cx).value().to_string();
+                if let Some(ws) = &this.workspace {
+                    ws.update(cx, |w, cx| {
+                        w.begin_ime_for_target(
+                            ImeCompositionSource::MainMemoryOutcome,
+                            target,
+                            preedit,
+                        );
+                        cx.notify();
+                    });
+                }
+            } else if !composing && this.ime_memory_outcome_target.is_some() {
+                this.ime_memory_outcome_target = None;
+                if let Some(ws) = &this.workspace {
+                    ws.update(cx, |w, cx| {
+                        w.end_ime_for_source(ImeCompositionSource::MainMemoryOutcome);
+                        cx.notify();
+                    });
+                }
+            }
+        });
+        let obs_mem_tag = cx.observe_in(&memory_tag_input, window, |this, input, _, cx| {
+            if this.syncing_inputs {
+                return;
+            }
+            let composing = input.read(cx).is_composing();
+            if composing && this.ime_memory_tag_input_target.is_none() {
+                let uid = this.memory_tab.selected_memory_uid().unwrap_or(0);
+                let target = ImeEditTarget::MemoryTagInput(uid);
+                this.ime_memory_tag_input_target = Some(target);
+                let preedit = input.read(cx).value().to_string();
+                if let Some(ws) = &this.workspace {
+                    ws.update(cx, |w, cx| {
+                        w.begin_ime_for_target(
+                            ImeCompositionSource::MainMemoryTagInput,
+                            target,
+                            preedit,
+                        );
+                        cx.notify();
+                    });
+                }
+            } else if !composing && this.ime_memory_tag_input_target.is_some() {
+                this.ime_memory_tag_input_target = None;
+                if let Some(ws) = &this.workspace {
+                    ws.update(cx, |w, cx| {
+                        w.end_ime_for_source(ImeCompositionSource::MainMemoryTagInput);
+                        cx.notify();
+                    });
+                }
+            }
+        });
+
+        let mem_title_sub = cx.subscribe_in(
+            &memory_title_input,
+            window,
+            |this, input, ev: &InputEvent, _, cx| {
+                if this.syncing_inputs
+                    || !matches!(ev, InputEvent::Change)
+                    || input.read(cx).is_composing()
+                {
+                    return;
+                }
+                let val = input.read(cx).value().to_string();
+                let locked = this.ime_memory_title_target.take();
+                if let Some(ws) = &this.workspace {
+                    if let Some(lt) = locked {
+                        ws.update(cx, |w, cx| {
+                            let _ = w.commit_ime_target_edit(
+                                ImeCompositionSource::MainMemoryTitle,
+                                lt,
+                                val.clone(),
+                            );
+                            cx.notify();
+                        });
+                    }
+                    let _ = this.memory_tab.set_selected_text_field(
+                        ws.read(cx),
+                        MemoryTextField::Title,
+                        val,
+                    );
+                }
+                cx.notify();
+            },
+        );
+        let mem_summary_sub = cx.subscribe_in(
+            &memory_summary_area,
+            window,
+            |this, area, ev: &InputEvent, _, cx| {
+                if this.syncing_inputs
+                    || !matches!(ev, InputEvent::Change)
+                    || area.read(cx).is_composing()
+                {
+                    return;
+                }
+                let val = area.read(cx).value().to_string();
+                let locked = this.ime_memory_summary_target.take();
+                if let Some(ws) = &this.workspace {
+                    if let Some(lt) = locked {
+                        ws.update(cx, |w, cx| {
+                            let _ = w.commit_ime_target_edit(
+                                ImeCompositionSource::MainMemorySummary,
+                                lt,
+                                val.clone(),
+                            );
+                            cx.notify();
+                        });
+                    }
+                    let _ = this.memory_tab.set_selected_text_field(
+                        ws.read(cx),
+                        MemoryTextField::Summary,
+                        val,
+                    );
+                }
+                cx.notify();
+            },
+        );
+        let mem_location_sub = cx.subscribe_in(
+            &memory_location_area,
+            window,
+            |this, area, ev: &InputEvent, _, cx| {
+                if this.syncing_inputs
+                    || !matches!(ev, InputEvent::Change)
+                    || area.read(cx).is_composing()
+                {
+                    return;
+                }
+                let val = area.read(cx).value().to_string();
+                let locked = this.ime_memory_location_target.take();
+                if let Some(ws) = &this.workspace {
+                    if let Some(lt) = locked {
+                        ws.update(cx, |w, cx| {
+                            let _ = w.commit_ime_target_edit(
+                                ImeCompositionSource::MainMemoryLocation,
+                                lt,
+                                val.clone(),
+                            );
+                            cx.notify();
+                        });
+                    }
+                    let _ = this.memory_tab.set_selected_text_field(
+                        ws.read(cx),
+                        MemoryTextField::Location,
+                        val,
+                    );
+                }
+                cx.notify();
+            },
+        );
+        let mem_intent_sub = cx.subscribe_in(
+            &memory_intent_area,
+            window,
+            |this, area, ev: &InputEvent, _, cx| {
+                if this.syncing_inputs
+                    || !matches!(ev, InputEvent::Change)
+                    || area.read(cx).is_composing()
+                {
+                    return;
+                }
+                let val = area.read(cx).value().to_string();
+                let locked = this.ime_memory_intent_target.take();
+                if let Some(ws) = &this.workspace {
+                    if let Some(lt) = locked {
+                        ws.update(cx, |w, cx| {
+                            let _ = w.commit_ime_target_edit(
+                                ImeCompositionSource::MainMemoryIntent,
+                                lt,
+                                val.clone(),
+                            );
+                            cx.notify();
+                        });
+                    }
+                    let _ = this.memory_tab.set_selected_text_field(
+                        ws.read(cx),
+                        MemoryTextField::Intent,
+                        val,
+                    );
+                }
+                cx.notify();
+            },
+        );
+        let mem_outcome_sub = cx.subscribe_in(
+            &memory_outcome_area,
+            window,
+            |this, area, ev: &InputEvent, _, cx| {
+                if this.syncing_inputs
+                    || !matches!(ev, InputEvent::Change)
+                    || area.read(cx).is_composing()
+                {
+                    return;
+                }
+                let val = area.read(cx).value().to_string();
+                let locked = this.ime_memory_outcome_target.take();
+                if let Some(ws) = &this.workspace {
+                    if let Some(lt) = locked {
+                        ws.update(cx, |w, cx| {
+                            let _ = w.commit_ime_target_edit(
+                                ImeCompositionSource::MainMemoryOutcome,
+                                lt,
+                                val.clone(),
+                            );
+                            cx.notify();
+                        });
+                    }
+                    let _ = this.memory_tab.set_selected_text_field(
+                        ws.read(cx),
+                        MemoryTextField::Outcome,
+                        val,
+                    );
+                }
+                cx.notify();
+            },
+        );
+        let mem_tag_sub = cx.subscribe_in(
+            &memory_tag_input,
+            window,
+            |this, input, ev: &InputEvent, window, cx| {
+                if this.syncing_inputs || input.read(cx).is_composing() {
+                    return;
+                }
+                match ev {
+                    InputEvent::Change => {
+                        let val = input.read(cx).value().to_string();
+                        this.memory_tab.set_tag_input_draft(val.clone());
+                        if let Some(locked_target) = this.ime_memory_tag_input_target.take() {
+                            this.memory_tab.mark_ime_commit_enter_guard();
+                            if let Some(ws) = &this.workspace {
+                                ws.update(cx, |w, cx| {
+                                    let _ = w.commit_ime_target_edit(
+                                        ImeCompositionSource::MainMemoryTagInput,
+                                        locked_target,
+                                        val,
+                                    );
+                                    cx.notify();
+                                });
+                            }
+                        }
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        if this.memory_tab.consume_ime_commit_enter_guard() {
+                            return;
+                        }
+                        if this.state.active_tab() == TabId::Memories
+                            && !this.is_any_input_composing(cx)
+                            && let Some(ws) = &this.workspace
+                            && let Ok(ix) = this.memory_tab.add_tag(ws.read(cx))
+                        {
+                            this.memory_tag_scroll.scroll_to_item(ix);
+                            this.sync_memory_detail_inputs(window, cx);
+                            cx.notify();
+                        }
+                    }
+                    _ => {}
+                }
+            },
+        );
+
         let main_weak_close = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             main_weak_close
@@ -1624,6 +2085,18 @@ impl MainWindow {
             skill_cat_search_sub,
             skill_rep_name_sub,
             skill_rep_desc_sub,
+            obs_mem_title,
+            obs_mem_summary,
+            obs_mem_location,
+            obs_mem_intent,
+            obs_mem_outcome,
+            obs_mem_tag,
+            mem_title_sub,
+            mem_summary_sub,
+            mem_location_sub,
+            mem_intent_sub,
+            mem_outcome_sub,
+            mem_tag_sub,
             window_closed_sub,
         ];
         for (idx, field) in StatusField::ALL.into_iter().enumerate() {
@@ -1685,8 +2158,16 @@ impl MainWindow {
         self.ime_skill_catalog_search_target = None;
         self.ime_skill_replace_name_target = None;
         self.ime_skill_replace_desc_target = None;
+        self.ime_memory_title_target = None;
+        self.ime_memory_summary_target = None;
+        self.ime_memory_location_target = None;
+        self.ime_memory_intent_target = None;
+        self.ime_memory_outcome_target = None;
+        self.ime_memory_tag_input_target = None;
         self.personality_tab.reset_view_state();
         self.skill_tab.reset_view_state();
+        self.memory_tab.reset_view_state();
+        self.memory_confirm_return_focus = None;
         self.syncing_inputs = true;
         self.personality_search_input
             .update(cx, |s, cx| s.set_value("", window, cx));
@@ -1700,8 +2181,21 @@ impl MainWindow {
             .update(cx, |s, cx| s.set_value("", window, cx));
         self.skill_replace_desc_area
             .update(cx, |s, cx| s.set_value("", window, cx));
+        self.memory_title_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.memory_summary_area
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.memory_location_area
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.memory_intent_area
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.memory_outcome_area
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.memory_tag_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
         self.syncing_inputs = false;
         self.skill_tab.reconcile_with_workspace(ws.read(cx));
+        self.memory_tab.reconcile_with_workspace(ws.read(cx));
         let ws_sub = cx.observe_in(&ws, window, |this, _, window, cx| {
             this.sync_inputs_from_workspace(window, cx);
             cx.notify();
@@ -1713,16 +2207,32 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Returns `true` when either `Session::dirty()` OR GUI-only Tab 3 uncommitted state exists
-    /// (AUD-120). Strictly separates the two states while protecting both against silent loss.
+    fn combined_gui_uncommitted_summary(&self) -> Option<String> {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(s) = self.skill_tab.gui_uncommitted_summary() {
+            parts.push(s);
+        }
+        if let Some(m) = self.memory_tab.gui_uncommitted_summary() {
+            parts.push(m);
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join("・"))
+        }
+    }
+
+    /// Returns `true` when either `Session::dirty()` OR GUI-only Tab 3 / Tab 5 uncommitted state
+    /// exists (AUD-120). Strictly separates the two states while protecting both against silent loss.
     pub(crate) fn has_any_unsaved_or_uncommitted(&self, cx: &App) -> bool {
         self.workspace.as_ref().is_some_and(|w| w.read(cx).dirty())
             || self.skill_tab.has_gui_uncommitted_changes()
+            || self.memory_tab.has_gui_uncommitted_changes()
     }
 
     fn unsaved_or_uncommitted_block_message(&self, cx: &App, action: &str) -> String {
         let ws_dirty = self.workspace.as_ref().is_some_and(|w| w.read(cx).dirty());
-        let gui_summary = self.skill_tab.gui_uncommitted_summary();
+        let gui_summary = self.combined_gui_uncommitted_summary();
         match (ws_dirty, gui_summary) {
             (true, Some(summary)) => format!(
                 "未保存の変更と未反映入力（{summary}）があるため{action}できません。先に反映・破棄してください（破棄確認は R4-G5 で接続予定）。"
@@ -1738,7 +2248,7 @@ impl MainWindow {
     }
 
     /// Guard for save, recovery checkpoint, or Web export (AUD-120): rejects when IME is composing
-    /// or GUI-only Tab 3 uncommitted inputs / pending confirmations remain unresolved.
+    /// or GUI-only Tab 3 / Tab 5 uncommitted inputs / pending confirmations remain unresolved.
     pub(crate) fn can_save_or_checkpoint_now(&self, cx: &App) -> Result<(), String> {
         if self.is_any_input_composing(cx) {
             return Err(
@@ -1746,7 +2256,7 @@ impl MainWindow {
                     .to_owned(),
             );
         }
-        if let Some(summary) = self.skill_tab.gui_uncommitted_summary() {
+        if let Some(summary) = self.combined_gui_uncommitted_summary() {
             return Err(format!(
                 "未反映入力（{summary}）が残っているため出力・保存を保留しました。先に反映または「未反映を破棄」してください。"
             ));
@@ -1754,7 +2264,8 @@ impl MainWindow {
         Ok(())
     }
 
-    /// Runs Undo guarded by `SkillTabState::guard_undo_for_uncommitted` (AUD-119).
+    /// Runs Undo guarded by `SkillTabState::guard_undo_for_uncommitted` and
+    /// `MemoryTabState::check_undo_for_uncommitted` (AUD-119).
     pub(crate) fn try_undo(&mut self, cx: &mut Context<Self>) -> bool {
         if self.is_any_input_composing(cx) {
             return false;
@@ -1763,6 +2274,11 @@ impl MainWindow {
             return false;
         };
         if let Err(msg) = self.skill_tab.guard_undo_for_uncommitted(ws.read(cx)) {
+            self.open_error = Some(msg);
+            cx.notify();
+            return false;
+        }
+        if let Err(msg) = self.memory_tab.check_undo_for_uncommitted(ws.read(cx)) {
             self.open_error = Some(msg);
             cx.notify();
             return false;
@@ -1779,7 +2295,8 @@ impl MainWindow {
         res.unwrap_or(false)
     }
 
-    /// Runs Redo guarded by `SkillTabState::guard_redo_for_uncommitted` (AUD-119).
+    /// Runs Redo guarded by `SkillTabState::guard_redo_for_uncommitted` and
+    /// `MemoryTabState::check_redo_for_uncommitted` (AUD-119).
     pub(crate) fn try_redo(&mut self, cx: &mut Context<Self>) -> bool {
         if self.is_any_input_composing(cx) {
             return false;
@@ -1788,6 +2305,11 @@ impl MainWindow {
             return false;
         };
         if let Err(msg) = self.skill_tab.guard_redo_for_uncommitted(ws.read(cx)) {
+            self.open_error = Some(msg);
+            cx.notify();
+            return false;
+        }
+        if let Err(msg) = self.memory_tab.check_redo_for_uncommitted(ws.read(cx)) {
             self.open_error = Some(msg);
             cx.notify();
             return false;
@@ -1823,6 +2345,11 @@ impl MainWindow {
             cx.notify();
             return false;
         }
+        if let Err(msg) = self.memory_tab.check_undo_for_uncommitted(ws.read(cx)) {
+            self.open_error = Some(msg);
+            cx.notify();
+            return false;
+        }
         let res = ws.update(cx, |w, cx| {
             let r = w.undo_for_detached_token(token);
             cx.notify();
@@ -1850,6 +2377,11 @@ impl MainWindow {
             return false;
         }
         if let Err(msg) = self.skill_tab.guard_redo_for_uncommitted(ws.read(cx)) {
+            self.open_error = Some(msg);
+            cx.notify();
+            return false;
+        }
+        if let Err(msg) = self.memory_tab.check_redo_for_uncommitted(ws.read(cx)) {
             self.open_error = Some(msg);
             cx.notify();
             return false;
@@ -2153,7 +2685,7 @@ impl MainWindow {
                     return false;
                 }
                 let ws_dirty = self.workspace.as_ref().is_some_and(|w| w.read(cx).dirty());
-                let gui_summary = self.skill_tab.gui_uncommitted_summary();
+                let gui_summary = self.combined_gui_uncommitted_summary();
                 let (title, detail) = match (ws_dirty, gui_summary) {
                     (true, Some(summary)) => (
                         "未保存の変更と未反映入力があります".to_owned(),
@@ -2162,7 +2694,7 @@ impl MainWindow {
                         ),
                     ),
                     (false, Some(summary)) => (
-                        "未反映のスキル入力があります".to_owned(),
+                        "未反映の入力があります".to_owned(),
                         format!(
                             "Session は未変更ですが、未反映入力（{summary}）が存在します。このまま閉じると失われます。"
                         ),
@@ -2202,6 +2734,7 @@ impl MainWindow {
         let composing = self.is_any_input_composing(cx);
         if self.close_guard.resolve_unsaved_confirm(discard, composing) {
             self.skill_tab.discard_all_uncommitted_drafts();
+            self.memory_tab.discard_all_uncommitted_drafts();
             self.close_detached_compare_window(cx);
             window.remove_window();
             true
@@ -2270,6 +2803,7 @@ impl MainWindow {
         let p_len = ws.read(cx).personalities().len();
         self.personality_tab.reconcile_selected_slot(p_len);
         self.skill_tab.reconcile_with_workspace(ws.read(cx));
+        self.memory_tab.reconcile_with_workspace(ws.read(cx));
         let (name_val, reading_val, prof_val, cmp_val, status_ranks) = {
             let w = ws.read(cx);
             (
@@ -2287,6 +2821,7 @@ impl MainWindow {
             )
         };
         self.sync_skill_detail_inputs(window, cx);
+        self.sync_memory_detail_inputs(window, cx);
         self.syncing_inputs = true;
         if self.name_input.read(cx).value().as_ref() != name_val
             && !self.name_input.read(cx).is_composing()
@@ -2338,6 +2873,12 @@ impl MainWindow {
             || self.skill_catalog_search_input.read(cx).is_composing()
             || self.skill_replace_name_input.read(cx).is_composing()
             || self.skill_replace_desc_area.read(cx).is_composing()
+            || self.memory_title_input.read(cx).is_composing()
+            || self.memory_summary_area.read(cx).is_composing()
+            || self.memory_location_area.read(cx).is_composing()
+            || self.memory_intent_area.read(cx).is_composing()
+            || self.memory_outcome_area.read(cx).is_composing()
+            || self.memory_tag_input.read(cx).is_composing()
             || self
                 .workspace
                 .as_ref()
@@ -2691,7 +3232,7 @@ impl Render for MainWindow {
         let pal = ThemePalette::for_theme(settings.theme);
         let hc = pal.high_contrast;
         let ws_dirty = self.workspace.as_ref().is_some_and(|w| w.read(cx).dirty());
-        let gui_uncommitted_summary = self.skill_tab.gui_uncommitted_summary();
+        let gui_uncommitted_summary = self.combined_gui_uncommitted_summary();
         let ws_read_only = self.workspace.as_ref().is_some_and(|w| {
             w.read(cx)
                 .session()
@@ -2717,22 +3258,22 @@ impl Render for MainWindow {
         };
         let subtitle = if self.workspace.is_some() {
             if self.web_bridge.is_some() {
-                "Web 試作（端末内完結・外部送信なし：Tab 1〜4 編集・別名ダウンロード可／Tab 5・6 は未接続）"
+                "Web 試作（端末内完結・外部送信なし：Tab 1〜5 編集・別名ダウンロード可／Tab 6 は未接続）"
             } else {
-                "読込済み（Tab 1〜4 編集可／Tab 5・6・保存・新規作成・Markdown 入出力は未接続）"
+                "読込済み（Tab 1〜5 編集可／Tab 6・保存・新規作成・Markdown 入出力は未接続）"
             }
         } else if self.web_bridge.is_some() {
-            "Web 試作（未読込：「開く…」からローカル HTML シートを選択／外部送信なし・Tab 5・6 は未接続）"
+            "Web 試作（未読込：「開く…」からローカル HTML シートを選択／外部送信なし・Tab 6 は未接続）"
         } else {
-            "未読込（「開く…」から HTML シートを選択してください／Tab 5・6・保存・新規作成は未接続）"
+            "未読込（「開く…」から HTML シートを選択してください／Tab 6・保存・新規作成は未接続）"
         };
         let bottom_status = if let Some(notice) = &self.web_download_notice {
             notice.as_str()
         } else if self.workspace.is_some() {
             if self.web_bridge.is_some() {
-                "シート読込済み（Tab 1〜4 編集はブラウザ内完結。「別名で保存…」で別ファイルとしてダウンロード可。Tab 5・6 は未接続）"
+                "シート読込済み（Tab 1〜5 編集はブラウザ内完結。「別名で保存…」で別ファイルとしてダウンロード可。Tab 6 は未接続）"
             } else {
-                "シート読込済み（Tab 1〜4 編集可。Tab 5・6・保存・新規作成・Markdown 入出力は未接続）"
+                "シート読込済み（Tab 1〜5 編集可。Tab 6・保存・新規作成・Markdown 入出力は未接続）"
             }
         } else {
             self.state.status_message()
@@ -2964,6 +3505,7 @@ impl Render for MainWindow {
             TabId::Personalities => self
                 .render_personalities_tab(pal, window, cx)
                 .into_any_element(),
+            TabId::Memories => self.render_memories_tab(pal, window, cx).into_any_element(),
             _ => div()
                 .p_3()
                 .rounded_md()
@@ -3054,8 +3596,10 @@ impl Render for MainWindow {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_2()
+                    .min_w_0()
                     .child(
                         div()
                             .font_bold()
@@ -3185,6 +3729,19 @@ impl Render for MainWindow {
                             this.sync_skill_detail_inputs(window, cx);
                             cx.notify();
                         }
+                        TabId::Memories => {
+                            let moved_ix = ws.update(cx, |w, cx| {
+                                let _ = this.memory_tab.move_selected_up(w);
+                                let ix = this.memory_tab.selected_slot_index(w);
+                                cx.notify();
+                                ix
+                            });
+                            if let Some(ix) = moved_ix {
+                                this.scroll_memory_list_to(ix);
+                            }
+                            this.sync_memory_detail_inputs(window, cx);
+                            cx.notify();
+                        }
                         _ => {}
                     }
                 }
@@ -3208,6 +3765,19 @@ impl Render for MainWindow {
                                 cx.notify();
                             });
                             this.sync_skill_detail_inputs(window, cx);
+                            cx.notify();
+                        }
+                        TabId::Memories => {
+                            let moved_ix = ws.update(cx, |w, cx| {
+                                let _ = this.memory_tab.move_selected_down(w);
+                                let ix = this.memory_tab.selected_slot_index(w);
+                                cx.notify();
+                                ix
+                            });
+                            if let Some(ix) = moved_ix {
+                                this.scroll_memory_list_to(ix);
+                            }
+                            this.sync_memory_detail_inputs(window, cx);
                             cx.notify();
                         }
                         _ => {}
@@ -3557,6 +4127,11 @@ mod tests {
             ("down", "g1_shell::SelectNextSkillCandidate"),
             ("enter", "g1_shell::ApplySelectedSkillCandidate"),
             ("escape", "g1_shell::CloseSkillCatalog"),
+            ("up", "g1_shell::SelectPrevMemorySlot"),
+            ("down", "g1_shell::SelectNextMemorySlot"),
+            ("delete", "g1_shell::DeleteSelectedMemory"),
+            ("escape", "g1_shell::DismissMemoryConfirm"),
+            ("escape", "g1_shell::DismissMemoryTagConfirm"),
         ];
         assert_eq!(bindings.len(), expected.len());
         for (binding, (key, action_name)) in bindings.iter().zip(expected.iter()) {

@@ -398,27 +398,6 @@ impl CharacterSheet {
             .and_then(|entry| entry.json_object_span.slice(self.raw.as_bytes()).ok())
     }
 
-    /// Inspects only the HTML `<li>` start-tag attributes for `memories[index]` without silent
-    /// truncation (`AUD-147`). Returns empty when the item is a placeholder, JSON-only, or
-    /// fully preservable.
-    pub fn memory_html_preservation_issues(&self, index: usize) -> Vec<MemoryPreservationIssue> {
-        let Some(entry) = self.memories.get(index) else {
-            return Vec::new();
-        };
-        if entry.record.is_placeholder {
-            return Vec::new();
-        }
-        let (Some(li_span), Some(tag_encoding)) = (entry.html_li_span, entry.tag_encoding) else {
-            return Vec::new();
-        };
-        let Ok(li_bytes) = li_span.slice(self.raw.as_bytes()) else {
-            return vec![MemoryPreservationIssue::InvalidRawJson {
-                reason: "memory HTML <li> byte span unavailable".to_owned(),
-            }];
-        };
-        inspect_memory_html_attrs(li_bytes, tag_encoding).1
-    }
-
     /// Reports whether `memories[index]` can be losslessly preserved across destructive edits,
     /// 6↔7 boundary moves, and recovery/Undo (`AUD-147`).
     pub fn memory_preservation_report(&self, index: usize) -> MemoryPreservationReport {
@@ -1916,12 +1895,99 @@ impl CharacterSheetDraft {
         Ok(())
     }
 
-    /// Moves a memory from `from_pos` to `to_pos` (including across the 6↔7 HTML display boundary).
+    /// Reports whether the draft memory at `pos` can be losslessly preserved across destructive
+    /// edits, 6↔7 boundary moves, and recovery/Undo (`AUD-147`), combining baseline HTML/JSON
+    /// checks with live in-draft `field_edits` / `tags_edit` size checks.
     ///
-    /// Rejects moves that would push an HTML-unpreservable memory out of slots `0..6` into
-    /// JSON-only slots `6..` without silently dropping its original `<li>` attributes (`AUD-147`).
-    pub fn move_memory(
-        &mut self,
+    /// Returns `None` when `pos` is out of range.
+    pub fn memory_preservation_report(
+        &self,
+        baseline: &CharacterSheet,
+        pos: usize,
+    ) -> Option<MemoryPreservationReport> {
+        let len = self.memory_count(baseline);
+        if pos >= len {
+            return None;
+        }
+        match &self.memory_items {
+            None => Some(baseline.memory_preservation_report(pos)),
+            Some(items) => match &items[pos] {
+                MemoryDraftItem::Existing {
+                    source_index,
+                    field_edits,
+                    tags_edit,
+                    ..
+                } => {
+                    let base_report = baseline.memory_preservation_report(*source_index);
+                    if (!field_edits.is_empty() || tags_edit.is_some())
+                        && let Some(raw_obj) = baseline.memory_raw_object_json(*source_index)
+                    {
+                        let mut issues = match base_report {
+                            MemoryPreservationReport::Preservable(_) => Vec::new(),
+                            MemoryPreservationReport::Unpreservable { issues } => issues,
+                        };
+                        match patch_memory_json_object(raw_obj, field_edits, tags_edit.as_deref())
+                            .and_then(|patched| sanitize_json_object_for_script(&patched))
+                        {
+                            Ok(sanitized) => {
+                                if sanitized.len() > MAX_RAW_MEMORY_OBJECT_JSON_BYTES
+                                    && !issues.iter().any(|i| {
+                                        matches!(
+                                            i,
+                                            MemoryPreservationIssue::RawJsonSizeExceeded { .. }
+                                        )
+                                    })
+                                {
+                                    issues.push(MemoryPreservationIssue::RawJsonSizeExceeded {
+                                        bytes: sanitized.len(),
+                                        max: MAX_RAW_MEMORY_OBJECT_JSON_BYTES,
+                                    });
+                                }
+                            }
+                            Err(err) => {
+                                issues.push(MemoryPreservationIssue::InvalidRawJson {
+                                    reason: err.to_string(),
+                                });
+                            }
+                        }
+                        if issues.is_empty() {
+                            return Some(baseline.memory_preservation_report(*source_index));
+                        }
+                        return Some(MemoryPreservationReport::Unpreservable { issues });
+                    }
+                    Some(base_report)
+                }
+                MemoryDraftItem::PreservedRaw {
+                    raw_object_json,
+                    html_preservation,
+                    ..
+                } => {
+                    if raw_object_json.len() > MAX_RAW_MEMORY_OBJECT_JSON_BYTES {
+                        Some(MemoryPreservationReport::Unpreservable {
+                            issues: vec![MemoryPreservationIssue::RawJsonSizeExceeded {
+                                bytes: raw_object_json.len(),
+                                max: MAX_RAW_MEMORY_OBJECT_JSON_BYTES,
+                            }],
+                        })
+                    } else {
+                        Some(MemoryPreservationReport::Preservable(
+                            html_preservation.clone(),
+                        ))
+                    }
+                }
+                MemoryDraftItem::New(_) => Some(MemoryPreservationReport::Preservable(None)),
+            },
+        }
+    }
+
+    /// Checks whether moving the memory at `from_pos` to `to_pos` is permitted without mutating
+    /// the draft (`AUD-147`).
+    ///
+    /// Inspects every memory that would cross the 6↔7 HTML display boundary (`old_idx < 6` to
+    /// `new_idx >= 6`) — both direct moves and indirect pushes — using the unified
+    /// [`Self::memory_preservation_report`].
+    pub fn check_move_memory(
+        &self,
         baseline: &CharacterSheet,
         from_pos: usize,
         to_pos: usize,
@@ -1939,35 +2005,46 @@ impl CharacterSheetDraft {
             ));
         }
         if from_pos == to_pos {
-            self.prune_memories_if_unchanged(baseline);
             return Ok(());
         }
         let mut order: Vec<usize> = (0..len).collect();
         let moved = order.remove(from_pos);
         order.insert(to_pos, moved);
         for (new_idx, &old_idx) in order.iter().enumerate() {
-            if old_idx < 6 && new_idx >= 6 {
-                let source_idx = match &self.memory_items {
-                    Some(items) => match &items[old_idx] {
-                        MemoryDraftItem::Existing { source_index, .. } => Some(*source_index),
-                        MemoryDraftItem::PreservedRaw { .. } | MemoryDraftItem::New(_) => None,
-                    },
-                    None => Some(old_idx),
-                };
-                if let Some(si) = source_idx {
-                    let html_issues = baseline.memory_html_preservation_issues(si);
-                    if !html_issues.is_empty() {
-                        let summary = html_issues
-                            .iter()
-                            .map(ToString::to_string)
-                            .collect::<Vec<_>>()
-                            .join("; ");
-                        return Err(CoreError::InvalidEdit(format!(
-                            "cannot move memory across HTML/JSON boundary (slot {old_idx} -> {new_idx}): unpreservable HTML attributes ({summary})"
-                        )));
-                    }
-                }
+            if old_idx < 6
+                && new_idx >= 6
+                && let Some(report) = self.memory_preservation_report(baseline, old_idx)
+                && !report.is_preservable()
+            {
+                let summary = report
+                    .issues()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                return Err(CoreError::InvalidEdit(format!(
+                    "cannot move memory across HTML/JSON boundary (slot {old_idx} -> {new_idx}): unpreservable attributes ({summary})"
+                )));
             }
+        }
+        Ok(())
+    }
+
+    /// Moves a memory from `from_pos` to `to_pos` (including across the 6↔7 HTML display boundary).
+    ///
+    /// Rejects moves that would push an unpreservable memory out of slots `0..6` into
+    /// JSON-only slots `6..` (directly or indirectly) without mutating draft state (`AUD-147` /
+    /// `AUD-112`).
+    pub fn move_memory(
+        &mut self,
+        baseline: &CharacterSheet,
+        from_pos: usize,
+        to_pos: usize,
+    ) -> Result<(), CoreError> {
+        self.check_move_memory(baseline, from_pos, to_pos)?;
+        if from_pos == to_pos {
+            self.prune_memories_if_unchanged(baseline);
+            return Ok(());
         }
         let items = self.ensure_memory_items(baseline)?;
         let item = items.remove(from_pos);
@@ -2161,51 +2238,54 @@ impl CharacterSheetDraft {
         Ok(added)
     }
 
-    fn check_memory_pos_destructive_preservable(
+    fn check_destructive_memory_edit(
         &self,
         baseline: &CharacterSheet,
         pos: usize,
         action: &str,
     ) -> Result<(), CoreError> {
-        match &self.memory_items {
-            None => check_baseline_memory_destructive_preservable(baseline, pos, action),
-            Some(items) => match &items[pos] {
-                MemoryDraftItem::Existing {
-                    source_index,
-                    field_edits,
-                    tags_edit,
-                    ..
-                } => {
-                    check_baseline_memory_destructive_preservable(baseline, *source_index, action)?;
-                    if (!field_edits.is_empty() || tags_edit.is_some())
-                        && let Some(raw_obj) = baseline.memory_raw_object_json(*source_index)
-                    {
-                        let patched =
-                            patch_memory_json_object(raw_obj, field_edits, tags_edit.as_deref())?;
-                        let sanitized = sanitize_json_object_for_script(&patched)?;
-                        if sanitized.len() > MAX_RAW_MEMORY_OBJECT_JSON_BYTES {
-                            return Err(CoreError::InvalidEdit(format!(
-                                "cannot {action} memory at slot {pos}: patched JSON size ({} B) exceeds {MAX_RAW_MEMORY_OBJECT_JSON_BYTES} B",
-                                sanitized.len()
-                            )));
-                        }
-                    }
-                    Ok(())
-                }
-                MemoryDraftItem::PreservedRaw {
-                    raw_object_json, ..
-                } => {
-                    if raw_object_json.len() > MAX_RAW_MEMORY_OBJECT_JSON_BYTES {
-                        return Err(CoreError::InvalidEdit(format!(
-                            "cannot {action} memory at slot {pos}: raw JSON size ({} B) exceeds {MAX_RAW_MEMORY_OBJECT_JSON_BYTES} B",
-                            raw_object_json.len()
-                        )));
-                    }
-                    Ok(())
-                }
-                MemoryDraftItem::New(_) => Ok(()),
-            },
+        if baseline.whole_sheet_read_only() {
+            return Err(CoreError::WholeSheetReadOnly);
         }
+        if !baseline.is_section_editable(SectionName::Memories) {
+            return Err(CoreError::SectionReadOnly(SectionName::Memories));
+        }
+        let Some(report) = self.memory_preservation_report(baseline, pos) else {
+            return Err(CoreError::InvalidEdit(format!(
+                "memory index {pos} out of range"
+            )));
+        };
+        if !report.is_preservable() {
+            let summary = report
+                .issues()
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Err(CoreError::InvalidEdit(format!(
+                "cannot {action} memory at slot {pos}: unpreservable attributes ({summary})"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Checks whether removing the memory at `pos` is permitted without mutating the draft (`AUD-147`).
+    pub fn check_remove_memory(
+        &self,
+        baseline: &CharacterSheet,
+        pos: usize,
+    ) -> Result<(), CoreError> {
+        self.check_destructive_memory_edit(baseline, pos, "remove")
+    }
+
+    /// Checks whether replacing the memory at `pos` with a blank placeholder is permitted without
+    /// mutating the draft (`AUD-147`).
+    pub fn check_replace_memory_with_placeholder(
+        &self,
+        baseline: &CharacterSheet,
+        pos: usize,
+    ) -> Result<(), CoreError> {
+        self.check_destructive_memory_edit(baseline, pos, "replace")
     }
 
     /// Removes the memory at `pos`.
@@ -2216,18 +2296,7 @@ impl CharacterSheetDraft {
         baseline: &CharacterSheet,
         pos: usize,
     ) -> Result<(), CoreError> {
-        if baseline.whole_sheet_read_only() {
-            return Err(CoreError::WholeSheetReadOnly);
-        }
-        if !baseline.is_section_editable(SectionName::Memories) {
-            return Err(CoreError::SectionReadOnly(SectionName::Memories));
-        }
-        if pos >= self.memory_count(baseline) {
-            return Err(CoreError::InvalidEdit(format!(
-                "memory index {pos} out of range"
-            )));
-        }
-        self.check_memory_pos_destructive_preservable(baseline, pos, "remove")?;
+        self.check_remove_memory(baseline, pos)?;
         let items = self.ensure_memory_items(baseline)?;
         items.remove(pos);
         self.prune_memories_if_unchanged(baseline);
@@ -2275,18 +2344,7 @@ impl CharacterSheetDraft {
         baseline: &CharacterSheet,
         pos: usize,
     ) -> Result<(), CoreError> {
-        if baseline.whole_sheet_read_only() {
-            return Err(CoreError::WholeSheetReadOnly);
-        }
-        if !baseline.is_section_editable(SectionName::Memories) {
-            return Err(CoreError::SectionReadOnly(SectionName::Memories));
-        }
-        if pos >= self.memory_count(baseline) {
-            return Err(CoreError::InvalidEdit(format!(
-                "memory index {pos} out of range"
-            )));
-        }
-        self.check_memory_pos_destructive_preservable(baseline, pos, "replace")?;
+        self.check_replace_memory_with_placeholder(baseline, pos)?;
         let items = self.ensure_memory_items(baseline)?;
         items[pos] = MemoryDraftItem::New(MemoryRecord::empty_placeholder());
         Ok(())
@@ -5573,26 +5631,6 @@ fn is_canonical_memory_html_attr(lower_name: &str) -> bool {
             | "data-memory-outcome"
             | "data-memory-tags"
     )
-}
-
-fn check_baseline_memory_destructive_preservable(
-    baseline: &CharacterSheet,
-    source_index: usize,
-    action: &str,
-) -> Result<(), CoreError> {
-    let report = baseline.memory_preservation_report(source_index);
-    if !report.is_preservable() {
-        let summary = report
-            .issues()
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("; ");
-        return Err(CoreError::InvalidEdit(format!(
-            "cannot {action} memory at slot {source_index}: unpreservable attributes ({summary})"
-        )));
-    }
-    Ok(())
 }
 
 fn inspect_memory_html_attrs(

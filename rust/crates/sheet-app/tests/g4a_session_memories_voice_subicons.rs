@@ -2378,7 +2378,7 @@ fn aud_147_memory_html_and_json_preservation_bounds_and_loss_prevention() {
             "262145-json",
             json262145,
             r#" data-extra="OK""#.to_owned(),
-            false,
+            true,
             "raw_json",
         ),
         (
@@ -2596,6 +2596,251 @@ fn aud_147_memory_html_and_json_preservation_bounds_and_loss_prevention() {
         let sheet = load_character_sheet(raw).unwrap();
         assert!(!sheet.is_section_editable(sheet_core::SectionName::Memories));
         assert!(sheet.memories().is_empty());
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn aud_147_oversize_json_boundary_move_and_shared_eligibility() {
+    let dir = unique_temp_dir("aud-147-oversize");
+    let build_sheet_with_mem_at = |target_slot: usize, mem_json: &str, extra_html: &str| {
+        let mut s = String::from_utf8(blank_html()).unwrap();
+        let mut mems = Vec::new();
+        for i in 0..8 {
+            if i == target_slot {
+                mems.push(mem_json.to_owned());
+            } else {
+                mems.push(format!(
+                    r#"{{"id":"mem-{i}","title":"記憶{i}","summary":"s{i}","location":"l{i}","intent":"i{i}","outcome":"o{i}","tags":[],"isPlaceholder":false}}"#
+                ));
+            }
+        }
+        s = s.replace(
+            "\"memories\": []",
+            &format!("\"memories\": [{}]", mems.join(",\n      ")),
+        );
+        let mut lis = Vec::new();
+        for i in 0..6 {
+            if i == target_slot {
+                lis.push(format!(
+                    r#"<li data-memory-id="mem-A" data-memory-title="旧タイトル" data-memory-summary="旧要約" data-memory-location="旧場所" data-memory-intent="旧意図" data-memory-outcome="旧結果" data-memory-tags="t1|t2"{extra_html}>旧タイトル</li>"#
+                ));
+            } else {
+                lis.push(format!(
+                    r#"<li data-memory-id="mem-{i}" data-memory-title="記憶{i}" data-memory-summary="s{i}" data-memory-location="l{i}" data-memory-intent="i{i}" data-memory-outcome="o{i}" data-memory-tags="">記憶{i}</li>"#
+                ));
+            }
+        }
+        let ul_start = s.find("<ul id=\"memories-value\"").unwrap();
+        let ul_end = s[ul_start..].find("</ul>").unwrap() + ul_start + 5;
+        s.replace_range(
+            ul_start..ul_end,
+            &format!(
+                "<ul id=\"memories-value\" class=\"item-list grid\">{}</ul>",
+                lis.join("")
+            ),
+        );
+        s.into_bytes()
+    };
+
+    // 0. Exact boundary: 262,143 and 262,144 B stay preservable and allow 6 <-> 7 boundary move.
+    for jlen in [262_143usize, 262_144usize] {
+        let mem = mem0_json_with_exact_bytes(jlen);
+        let raw = build_sheet_with_mem_at(0, &mem, r#" data-extra="OK""#);
+        let mut sess =
+            Session::open_bytes(format!("ok-{jlen}.html"), raw, ProcessSaveGate::new()).unwrap();
+        assert!(matches!(
+            sess.memory_preservation_report(0),
+            Some(MemoryPreservationReport::Preservable(Some(_)))
+        ));
+        assert!(sess.can_move_memory(0, 6).is_ok());
+        assert!(sess.can_remove_memory(0).is_ok());
+        assert!(sess.can_replace_memory_with_placeholder(0).is_ok());
+        sess.move_memory(0, 6).unwrap();
+        assert!(sess.undo().unwrap());
+        let txt = String::from_utf8(sess.render_draft_bytes().unwrap()).unwrap();
+        assert!(txt.contains(r#"data-extra="OK""#));
+        assert!(txt.contains(r#"data-memory-tags="t1|t2""#));
+    }
+
+    // 1. Direct move_memory(0, 6) on 262,145 B JSON with safe data-extra="OK" + pipe tags + unknown JSON key.
+    {
+        let json262145 = mem0_json_with_exact_bytes(262_145);
+        assert!(json262145.contains("\"pad\":\""));
+        let raw = build_sheet_with_mem_at(0, &json262145, r#" data-extra="OK""#);
+        let base_path = dir.join("direct-262145.html");
+        std::fs::write(&base_path, &raw).unwrap();
+        let mut sess =
+            Session::open_file(&base_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        assert!(matches!(
+            sess.memory_preservation_report(0),
+            Some(MemoryPreservationReport::Unpreservable { .. })
+        ));
+        assert!(sess.can_remove_memory(0).is_err());
+        assert!(sess.can_replace_memory_with_placeholder(0).is_err());
+        assert!(sess.can_move_memory(0, 6).is_err());
+        assert!(sess.can_move_memory(0, 1).is_ok());
+        let g0 = sess.generation();
+        let d0 = sess.dirty();
+        let rendered0 = sess.render_draft_bytes().unwrap();
+
+        assert!(sess.move_memory(0, 6).is_err());
+        assert_eq!(sess.generation(), g0);
+        assert_eq!(sess.dirty(), d0);
+        assert!(!sess.undo().unwrap());
+        assert_eq!(sess.render_draft_bytes().unwrap(), rendered0);
+        assert!(sess.remove_memory(0).is_err());
+        assert!(sess.replace_memory_with_placeholder(0).is_err());
+        assert_eq!(sess.generation(), g0);
+        assert_eq!(sess.dirty(), d0);
+
+        // Moving WITHIN HTML slots 0..6 stays allowed and preserves attrs + pipe tags verbatim.
+        sess.move_memory(0, 1).unwrap();
+        let in_html = String::from_utf8(sess.render_draft_bytes().unwrap()).unwrap();
+        assert!(in_html.contains(r#"data-extra="OK""#));
+        assert!(in_html.contains(r#"data-memory-tags="t1|t2""#));
+        assert!(sess.undo().unwrap());
+
+        // Unrelated memories and sections remain editable, and source file stays untouched.
+        assert!(sess.can_remove_memory(1).is_ok());
+        sess.edit_name("別区画編集OK").unwrap();
+        sess.edit_memory_field(1, MemoryField::Title, "他記憶更新")
+            .unwrap();
+        let out_path = dir.join("direct-262145-other.html");
+        let saved = save_to(&mut sess, &out_path);
+        let saved_txt = String::from_utf8(saved).unwrap();
+        assert!(saved_txt.contains(r#"data-extra="OK""#));
+        assert!(saved_txt.contains(r#"data-memory-tags="t1|t2""#));
+        assert_eq!(std::fs::read(&base_path).unwrap(), raw);
+    }
+
+    // 2. Indirect push: 262,145 B at slot 5 pushed to slot 6 by move_memory(6, 0).
+    {
+        let json262145 = mem0_json_with_exact_bytes(262_145);
+        let raw = build_sheet_with_mem_at(5, &json262145, r#" data-extra="OK""#);
+        let mut sess =
+            Session::open_bytes("indirect-262145.html", raw, ProcessSaveGate::new()).unwrap();
+        let g0 = sess.generation();
+        let d0 = sess.dirty();
+        let rendered0 = sess.render_draft_bytes().unwrap();
+        assert!(sess.can_move_memory(6, 0).is_err());
+        assert!(
+            sess.move_memory(6, 0).is_err(),
+            "indirect push of 262,145 B memory (slot 5 -> 6) MUST be rejected"
+        );
+        assert_eq!(sess.generation(), g0);
+        assert_eq!(sess.dirty(), d0);
+        assert!(!sess.undo().unwrap());
+        assert_eq!(sess.render_draft_bytes().unwrap(), rendered0);
+    }
+
+    // 3. JSON-only slot (>= 6) with 262,145 B can still reorder within 6.. and accept non-destructive edit.
+    {
+        let json262145 = mem0_json_with_exact_bytes(262_145);
+        let raw = build_sheet_with_mem_at(6, &json262145, "");
+        let mut sess =
+            Session::open_bytes("json-only-262145.html", raw, ProcessSaveGate::new()).unwrap();
+        assert!(matches!(
+            sess.memory_preservation_report(6),
+            Some(MemoryPreservationReport::Unpreservable { .. })
+        ));
+        assert!(sess.can_remove_memory(6).is_err());
+        assert!(sess.can_move_memory(6, 7).is_ok());
+        sess.move_memory(6, 7).unwrap();
+        sess.edit_memory_field(7, MemoryField::Title, "JSON枠編集")
+            .unwrap();
+        let rendered = sess.render_draft_bytes().unwrap();
+        let reloaded = load_character_sheet(rendered).unwrap();
+        assert_eq!(reloaded.memories()[7].record.title, "JSON枠編集");
+    }
+
+    // 4. SSSE-DRAFT-2 recovery boundary move: source_index=0 moved to slot 6.
+    {
+        let json262145 = mem0_json_with_exact_bytes(262_145);
+        let raw = build_sheet_with_mem_at(0, &json262145, r#" data-extra="OK""#);
+        let donor =
+            Session::open_bytes("donor-262145.html", raw.clone(), ProcessSaveGate::new()).unwrap();
+        let mut rec =
+            Session::open_bytes("target-262145.html", raw, ProcessSaveGate::new()).unwrap();
+        let cp = donor.export_recovery_payload();
+        // Rewrite memory indices so source_index=0 lands at index 6 (crosses 6 <-> 7).
+        let mut lines: Vec<String> = cp.lines().map(ToOwned::to_owned).collect();
+        let mut slot_blocks: Vec<Vec<String>> = vec![Vec::new(); 8];
+        let mut other_lines = Vec::new();
+        for line in lines.drain(..) {
+            if let Some(rest) = line.strip_prefix("memory.")
+                && let Some((idx_s, suffix)) = rest.split_once('.')
+                && let Ok(idx) = idx_s.parse::<usize>()
+                && idx < 8
+            {
+                slot_blocks[idx].push(suffix.to_owned());
+            } else {
+                other_lines.push(line);
+            }
+        }
+        let moved_block = slot_blocks.remove(0);
+        slot_blocks.insert(6, moved_block);
+        let mut forged = other_lines;
+        for (new_idx, block) in slot_blocks.iter().enumerate() {
+            for suffix in block {
+                forged.push(format!("memory.{new_idx}.{suffix}"));
+            }
+        }
+        let forged_cp = forged.join("\n");
+        let g0 = rec.generation();
+        let d0 = rec.dirty();
+        let rendered0 = rec.render_draft_bytes().unwrap();
+        assert!(
+            rec.apply_recovery_payload(&forged_cp).is_err(),
+            "SSSE-DRAFT-2 recovery moving 262,145 B memory from slot 0 to 6 MUST be rejected"
+        );
+        assert_eq!(rec.generation(), g0);
+        assert_eq!(rec.dirty(), d0);
+        assert_eq!(rec.render_draft_bytes().unwrap(), rendered0);
+    }
+
+    // 5. Live-edited JSON overflow: 262,140 B baseline -> edit Summary past 262,144 B -> Undo restores eligibility.
+    {
+        let json262140 = mem0_json_with_exact_bytes(262_140);
+        let raw = build_sheet_with_mem_at(0, &json262140, r#" data-extra="OK""#);
+        let mut sess =
+            Session::open_bytes("live-overflow.html", raw, ProcessSaveGate::new()).unwrap();
+        assert!(matches!(
+            sess.memory_preservation_report(0),
+            Some(MemoryPreservationReport::Preservable(_))
+        ));
+        assert!(sess.can_move_memory(0, 6).is_ok());
+        sess.edit_memory_field(0, MemoryField::Summary, "旧要約XXXXXXXX")
+            .unwrap();
+        let live_report = sess.memory_preservation_report(0);
+        assert!(
+            matches!(
+                live_report,
+                Some(MemoryPreservationReport::Unpreservable { .. })
+            ),
+            "live-edited JSON crossing 262,144 B MUST report Unpreservable, got {live_report:?}"
+        );
+        assert!(sess.can_move_memory(0, 6).is_err());
+        assert!(sess.can_remove_memory(0).is_err());
+        assert!(sess.can_replace_memory_with_placeholder(0).is_err());
+        let g1 = sess.generation();
+        assert!(
+            sess.move_memory(0, 6).is_err(),
+            "live-edited overflow memory MUST refuse move_memory(0, 6)"
+        );
+        assert!(sess.remove_memory(0).is_err());
+        assert!(sess.replace_memory_with_placeholder(0).is_err());
+        assert_eq!(sess.generation(), g1);
+
+        // Undo brings JSON back to 262,140 B -> Preservable and boundary move allowed again.
+        assert!(sess.undo().unwrap());
+        assert!(matches!(
+            sess.memory_preservation_report(0),
+            Some(MemoryPreservationReport::Preservable(_))
+        ));
+        assert!(sess.can_move_memory(0, 6).is_ok());
+        sess.move_memory(0, 6).unwrap();
     }
 
     let _ = std::fs::remove_dir_all(&dir);

@@ -737,26 +737,39 @@ impl Session {
     }
 
     /// Reports whether the memory at `pos` can be losslessly preserved across destructive edits,
-    /// 6↔7 boundary moves, and recovery/Undo (`AUD-147`). Returns `None` if `pos` is out of range.
+    /// 6↔7 boundary moves, and recovery/Undo (`AUD-147`). Delegates to the live draft check so
+    /// UI queries and mutation guards share one source of truth. Returns `None` if out of range.
     pub fn memory_preservation_report(&self, pos: usize) -> Option<MemoryPreservationReport> {
-        let meta = self.current.memory_meta.get(pos)?;
-        let baseline = self.verified_baseline.sheet();
-        if let Some(si) = meta.source_index {
-            Some(baseline.memory_preservation_report(si))
-        } else if let Some(raw_obj) = meta.raw_object_json.as_deref()
-            && raw_obj.len() > sheet_core::MAX_RAW_MEMORY_OBJECT_JSON_BYTES
-        {
-            Some(MemoryPreservationReport::Unpreservable {
-                issues: vec![sheet_core::MemoryPreservationIssue::RawJsonSizeExceeded {
-                    bytes: raw_obj.len(),
-                    max: sheet_core::MAX_RAW_MEMORY_OBJECT_JSON_BYTES,
-                }],
-            })
-        } else {
-            Some(MemoryPreservationReport::Preservable(
-                meta.html_preservation.as_deref().cloned(),
-            ))
-        }
+        self.current
+            .draft
+            .memory_preservation_report(self.verified_baseline.sheet(), pos)
+    }
+
+    /// Checks whether removing the memory at `pos` is permitted without mutating session state (`AUD-147`).
+    pub fn can_remove_memory(&self, pos: usize) -> Result<(), AppError> {
+        Ok(self
+            .current
+            .draft
+            .check_remove_memory(self.verified_baseline.sheet(), pos)?)
+    }
+
+    /// Checks whether replacing the memory at `pos` with a blank placeholder is permitted without
+    /// mutating session state (`AUD-147`).
+    pub fn can_replace_memory_with_placeholder(&self, pos: usize) -> Result<(), AppError> {
+        Ok(self
+            .current
+            .draft
+            .check_replace_memory_with_placeholder(self.verified_baseline.sheet(), pos)?)
+    }
+
+    /// Checks whether moving the memory from `from_pos` to `to_pos` (including indirect 6↔7 pushes)
+    /// is permitted without mutating session state (`AUD-147`).
+    pub fn can_move_memory(&self, from_pos: usize, to_pos: usize) -> Result<(), AppError> {
+        Ok(self.current.draft.check_move_memory(
+            self.verified_baseline.sheet(),
+            from_pos,
+            to_pos,
+        )?)
     }
 
     pub fn voice_state(&self) -> &VoiceState {
@@ -1280,13 +1293,16 @@ impl Session {
                     None => alloc_origin_uid(),
                 };
                 let (raw_object_json, html_preservation) = if let Some(si) = src {
-                    let raw = baseline.memory_raw_object_json(si).and_then(|b| {
-                        patch_memory_raw_json_to_match(
-                            b,
-                            &baseline.memories()[si].record,
-                            &staged_semantic.memories[idx],
-                        )
-                    });
+                    let raw = baseline
+                        .memory_raw_object_json(si)
+                        .and_then(|b| {
+                            patch_memory_raw_json_to_match(
+                                b,
+                                &baseline.memories()[si].record,
+                                &staged_semantic.memories[idx],
+                            )
+                        })
+                        .filter(|s| s.len() <= sheet_core::MAX_RAW_MEMORY_OBJECT_JSON_BYTES);
                     let html = baseline
                         .memory_html_preservation(si)
                         .map(Arc::new)

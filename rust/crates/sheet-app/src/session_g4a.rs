@@ -989,14 +989,24 @@ pub(crate) fn rebuild_memories_draft(
                             &target_records[idx],
                         )
                     })
-                    .or_else(|| m.raw_object_json.clone());
+                    .filter(|s| s.len() <= MAX_RAW_MEMORY_OBJECT_JSON_BYTES)
+                    .or_else(|| {
+                        m.raw_object_json
+                            .clone()
+                            .filter(|s| s.len() <= MAX_RAW_MEMORY_OBJECT_JSON_BYTES)
+                    });
                 let html = baseline
                     .memory_html_preservation(s)
                     .map(Arc::new)
                     .or_else(|| m.html_preservation.clone());
                 (raw, html)
             } else {
-                (m.raw_object_json.clone(), m.html_preservation.clone())
+                (
+                    m.raw_object_json
+                        .clone()
+                        .filter(|s| s.len() <= MAX_RAW_MEMORY_OBJECT_JSON_BYTES),
+                    m.html_preservation.clone(),
+                )
             };
             MemoryHistoryMeta {
                 source_index: si,

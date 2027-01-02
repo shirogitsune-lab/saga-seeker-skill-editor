@@ -242,6 +242,16 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "g4b_memories_view::tests::aud_149_real_window_mouse_free_tab_order_and_tag_keyboard_flow",
         "g4b_memories::tests::aud_150_confirm_flow_guards_post_request_edits_and_state_changes",
     ),
+    "R4-G4C": (
+        "g4c_api_sub_icon_slot_summaries_voice_restore_and_backup",
+        "g4c_voice_icons::tests::g4c_01_voice_display_overlay_12_requirements_and_aud140",
+        "g4c_voice_icons::tests::g4c_02_sub_icons_legacy_label_aud146_uid_draft_aud148_and_confirm_aud150",
+        "g4c_voice_icons::tests::g4c_03_thumbnail_cache_bounds_lru_stale_async_and_corrupt_isolation",
+        "g4c_voice_icons::tests::g4c_04_aud74_combined_delete_readonly_isolation_and_cross_tab_bytes",
+        "g4c_voice_icons_view::tests::g4c_05_keybindings_focus_contexts_and_copy_consistency",
+        "g4c_voice_icons_view::tests::g4c_06_real_window_tab6_mouse_free_keyboard_overlay_and_scroll_bounds",
+        "g4c_voice_icons_view::tests::g4c_07_real_window_tab6_ime_guards_corrupt_icon_and_cross_tab_regression",
+    ),
 }
 
 # Exact list of Rust tests gated by SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1 (aud_90 stays unconditional).
@@ -260,6 +270,8 @@ REAL_WINDOW_GATED_TESTS = (
     "g4b_memories_view::tests::g4b_07_real_window_tab5_ime_uncommitted_conflicts_and_aud147_controls",
     "g4b_memories_view::tests::aud_148_real_window_dirty_tag_delete_button_and_key_guard",
     "g4b_memories_view::tests::aud_149_real_window_mouse_free_tab_order_and_tag_keyboard_flow",
+    "g4c_voice_icons_view::tests::g4c_06_real_window_tab6_mouse_free_keyboard_overlay_and_scroll_bounds",
+    "g4c_voice_icons_view::tests::g4c_07_real_window_tab6_ime_guards_corrupt_icon_and_cross_tab_regression",
     "tests::r4_g1_gpui_action_dispatch_and_focus_traversal",
     "tests::aud_91_92_93_normal_startup_two_window_and_ime_integration",
     "tests::aud_94_95_real_window_compare_lifecycle_and_ime_close_guard",
@@ -287,7 +299,7 @@ S2_GROUPS = (
 S3_GROUPS = ("S3-01", "S3-03", "S3-04", "S3-05", "S3-06", "S3-07", "S3-08", "S3-09")
 S4_GROUPS = ("S4-01", "S4-02", "S4-03", "S4-04", "S4-05")
 S5_GROUPS = ("S5-01", "S5-02", "S5-03")
-R4_GROUPS = ("R4-INIT", "R4-G1", "R4-G2", "V3-NR", "R4-G3-INIT", "R4-G3A", "R4-G3B", "R4-G3C", "R4-G3D", "R4-G4A", "R4-G4B")
+R4_GROUPS = ("R4-INIT", "R4-G1", "R4-G2", "V3-NR", "R4-G3-INIT", "R4-G3A", "R4-G3B", "R4-G3C", "R4-G3D", "R4-G4A", "R4-G4B", "R4-G4C")
 
 REQUIRED_COMPILE_FAIL_DOCTESTS = 3
 DOCTEST_COMPILE_FAIL_RE = re.compile(
@@ -650,6 +662,14 @@ def run_self_test() -> int:
         ("aud_148_real_window_dirty_tag_delete_button_and_key_guard", "R4-G4B"),
         ("aud_149_real_window_mouse_free_tab_order_and_tag_keyboard_flow", "R4-G4B"),
         ("aud_150_confirm_flow_guards_post_request_edits_and_state_changes", "R4-G4B"),
+        ("g4c_api_sub_icon_slot_summaries_voice_restore_and_backup", "R4-G4C"),
+        ("g4c_01_voice_display_overlay_12_requirements_and_aud140", "R4-G4C"),
+        ("g4c_02_sub_icons_legacy_label_aud146_uid_draft_aud148_and_confirm_aud150", "R4-G4C"),
+        ("g4c_03_thumbnail_cache_bounds_lru_stale_async_and_corrupt_isolation", "R4-G4C"),
+        ("g4c_04_aud74_combined_delete_readonly_isolation_and_cross_tab_bytes", "R4-G4C"),
+        ("g4c_05_keybindings_focus_contexts_and_copy_consistency", "R4-G4C"),
+        ("g4c_06_real_window_tab6_mouse_free_keyboard_overlay_and_scroll_bounds", "R4-G4C"),
+        ("g4c_07_real_window_tab6_ime_guards_corrupt_icon_and_cross_tab_regression", "R4-G4C"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -664,8 +684,8 @@ def run_self_test() -> int:
         rw_skip_errs
         or rw_skip_sum["real_window_mode"] != "skipped_in_ci"
         or rw_skip_sum["real_window_ui_executed"] is not False
-        or rw_skip_sum["real_window_gated_total"] != 19
-        or rw_skip_sum["real_window_gated_passed_in_log"] != 19
+        or rw_skip_sum["real_window_gated_total"] != 21
+        or rw_skip_sum["real_window_gated_passed_in_log"] != 21
     ):
         print(f"SELF_TEST_FAILED(real_window skipped_in_ci): {rw_skip_sum}", file=sys.stderr)
         return 1
@@ -675,13 +695,13 @@ def run_self_test() -> int:
         rw_exec_errs
         or rw_exec_sum["real_window_mode"] != "executed"
         or rw_exec_sum["real_window_ui_executed"] is not True
-        or rw_exec_sum["real_window_gated_total"] != 19
-        or rw_exec_sum["real_window_gated_passed_in_log"] != 19
+        or rw_exec_sum["real_window_gated_total"] != 21
+        or rw_exec_sum["real_window_gated_passed_in_log"] != 21
     ):
         print(f"SELF_TEST_FAILED(real_window executed): {rw_exec_sum}", file=sys.stderr)
         return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (125/125 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (133/133 cases passed)")
     return 0
 
 

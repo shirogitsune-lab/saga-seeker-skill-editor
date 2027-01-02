@@ -9,10 +9,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use sheet_core::{
-    CharacterSheet, CharacterSheetDraft, CoreError, DefaultSkillRecord, MemoryField,
-    MemoryPreservationReport, MemoryRecord, PersonalityKeywordRecord, ProfileField, SkillKind,
-    StatusField, StatusRank, SubIconInfo, VoiceEmptyKind, VoiceState, load_character_sheet,
-    patch_sub_icon_label_in_object, render_and_verify, validate_additional_icon_label,
+    CharacterSheet, CharacterSheetDraft, CoreError, DefaultSkillRecord, MAX_ADDITIONAL_ICONS,
+    MemoryField, MemoryPreservationReport, MemoryRecord, PersonalityKeywordRecord, ProfileField,
+    SkillKind, StatusField, StatusRank, SubIconInfo, VoiceEmptyKind, VoiceState,
+    load_character_sheet, patch_sub_icon_label_in_object, render_and_verify,
+    validate_additional_icon_label,
 };
 
 use crate::identity::{
@@ -363,6 +364,35 @@ pub struct MemoryHistorySlotSummary {
     pub record: MemoryRecord,
 }
 
+/// Ephemeral session-internal summary for an additional icon slot (R4-G4c).
+/// Never serialized to HTML, JSON, or `SSSE-DRAFT-2`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubIconHistorySlotSummary {
+    pub sub_icon_uid: u64,
+    pub label: String,
+    pub data_uri: String,
+}
+
+/// Opaque in-session backup returned when deleting an additional icon so an unsaved deletion can
+/// be restored with its original `sub_icon_uid`, `source_index`, legacy label, and unknown JSON
+/// attributes intact (`R4-G4c` / `AUD-141` / `AUD-144` / `AUD-145` / `AUD-146`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemovedSubIconBackup {
+    baseline_sha256: Sha256Digest,
+    original_index: usize,
+    info: SubIconInfo,
+    meta: SubIconHistoryMeta,
+}
+
+/// Thin SHA-256 helper reusing `sheet-app`'s existing `sha2` dependency (no new crates).
+pub fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    let out = sha2::Sha256::digest(bytes);
+    let mut digest = [0u8; 32];
+    digest.copy_from_slice(&out);
+    digest
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SemanticState {
     name: Option<String>,
@@ -656,6 +686,46 @@ impl Session {
         self.redo_stack
             .last()
             .map(snapshot_memory_history_summaries)
+    }
+
+    /// Returns the ephemeral summary for the additional icon at `pos`, if present.
+    pub fn sub_icon_slot_summary(&self, pos: usize) -> Option<SubIconHistorySlotSummary> {
+        let icon = self.current.semantic.sub_icons.get(pos)?;
+        let meta = self.current.sub_icon_meta.get(pos)?;
+        Some(SubIconHistorySlotSummary {
+            sub_icon_uid: meta.sub_icon_uid,
+            label: icon.label.clone(),
+            data_uri: icon.data_uri.clone(),
+        })
+    }
+
+    /// Returns ephemeral summaries for all additional icons in the current snapshot.
+    pub fn sub_icon_slot_summaries(&self) -> Vec<SubIconHistorySlotSummary> {
+        snapshot_sub_icon_history_summaries(&self.current)
+    }
+
+    /// Peeks ephemeral additional-icon summaries of the next Undo target snapshot.
+    pub fn peek_undo_sub_icon_slot_summaries(&self) -> Option<Vec<SubIconHistorySlotSummary>> {
+        self.undo_stack
+            .last()
+            .map(snapshot_sub_icon_history_summaries)
+    }
+
+    /// Peeks ephemeral additional-icon summaries of the next Redo target snapshot.
+    pub fn peek_redo_sub_icon_slot_summaries(&self) -> Option<Vec<SubIconHistorySlotSummary>> {
+        self.redo_stack
+            .last()
+            .map(snapshot_sub_icon_history_summaries)
+    }
+
+    /// Returns the baseline `voiceId` state from `verified_baseline` (for undo-clear / undo-select UX).
+    pub fn baseline_voice_state(&self) -> &VoiceState {
+        self.verified_baseline.sheet().voice_state()
+    }
+
+    /// Returns the baseline `VoiceEmptyKind` (`Null` vs `EmptyString`) when baseline is `Empty`.
+    pub fn baseline_voice_empty_kind(&self) -> Option<VoiceEmptyKind> {
+        self.verified_baseline.sheet().voice_empty_kind()
     }
 
     /// Returns the pending catalog skill record at `index`, if any (R4-G3a / AUD-107).
@@ -2424,6 +2494,33 @@ impl Session {
         Ok(())
     }
 
+    /// Restores the exact baseline `data.voiceId` state (`Absent`, `Empty(Null)`,
+    /// `Empty(EmptyString)`, or `Set(id)`) as a normal Undoable edit (`AUD-140` / `R4-G4c`).
+    pub fn restore_baseline_voice_id(&mut self) -> Result<(), AppError> {
+        let baseline = self.verified_baseline.sheet();
+        let target_voice = baseline.voice_state().clone();
+        let target_empty = baseline.voice_empty_kind();
+        let mut next = self.current.clone();
+        match &target_voice {
+            VoiceState::Absent => next.draft.clear_voice_id(baseline)?,
+            VoiceState::Empty => {
+                let kind = target_empty.unwrap_or(VoiceEmptyKind::EmptyString);
+                next.draft.restore_empty_voice_id(baseline, kind)?;
+            }
+            VoiceState::Set(id) => next.draft.set_voice_id(baseline, id.clone())?,
+        }
+        if next.draft == self.current.draft
+            && next.semantic.voice == target_voice
+            && next.semantic.voice_empty_kind == target_empty
+        {
+            return Ok(());
+        }
+        next.semantic.voice = target_voice;
+        next.semantic.voice_empty_kind = target_empty;
+        self.commit_edit(next);
+        Ok(())
+    }
+
     /// Replaces the additional icons list (`0..=8`), recording Undo history.
     pub fn set_sub_icons(&mut self, icons: Vec<SubIconInfo>) -> Result<(), AppError> {
         let mut next = self.current.clone();
@@ -2554,16 +2651,76 @@ impl Session {
     /// Removes the additional icon at `index`, deleting the `"subIcons"` key when the last icon
     /// is removed (`AUD-74`).
     pub fn remove_sub_icon(&mut self, index: usize) -> Result<(), AppError> {
+        let _ = self.remove_sub_icon_returning_backup(index)?;
+        Ok(())
+    }
+
+    /// Removes the additional icon at `index` and returns an opaque [`RemovedSubIconBackup`] so
+    /// the unsaved deletion can be restored losslessly while on the same verified baseline.
+    pub fn remove_sub_icon_returning_backup(
+        &mut self,
+        index: usize,
+    ) -> Result<RemovedSubIconBackup, AppError> {
         let mut next = self.current.clone();
         next.draft
             .remove_sub_icon(self.verified_baseline.sheet(), index)?;
-        next.semantic.sub_icons.remove(index);
-        next.sub_icon_meta.remove(index);
+        let info = next.semantic.sub_icons.remove(index);
+        let meta = next.sub_icon_meta.remove(index);
         if next.semantic.sub_icons.is_empty() {
             next.semantic.has_sub_icons_key = false;
         }
+        let backup = RemovedSubIconBackup {
+            baseline_sha256: self.verified_baseline.sha256,
+            original_index: index,
+            info,
+            meta,
+        };
         self.commit_edit(next);
-        Ok(())
+        Ok(backup)
+    }
+
+    /// Restores a previously deleted additional icon from [`RemovedSubIconBackup`], preserving
+    /// its `sub_icon_uid`, `source_index`, legacy label, and unknown JSON attributes. Rejects
+    /// stale backups from a different verified baseline, read-only `subIcons`, or when at max capacity.
+    pub fn restore_removed_sub_icon(
+        &mut self,
+        backup: RemovedSubIconBackup,
+    ) -> Result<usize, AppError> {
+        let baseline = self.verified_baseline.sheet();
+        if backup.baseline_sha256 != self.verified_baseline.sha256 {
+            return Err(AppError::Core(CoreError::InvalidEdit(
+                "削除控えは別の保存基準から作成されたため復元できません。".to_owned(),
+            )));
+        }
+        if !baseline.is_section_editable(sheet_core::SectionName::SubIcons) {
+            return Err(AppError::Core(CoreError::SectionReadOnly(
+                sheet_core::SectionName::SubIcons,
+            )));
+        }
+        if self.current.semantic.sub_icons.len() >= MAX_ADDITIONAL_ICONS {
+            return Err(AppError::Core(CoreError::InvalidEdit(format!(
+                "追加アイコンは最大 {MAX_ADDITIONAL_ICONS} 件のため復元できません。"
+            ))));
+        }
+        let insert_at = backup
+            .original_index
+            .min(self.current.semantic.sub_icons.len());
+        let mut next = self.current.clone();
+        next.semantic.sub_icons.insert(insert_at, backup.info);
+        next.sub_icon_meta.insert(insert_at, backup.meta);
+        next.semantic.has_sub_icons_key = true;
+        next.draft.reset_sub_icons_edit();
+        let rebuilt_meta = rebuild_sub_icons_draft(
+            baseline,
+            &mut next.draft,
+            true,
+            &next.semantic.sub_icons,
+            &next.sub_icon_meta,
+            &self.baseline_sub_icon_uids,
+        )?;
+        next.sub_icon_meta = rebuilt_meta;
+        self.commit_edit(next);
+        Ok(insert_at)
     }
 
     /// Undoes the last edit across any section. Works across verified saves while preserving `dirty` accuracy.
@@ -3447,6 +3604,20 @@ fn snapshot_memory_history_summaries(snapshot: &EditSnapshot) -> Vec<MemoryHisto
             memory_uid: meta.memory_uid,
             origin_uid: meta.origin_uid,
             record: record.clone(),
+        })
+        .collect()
+}
+
+fn snapshot_sub_icon_history_summaries(snapshot: &EditSnapshot) -> Vec<SubIconHistorySlotSummary> {
+    snapshot
+        .semantic
+        .sub_icons
+        .iter()
+        .zip(&snapshot.sub_icon_meta)
+        .map(|(icon, meta)| SubIconHistorySlotSummary {
+            sub_icon_uid: meta.sub_icon_uid,
+            label: icon.label.clone(),
+            data_uri: icon.data_uri.clone(),
         })
         .collect()
 }

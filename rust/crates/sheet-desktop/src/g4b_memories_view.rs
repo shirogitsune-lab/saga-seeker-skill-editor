@@ -1911,11 +1911,14 @@ mod tests {
         let avail_640 = compute_memories_available_width(640.0, 16.0, false);
         assert!(avail_640 < MEMORY_STACK_BREAKPOINT_PX);
 
-        // Tab 5 connected; Tab 6 remains strictly unconnected.
+        // Tab 5 & Tab 6 connected (Tab 6 connected in R4-G4c).
         assert!(TabId::Memories.is_connected());
         assert_eq!(TabId::Memories.tab_bar_label(), "思い出");
-        assert!(!TabId::VoiceAndSubIcons.is_connected());
-        assert!(TabId::VoiceAndSubIcons.tab_bar_label().contains("未接続"));
+        assert!(TabId::VoiceAndSubIcons.is_connected());
+        assert_eq!(
+            TabId::VoiceAndSubIcons.tab_bar_label(),
+            "ボイス・追加アイコン"
+        );
     }
 
     #[cfg(windows)]

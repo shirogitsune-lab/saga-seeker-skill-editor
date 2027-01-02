@@ -427,8 +427,11 @@ pub fn validate_image_before_decode(
     })
 }
 
-/// Validates a `data:image/webp;base64,...` URI (strict base64 + RIFF/WEBP container + bounds).
-pub fn validate_webp_data_uri(data_uri: &str) -> Result<ImagePreDecodeInfo, CoreError> {
+/// Validates a `data:image/webp;base64,...` URI and returns the decoded WebP bytes alongside
+/// verified pre-decode metadata (strict base64 + RIFF/WEBP container + bounds).
+pub fn decode_validated_webp_data_uri(
+    data_uri: &str,
+) -> Result<(Vec<u8>, ImagePreDecodeInfo), CoreError> {
     reject_external_url_or_svg(data_uri)?;
     let Some(b64) = data_uri.strip_prefix(ICON_WEBP_DATA_URI_PREFIX) else {
         return Err(CoreError::InvalidEdit(
@@ -442,7 +445,13 @@ pub fn validate_webp_data_uri(data_uri: &str) -> Result<ImagePreDecodeInfo, Core
         ));
     }
     let decoded = decode_strict_base64(b64)?;
-    validate_image_before_decode(&decoded, Some(ImageFormat::Webp))
+    let info = validate_image_before_decode(&decoded, Some(ImageFormat::Webp))?;
+    Ok((decoded, info))
+}
+
+/// Validates a `data:image/webp;base64,...` URI (strict base64 + RIFF/WEBP container + bounds).
+pub fn validate_webp_data_uri(data_uri: &str) -> Result<ImagePreDecodeInfo, CoreError> {
+    decode_validated_webp_data_uri(data_uri).map(|(_, info)| info)
 }
 
 /// Validates a new or edited additional icon label (non-blank, ≤ 20 UTF-16 code units).

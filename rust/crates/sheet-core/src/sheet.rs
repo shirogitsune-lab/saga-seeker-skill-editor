@@ -2545,6 +2545,11 @@ impl CharacterSheetDraft {
         Ok(())
     }
 
+    /// Clears only pending `subIcons` draft edits without disturbing any other section.
+    pub fn reset_sub_icons_edit(&mut self) {
+        self.sub_icons_edit = None;
+    }
+
     /// Updates `data.subIcons` (0..=8 validated WebP entries; empty removes `subIcons` member) (R3-S3 / AUD-75).
     pub fn set_sub_icons(
         &mut self,

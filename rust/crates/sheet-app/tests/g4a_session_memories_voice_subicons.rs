@@ -3228,3 +3228,117 @@ fn g4b_api_atomic_commit_slot_summaries_and_memory_id() {
         assert_eq!(seen.len(), 15);
     }
 }
+
+#[test]
+fn g4c_api_sub_icon_slot_summaries_voice_restore_and_backup() {
+    let dir = unique_temp_dir("g4c-api");
+
+    // 1. decode_validated_webp_data_uri & sha256_bytes
+    let (decoded, info) = sheet_core::decode_validated_webp_data_uri(SAMPLE_WEBP_URI).unwrap();
+    assert_eq!(info.format, sheet_core::ImageFormat::Webp);
+    assert!(decoded.starts_with(b"RIFF"));
+    assert!(sheet_core::decode_validated_webp_data_uri("https://example.com/a.webp").is_err());
+    assert!(
+        sheet_core::decode_validated_webp_data_uri("data:image/svg+xml;base64,PHN2Zz4=").is_err()
+    );
+    assert!(sheet_core::decode_validated_webp_data_uri("data:image/webp;base64,!!!").is_err());
+    let h1 = sheet_app::sha256_bytes(SAMPLE_WEBP_URI.as_bytes());
+    let h2 = sheet_app::sha256_bytes(SAMPLE_WEBP_URI.as_bytes());
+    let h3 = sheet_app::sha256_bytes(SAMPLE_WEBP_URI_2.as_bytes());
+    assert_eq!(h1, h2);
+    assert_ne!(h1, h3);
+
+    // 2. restore_baseline_voice_id preserves exact Absent / Empty(Null) / Empty(EmptyString) / Set
+    for (snippet, expected_state, expected_empty) in [
+        ("", VoiceState::Absent, None),
+        (
+            r#""voiceId": null,"#,
+            VoiceState::Empty,
+            Some(VoiceEmptyKind::Null),
+        ),
+        (
+            r#""voiceId": "","#,
+            VoiceState::Empty,
+            Some(VoiceEmptyKind::EmptyString),
+        ),
+        (
+            r#""voiceId": "known-v1","#,
+            VoiceState::Set("known-v1".to_owned()),
+            None,
+        ),
+    ] {
+        let html = String::from_utf8(blank_html())
+            .unwrap()
+            .replace("\"icon\": {", &format!("{snippet}\n      \"icon\": {{"))
+            .into_bytes();
+        let mut sess = Session::open_bytes("v.html", html, ProcessSaveGate::new()).unwrap();
+        assert_eq!(sess.baseline_voice_state(), &expected_state);
+        assert_eq!(sess.baseline_voice_empty_kind(), expected_empty);
+
+        sess.set_voice_id("new-voice").unwrap();
+        assert_eq!(sess.voice_state(), &VoiceState::Set("new-voice".to_owned()));
+        sess.restore_baseline_voice_id().unwrap();
+        assert_eq!(sess.voice_state(), &expected_state);
+        assert_eq!(sess.voice_empty_kind(), expected_empty);
+        assert!(!sess.dirty());
+
+        sess.clear_voice_id().unwrap();
+        sess.restore_baseline_voice_id().unwrap();
+        assert_eq!(sess.voice_state(), &expected_state);
+        assert_eq!(sess.voice_empty_kind(), expected_empty);
+    }
+
+    // 3. sub_icon_slot_summaries, peek_undo/redo, remove_sub_icon_returning_backup,
+    //    restore_removed_sub_icon preserving unknown attrs & legacy blank label,
+    //    and stale backup rejection after save.
+    let raw = String::from_utf8(blank_html())
+        .unwrap()
+        .replace(
+            "\"icon\": {",
+            &format!(
+                r#""subIcons": [{{"label":"   ","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_URI}"}},"meta":"KEEP_LEGACY"}},{{"label":"通常","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_URI_2}"}},"meta":"KEEP_NORM"}}],
+      "icon": {{"#
+            ),
+        )
+        .into_bytes();
+    let orig = dir.join("orig.html");
+    std::fs::write(&orig, &raw).expect("write orig");
+    let mut sess = Session::open_file(&orig, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+    let initial = sess.sub_icon_slot_summaries();
+    assert_eq!(initial.len(), 2);
+    assert_eq!(initial[0].label, "   ");
+    assert_eq!(sess.sub_icon_slot_summary(0), Some(initial[0].clone()));
+    let uid0 = initial[0].sub_icon_uid;
+    let uid1 = initial[1].sub_icon_uid;
+    assert_ne!(uid0, uid1);
+
+    let backup0 = sess.remove_sub_icon_returning_backup(0).unwrap();
+    assert_eq!(sess.sub_icons().len(), 1);
+    assert_eq!(
+        sess.peek_undo_sub_icon_slot_summaries(),
+        Some(initial.clone())
+    );
+    assert_eq!(sess.peek_redo_sub_icon_slot_summaries(), None);
+
+    let restored_pos = sess.restore_removed_sub_icon(backup0.clone()).unwrap();
+    assert_eq!(restored_pos, 0);
+    let after_restore = sess.sub_icon_slot_summaries();
+    assert_eq!(after_restore.len(), 2);
+    assert_eq!(after_restore[0].sub_icon_uid, uid0);
+    assert_eq!(after_restore[0].label, "   ");
+    let rendered =
+        sheet_core::render_and_verify(sess.verified_baseline().sheet(), sess.draft()).unwrap();
+    let text = String::from_utf8(rendered.bytes().to_vec()).unwrap();
+    assert!(text.contains(r#""meta":"KEEP_LEGACY""#));
+    assert!(text.contains(r#""meta":"KEEP_NORM""#));
+
+    // Delete both -> save -> stale backup from pre-save baseline MUST be rejected!
+    let pre_save_backup = sess.remove_sub_icon_returning_backup(0).unwrap();
+    sess.remove_sub_icon(0).unwrap();
+    assert!(!sess.has_sub_icons_key());
+    let dest = dir.join("saved.html");
+    save_to(&mut sess, &dest);
+    assert!(sess.restore_removed_sub_icon(pre_save_backup).is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

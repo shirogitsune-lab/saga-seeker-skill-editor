@@ -35,9 +35,9 @@ pub use crate::image_check::{
     MAX_ADDITIONAL_ICON_LABEL_UTF16, MAX_ADDITIONAL_ICONS, MAX_IMAGE_DIMENSION,
     MAX_IMAGE_ENCODED_BYTES, MAX_IMAGE_ESTIMATED_PEAK_BYTES, MAX_IMAGE_PIXELS,
     PipelineMemoryEstimate, SquareCropRect, WEBP_OUTPUT_RESERVE_BYTES, center_square_crop,
-    check_image_bounds, estimate_pipeline_peak_bytes, reject_external_url_or_svg,
-    validate_additional_icon_label, validate_image_before_decode, validate_loadable_sub_icon_label,
-    validate_square_crop, validate_webp_data_uri,
+    check_image_bounds, decode_validated_webp_data_uri, estimate_pipeline_peak_bytes,
+    reject_external_url_or_svg, validate_additional_icon_label, validate_image_before_decode,
+    validate_loadable_sub_icon_label, validate_square_crop, validate_webp_data_uri,
 };
 pub use crate::image_pipeline::{
     ConvertedWebpIcon, ICON_WEBP_QUALITY, LibwebpEncoder, WebpEncoder, convert_image_to_512_webp,

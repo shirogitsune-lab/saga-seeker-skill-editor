@@ -13,12 +13,12 @@ use std::path::Path;
 
 use sheet_app::{
     AppError, MemoryHistorySlotSummary, ProcessSaveGate, RecoveredCheckpoint, RecoveryStore,
-    SaveDestination, SaveFailure, SaveOps, SaveOutcome, Session, SessionGeneration,
-    SkillHistorySlotSummary, SkillSnapshot,
+    RemovedSubIconBackup, SaveDestination, SaveFailure, SaveOps, SaveOutcome, Session,
+    SessionGeneration, SkillHistorySlotSummary, SkillSnapshot, SubIconHistorySlotSummary,
 };
 use sheet_core::{
     DefaultSkillRecord, MemoryPreservationReport, MemoryRecord, PersonalityKeywordRecord,
-    ProfileField, SectionName, StatusField, StatusRank,
+    ProfileField, SectionName, StatusField, StatusRank, SubIconInfo, VoiceEmptyKind, VoiceState,
 };
 
 /// Display mode of the profile comparison view (R2 §4.5: starts `Hidden`, `Ctrl+Shift+P` toggles
@@ -63,6 +63,8 @@ pub enum ImeEditTarget {
     MemoryIntent(u64),
     MemoryOutcome(u64),
     MemoryTagInput(u64),
+    VoiceSearch,
+    SubIconLabel(u64),
 }
 
 /// Identifies which input control across `MainWindow` or `CompareWindow` owns an active IME lock.
@@ -84,6 +86,8 @@ pub enum ImeCompositionSource {
     MainMemoryIntent,
     MainMemoryOutcome,
     MainMemoryTagInput,
+    MainVoiceSearch,
+    MainSubIconLabel,
     DetachedLeft,
     DetachedRight,
     ModelDirect,
@@ -243,6 +247,10 @@ impl SheetWorkspace {
 
     pub fn generation(&self) -> SessionGeneration {
         self.session.generation()
+    }
+
+    pub fn baseline_sha256(&self) -> sheet_app::Sha256Digest {
+        self.session.verified_baseline().sha256()
     }
 
     pub fn dirty(&self) -> bool {
@@ -462,6 +470,116 @@ impl SheetWorkspace {
 
     pub fn can_move_memory(&self, from_pos: usize, to_pos: usize) -> Result<(), AppError> {
         self.session.can_move_memory(from_pos, to_pos)
+    }
+
+    pub fn voice_state(&self) -> &VoiceState {
+        self.session.voice_state()
+    }
+
+    pub fn voice_empty_kind(&self) -> Option<VoiceEmptyKind> {
+        self.session.voice_empty_kind()
+    }
+
+    pub fn baseline_voice_state(&self) -> &VoiceState {
+        self.session.baseline_voice_state()
+    }
+
+    pub fn baseline_voice_empty_kind(&self) -> Option<VoiceEmptyKind> {
+        self.session.baseline_voice_empty_kind()
+    }
+
+    pub fn voice_section_editable(&self) -> bool {
+        let sheet = self.session.verified_baseline().sheet();
+        !sheet.whole_sheet_read_only() && sheet.is_section_editable(SectionName::VoiceId)
+    }
+
+    pub fn voice_read_only_reason(&self) -> Option<String> {
+        let sheet = self.session.verified_baseline().sheet();
+        if sheet.whole_sheet_read_only() {
+            return Some("シート全体が読取専用のためボイス設定を編集できません。".to_owned());
+        }
+        if !sheet.is_section_editable(SectionName::VoiceId) {
+            return Some("ボイス区画は構造保護のため読取専用です。".to_owned());
+        }
+        None
+    }
+
+    pub fn set_voice_id(&mut self, voice_id: impl Into<String>) -> Result<(), AppError> {
+        self.session.set_voice_id(voice_id)
+    }
+
+    pub fn clear_voice_id(&mut self) -> Result<(), AppError> {
+        self.session.clear_voice_id()
+    }
+
+    pub fn restore_baseline_voice_id(&mut self) -> Result<(), AppError> {
+        self.session.restore_baseline_voice_id()
+    }
+
+    pub fn sub_icons(&self) -> &[SubIconInfo] {
+        self.session.sub_icons()
+    }
+
+    pub fn has_sub_icons_key(&self) -> bool {
+        self.session.has_sub_icons_key()
+    }
+
+    pub fn sub_icons_section_editable(&self) -> bool {
+        let sheet = self.session.verified_baseline().sheet();
+        !sheet.whole_sheet_read_only() && sheet.is_section_editable(SectionName::SubIcons)
+    }
+
+    pub fn sub_icons_read_only_reason(&self) -> Option<String> {
+        let sheet = self.session.verified_baseline().sheet();
+        if sheet.whole_sheet_read_only() {
+            return Some("シート全体が読取専用のため追加アイコンを編集できません。".to_owned());
+        }
+        if !sheet.is_section_editable(SectionName::SubIcons) {
+            return Some("追加アイコン区画は構造保護のため読取専用です。".to_owned());
+        }
+        None
+    }
+
+    pub fn sub_icon_slot_summary(&self, pos: usize) -> Option<SubIconHistorySlotSummary> {
+        self.session.sub_icon_slot_summary(pos)
+    }
+
+    pub fn sub_icon_slot_summaries(&self) -> Vec<SubIconHistorySlotSummary> {
+        self.session.sub_icon_slot_summaries()
+    }
+
+    pub fn peek_undo_sub_icon_slot_summaries(&self) -> Option<Vec<SubIconHistorySlotSummary>> {
+        self.session.peek_undo_sub_icon_slot_summaries()
+    }
+
+    pub fn peek_redo_sub_icon_slot_summaries(&self) -> Option<Vec<SubIconHistorySlotSummary>> {
+        self.session.peek_redo_sub_icon_slot_summaries()
+    }
+
+    pub fn edit_sub_icon_label(
+        &mut self,
+        index: usize,
+        label: impl Into<String>,
+    ) -> Result<(), AppError> {
+        self.session.edit_sub_icon_label(index, label)
+    }
+
+    pub fn reorder_sub_icons(&mut self, new_order: Vec<usize>) -> Result<(), AppError> {
+        self.session.reorder_sub_icons(new_order)
+    }
+
+    pub fn remove_sub_icon_returning_backup(
+        &mut self,
+        index: usize,
+    ) -> Result<RemovedSubIconBackup, AppError> {
+        self.session.remove_sub_icon_returning_backup(index)
+    }
+
+    pub fn restore_removed_sub_icon(
+        &mut self,
+        backup: RemovedSubIconBackup,
+    ) -> Result<usize, AppError> {
+        self.session.restore_removed_sub_icon(backup)
     }
 
     pub fn clear_last_error(&mut self) {
@@ -706,7 +824,9 @@ impl SheetWorkspace {
             | ImeEditTarget::MemoryLocation(_)
             | ImeEditTarget::MemoryIntent(_)
             | ImeEditTarget::MemoryOutcome(_)
-            | ImeEditTarget::MemoryTagInput(_) => Ok(()),
+            | ImeEditTarget::MemoryTagInput(_)
+            | ImeEditTarget::VoiceSearch
+            | ImeEditTarget::SubIconLabel(_) => Ok(()),
         }
     }
 

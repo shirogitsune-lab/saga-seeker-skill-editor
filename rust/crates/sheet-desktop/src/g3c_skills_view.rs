@@ -1438,13 +1438,16 @@ mod tests {
             assert!(found, "missing binding ({key}, {action}, {ctx})");
         }
 
-        // Tab 3 & Tab 5 connected; Tab 6 remains strictly unconnected.
+        // Tab 3, Tab 5 & Tab 6 connected (Tab 6 connected in R4-G4c).
         assert!(TabId::Skills.is_connected());
         assert_eq!(TabId::Skills.tab_bar_label(), "スキル");
         assert!(TabId::Memories.is_connected());
         assert_eq!(TabId::Memories.tab_bar_label(), "思い出");
-        assert!(!TabId::VoiceAndSubIcons.is_connected());
-        assert!(TabId::VoiceAndSubIcons.tab_bar_label().contains("未接続"));
+        assert!(TabId::VoiceAndSubIcons.is_connected());
+        assert_eq!(
+            TabId::VoiceAndSubIcons.tab_bar_label(),
+            "ボイス・追加アイコン"
+        );
     }
 
     #[cfg(windows)]

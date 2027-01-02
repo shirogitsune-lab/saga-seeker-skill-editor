@@ -923,6 +923,22 @@ mod tests {
             ("down", "g1_shell::SelectNextMemoryTag", "MemoryTags"),
             ("delete", "g1_shell::DeleteSelectedMemoryTag", "MemoryTags"),
             ("escape", "g1_shell::DismissMemoryTagConfirm", "MemoryTags"),
+            ("up", "g1_shell::SelectPrevVoiceCandidate", "VoiceCatalog"),
+            ("down", "g1_shell::SelectNextVoiceCandidate", "VoiceCatalog"),
+            (
+                "enter",
+                "g1_shell::ConfirmSelectedVoiceCandidate",
+                "VoiceCatalog",
+            ),
+            (
+                "escape",
+                "g1_shell::CloseVoiceSearchOverlay",
+                "VoiceCatalog",
+            ),
+            ("up", "g1_shell::SelectPrevSubIconSlot", "SubIconsList"),
+            ("down", "g1_shell::SelectNextSubIconSlot", "SubIconsList"),
+            ("delete", "g1_shell::DeleteSelectedSubIcon", "SubIconsList"),
+            ("escape", "g1_shell::DismissSubIconConfirm", "SubIconsList"),
         ];
         assert_eq!(bindings.len(), expected.len());
         for (binding, (key, action, ctx_name)) in bindings.iter().zip(expected.iter()) {

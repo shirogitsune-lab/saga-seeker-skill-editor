@@ -24,6 +24,8 @@ pub mod g3c_skills_view;
 mod g3d_integration;
 pub mod g4b_memories;
 pub mod g4b_memories_view;
+pub mod g4c_voice_icons;
+pub mod g4c_voice_icons_view;
 pub mod shell;
 pub mod theme;
 
@@ -62,6 +64,7 @@ use crate::g2_editor::{
 use crate::g3b_personalities::{PersonalityTabState, format_personality_summary};
 use crate::g3c_skills::SkillTabState;
 use crate::g4b_memories::{MemoryTabState, MemoryTextField};
+use crate::g4c_voice_icons::VoiceIconsTabState;
 use crate::shell::{G1ShellState, TabId};
 use crate::theme::{StatusTone, ThemePalette, background_button_label, theme_button_label};
 
@@ -110,6 +113,14 @@ actions!(
         SelectNextMemoryTag,
         DeleteSelectedMemoryTag,
         DismissMemoryTagConfirm,
+        SelectPrevVoiceCandidate,
+        SelectNextVoiceCandidate,
+        ConfirmSelectedVoiceCandidate,
+        CloseVoiceSearchOverlay,
+        SelectPrevSubIconSlot,
+        SelectNextSubIconSlot,
+        DeleteSelectedSubIcon,
+        DismissSubIconConfirm,
         CloseWindow,
         QuitApp,
         Tab1,
@@ -216,6 +227,14 @@ fn shell_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("down", SelectNextMemoryTag, Some("MemoryTags")),
         KeyBinding::new("delete", DeleteSelectedMemoryTag, Some("MemoryTags")),
         KeyBinding::new("escape", DismissMemoryTagConfirm, Some("MemoryTags")),
+        KeyBinding::new("up", SelectPrevVoiceCandidate, Some("VoiceCatalog")),
+        KeyBinding::new("down", SelectNextVoiceCandidate, Some("VoiceCatalog")),
+        KeyBinding::new("enter", ConfirmSelectedVoiceCandidate, Some("VoiceCatalog")),
+        KeyBinding::new("escape", CloseVoiceSearchOverlay, Some("VoiceCatalog")),
+        KeyBinding::new("up", SelectPrevSubIconSlot, Some("SubIconsList")),
+        KeyBinding::new("down", SelectNextSubIconSlot, Some("SubIconsList")),
+        KeyBinding::new("delete", DeleteSelectedSubIcon, Some("SubIconsList")),
+        KeyBinding::new("escape", DismissSubIconConfirm, Some("SubIconsList")),
     ]
 }
 
@@ -802,6 +821,17 @@ pub struct MainWindow {
     memory_confirm_return_focus: Option<FocusHandle>,
     memory_list_scroll: ScrollHandle,
     memory_tag_scroll: ScrollHandle,
+    voice_icons_tab: VoiceIconsTabState,
+    voice_search_input: Entity<InputState>,
+    sub_icon_label_input: Entity<InputState>,
+    voice_choose_focus: FocusHandle,
+    voice_catalog_focus: FocusHandle,
+    sub_icons_list_focus: FocusHandle,
+    voice_icons_tab_scroll: ScrollHandle,
+    voice_catalog_scroll: ScrollHandle,
+    sub_icons_scroll: ScrollHandle,
+    #[cfg(test)]
+    test_disable_voice_catalog_scroll_follow: bool,
     #[cfg(test)]
     test_disable_memory_list_scroll_follow: bool,
     #[cfg(test)]
@@ -838,6 +868,8 @@ pub struct MainWindow {
     ime_memory_intent_target: Option<ImeEditTarget>,
     ime_memory_outcome_target: Option<ImeEditTarget>,
     ime_memory_tag_input_target: Option<ImeEditTarget>,
+    ime_voice_search_target: Option<ImeEditTarget>,
+    ime_sub_icon_label_target: Option<ImeEditTarget>,
     syncing_inputs: bool,
     focus_handle: FocusHandle,
     _input_subs: Vec<Subscription>,
@@ -903,6 +935,15 @@ impl MainWindow {
         let memory_list_scroll = ScrollHandle::new();
         let memory_tag_scroll = ScrollHandle::new();
         let memory_tab = MemoryTabState::new();
+        let voice_search_input = cx.new(|cx| InputState::new(window, cx));
+        let sub_icon_label_input = cx.new(|cx| InputState::new(window, cx));
+        let voice_choose_focus = cx.focus_handle().tab_stop(true);
+        let voice_catalog_focus = cx.focus_handle().tab_stop(true);
+        let sub_icons_list_focus = cx.focus_handle().tab_stop(true);
+        let voice_icons_tab_scroll = ScrollHandle::new();
+        let voice_catalog_scroll = ScrollHandle::new();
+        let sub_icons_scroll = ScrollHandle::new();
+        let voice_icons_tab = VoiceIconsTabState::new(None);
         let status_selects: [Entity<SelectState<SearchableVec<g2_status::StatusRankSelectItem>>>;
             6] = std::array::from_fn(|_| {
             cx.new(|cx| SelectState::new(g2_status::status_rank_select_items(), None, window, cx))
@@ -960,6 +1001,17 @@ impl MainWindow {
             memory_confirm_return_focus: None,
             memory_list_scroll,
             memory_tag_scroll,
+            voice_icons_tab,
+            voice_search_input: voice_search_input.clone(),
+            sub_icon_label_input: sub_icon_label_input.clone(),
+            voice_choose_focus,
+            voice_catalog_focus,
+            sub_icons_list_focus,
+            voice_icons_tab_scroll,
+            voice_catalog_scroll,
+            sub_icons_scroll,
+            #[cfg(test)]
+            test_disable_voice_catalog_scroll_follow: false,
             #[cfg(test)]
             test_disable_memory_list_scroll_follow: false,
             #[cfg(test)]
@@ -999,6 +1051,8 @@ impl MainWindow {
             ime_memory_intent_target: None,
             ime_memory_outcome_target: None,
             ime_memory_tag_input_target: None,
+            ime_voice_search_target: None,
+            ime_sub_icon_label_target: None,
             syncing_inputs: false,
             focus_handle,
             _input_subs: Vec::new(),
@@ -2054,6 +2108,115 @@ impl MainWindow {
             },
         );
 
+        let obs_voice_search = cx.observe_in(&voice_search_input, window, |this, input, _, cx| {
+            let composing = input.read(cx).is_composing();
+            this.voice_icons_tab
+                .set_ime_composing(composing || this.sub_icon_label_input.read(cx).is_composing());
+            if composing {
+                if this.ime_voice_search_target.is_none() {
+                    this.ime_voice_search_target = Some(ImeEditTarget::VoiceSearch);
+                    if let Some(ws) = &this.workspace {
+                        ws.update(cx, |w, _| {
+                            w.begin_ime_for_target(
+                                ImeCompositionSource::MainVoiceSearch,
+                                ImeEditTarget::VoiceSearch,
+                                "",
+                            );
+                        });
+                    }
+                }
+            } else if this.ime_voice_search_target.take().is_some() {
+                this.voice_icons_tab.overlay.ime_commit_enter_suppressed = true;
+                if let Some(ws) = &this.workspace {
+                    ws.update(cx, |w, _| {
+                        w.end_ime_for_source(ImeCompositionSource::MainVoiceSearch);
+                    });
+                }
+            }
+            cx.notify();
+        });
+        let voice_search_sub = cx.subscribe_in(
+            &voice_search_input,
+            window,
+            |this, input, ev: &InputEvent, _, cx| match ev {
+                InputEvent::Change => {
+                    if this.syncing_inputs {
+                        return;
+                    }
+                    let val = input.read(cx).value().to_string();
+                    if let Some(cat) = this.voice_icons_tab.catalog().cloned() {
+                        this.voice_icons_tab.overlay.set_query(val, &cat);
+                    }
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    if this.voice_icons_tab.overlay.ime_commit_enter_suppressed {
+                        this.voice_icons_tab.overlay.ime_commit_enter_suppressed = false;
+                        return;
+                    }
+                    if this.voice_icons_tab.is_voice_overlay_open()
+                        && !this.is_any_input_composing(cx)
+                        && let Some(ws) = &this.workspace
+                    {
+                        ws.update(cx, |w, cx| {
+                            let _ = this.voice_icons_tab.confirm_voice_overlay(w);
+                            cx.notify();
+                        });
+                        cx.notify();
+                    }
+                }
+                _ => {}
+            },
+        );
+        let obs_sub_icon_label =
+            cx.observe_in(&sub_icon_label_input, window, |this, input, _, cx| {
+                let composing = input.read(cx).is_composing();
+                this.voice_icons_tab.set_ime_composing(
+                    composing || this.voice_search_input.read(cx).is_composing(),
+                );
+                if composing {
+                    if this.ime_sub_icon_label_target.is_none()
+                        && let Some(uid) = this.voice_icons_tab.selected_sub_icon_uid()
+                    {
+                        let target = ImeEditTarget::SubIconLabel(uid);
+                        this.ime_sub_icon_label_target = Some(target);
+                        if let Some(ws) = &this.workspace {
+                            ws.update(cx, |w, _| {
+                                w.begin_ime_for_target(
+                                    ImeCompositionSource::MainSubIconLabel,
+                                    target,
+                                    "",
+                                );
+                            });
+                        }
+                    }
+                } else if this.ime_sub_icon_label_target.take().is_some()
+                    && let Some(ws) = &this.workspace
+                {
+                    ws.update(cx, |w, _| {
+                        w.end_ime_for_source(ImeCompositionSource::MainSubIconLabel);
+                    });
+                }
+                cx.notify();
+            });
+        let sub_icon_label_sub = cx.subscribe_in(
+            &sub_icon_label_input,
+            window,
+            |this, input, ev: &InputEvent, _, cx| {
+                if let InputEvent::Change = ev {
+                    if this.syncing_inputs {
+                        return;
+                    }
+                    let val = input.read(cx).value().to_string();
+                    if let Some(ws) = &this.workspace {
+                        this.voice_icons_tab
+                            .set_selected_label_draft(ws.read(cx), val);
+                    }
+                    cx.notify();
+                }
+            },
+        );
+
         let main_weak_close = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             main_weak_close
@@ -2126,6 +2289,10 @@ impl MainWindow {
             mem_intent_sub,
             mem_outcome_sub,
             mem_tag_sub,
+            obs_voice_search,
+            voice_search_sub,
+            obs_sub_icon_label,
+            sub_icon_label_sub,
             window_closed_sub,
         ];
         for (idx, field) in StatusField::ALL.into_iter().enumerate() {
@@ -2193,10 +2360,13 @@ impl MainWindow {
         self.ime_memory_intent_target = None;
         self.ime_memory_outcome_target = None;
         self.ime_memory_tag_input_target = None;
+        self.ime_voice_search_target = None;
+        self.ime_sub_icon_label_target = None;
         self.personality_tab.reset_view_state();
         self.skill_tab.reset_view_state();
         self.memory_tab.reset_view_state();
         self.memory_confirm_return_focus = None;
+        self.voice_icons_tab.on_sheet_switched_or_closed();
         self.syncing_inputs = true;
         self.personality_search_input
             .update(cx, |s, cx| s.set_value("", window, cx));
@@ -2222,9 +2392,14 @@ impl MainWindow {
             .update(cx, |s, cx| s.set_value("", window, cx));
         self.memory_tag_input
             .update(cx, |s, cx| s.set_value("", window, cx));
+        self.voice_search_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.sub_icon_label_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
         self.syncing_inputs = false;
         self.skill_tab.reconcile_with_workspace(ws.read(cx));
         self.memory_tab.reconcile_with_workspace(ws.read(cx));
+        self.voice_icons_tab.reconcile_with_workspace(ws.read(cx));
         let ws_sub = cx.observe_in(&ws, window, |this, _, window, cx| {
             this.sync_inputs_from_workspace(window, cx);
             cx.notify();
@@ -2244,6 +2419,9 @@ impl MainWindow {
         if let Some(m) = self.memory_tab.gui_uncommitted_summary() {
             parts.push(m);
         }
+        if self.voice_icons_tab.has_gui_uncommitted_changes() {
+            parts.push("追加アイコン用途（未反映）".to_owned());
+        }
         if parts.is_empty() {
             None
         } else {
@@ -2257,6 +2435,7 @@ impl MainWindow {
         self.workspace.as_ref().is_some_and(|w| w.read(cx).dirty())
             || self.skill_tab.has_gui_uncommitted_changes()
             || self.memory_tab.has_gui_uncommitted_changes()
+            || self.voice_icons_tab.has_gui_uncommitted_changes()
     }
 
     fn unsaved_or_uncommitted_block_message(&self, cx: &App, action: &str) -> String {
@@ -2285,6 +2464,15 @@ impl MainWindow {
                     .to_owned(),
             );
         }
+        if self.voice_icons_tab.is_voice_overlay_open() {
+            return Err("ボイス検索オーバーレイを閉じてから出力・保存してください。".to_owned());
+        }
+        if self.voice_icons_tab.has_active_confirm() {
+            return Err(
+                "追加アイコンの削除確認を完了またはキャンセルしてから出力・保存してください。"
+                    .to_owned(),
+            );
+        }
         if let Some(summary) = self.combined_gui_uncommitted_summary() {
             return Err(format!(
                 "未反映入力（{summary}）が残っているため出力・保存を保留しました。先に反映または「未反映を破棄」してください。"
@@ -2308,6 +2496,11 @@ impl MainWindow {
             return false;
         }
         if let Err(msg) = self.memory_tab.check_undo_for_uncommitted(ws.read(cx)) {
+            self.open_error = Some(msg);
+            cx.notify();
+            return false;
+        }
+        if let Err(msg) = self.voice_icons_tab.check_undo_for_uncommitted(ws.read(cx)) {
             self.open_error = Some(msg);
             cx.notify();
             return false;
@@ -2339,6 +2532,11 @@ impl MainWindow {
             return false;
         }
         if let Err(msg) = self.memory_tab.check_redo_for_uncommitted(ws.read(cx)) {
+            self.open_error = Some(msg);
+            cx.notify();
+            return false;
+        }
+        if let Err(msg) = self.voice_icons_tab.check_redo_for_uncommitted(ws.read(cx)) {
             self.open_error = Some(msg);
             cx.notify();
             return false;
@@ -2379,6 +2577,11 @@ impl MainWindow {
             cx.notify();
             return false;
         }
+        if let Err(msg) = self.voice_icons_tab.check_undo_for_uncommitted(ws.read(cx)) {
+            self.open_error = Some(msg);
+            cx.notify();
+            return false;
+        }
         let res = ws.update(cx, |w, cx| {
             let r = w.undo_for_detached_token(token);
             cx.notify();
@@ -2411,6 +2614,11 @@ impl MainWindow {
             return false;
         }
         if let Err(msg) = self.memory_tab.check_redo_for_uncommitted(ws.read(cx)) {
+            self.open_error = Some(msg);
+            cx.notify();
+            return false;
+        }
+        if let Err(msg) = self.voice_icons_tab.check_redo_for_uncommitted(ws.read(cx)) {
             self.open_error = Some(msg);
             cx.notify();
             return false;
@@ -2680,6 +2888,12 @@ impl MainWindow {
         still_live.then_some(entry.handle)
     }
 
+    /// Attaches an optional validated voice catalog (synthetic in tests/QA, optional local CSV
+    /// outside public repo on Windows Desktop; never embedded per U05).
+    pub(crate) fn set_voice_catalog(&mut self, catalog: Option<sheet_core::VoiceCatalog>) {
+        self.voice_icons_tab.set_catalog(catalog);
+    }
+
     fn evaluate_close_request(&self, cx: &App) -> CloseRequestDecision {
         let composing = self.is_any_input_composing(cx);
         let dirty_or_uncommitted = self.has_any_unsaved_or_uncommitted(cx);
@@ -2693,6 +2907,15 @@ impl MainWindow {
     fn handle_os_close_request(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.web_bridge.is_some() || cfg!(target_family = "wasm") {
             return true;
+        }
+        if self.voice_icons_tab.is_voice_overlay_open() || self.voice_icons_tab.has_active_confirm()
+        {
+            self.open_error = Some(
+                "ボイス検索または追加アイコンの削除確認を完了・キャンセルしてからウィンドウを閉じてください。"
+                    .to_owned(),
+            );
+            cx.notify();
+            return false;
         }
         match self.evaluate_close_request(cx) {
             CloseRequestDecision::AllowClose => {
@@ -2833,6 +3056,7 @@ impl MainWindow {
         self.personality_tab.reconcile_selected_slot(p_len);
         self.skill_tab.reconcile_with_workspace(ws.read(cx));
         self.memory_tab.reconcile_with_workspace(ws.read(cx));
+        self.voice_icons_tab.reconcile_with_workspace(ws.read(cx));
         let (name_val, reading_val, prof_val, cmp_val, status_ranks) = {
             let w = ws.read(cx);
             (
@@ -2851,6 +3075,7 @@ impl MainWindow {
         };
         self.sync_skill_detail_inputs(window, cx);
         self.sync_memory_detail_inputs(window, cx);
+        self.sync_sub_icon_detail_inputs(window, cx);
         self.syncing_inputs = true;
         if self.name_input.read(cx).value().as_ref() != name_val
             && !self.name_input.read(cx).is_composing()
@@ -2908,6 +3133,8 @@ impl MainWindow {
             || self.memory_intent_area.read(cx).is_composing()
             || self.memory_outcome_area.read(cx).is_composing()
             || self.memory_tag_input.read(cx).is_composing()
+            || self.voice_search_input.read(cx).is_composing()
+            || self.sub_icon_label_input.read(cx).is_composing()
             || self
                 .workspace
                 .as_ref()
@@ -3292,20 +3519,22 @@ impl Render for MainWindow {
                 "読込済み（Tab 1〜5 編集可／Tab 6・保存・新規作成・Markdown 入出力は未接続）"
             }
         } else if self.web_bridge.is_some() {
-            "Web 試作（未読込：「開く…」からローカル HTML シートを選択／外部送信なし・Tab 6 は未接続）"
+            "Web 試作（未読込：「開く…」からローカル HTML シートを選択／外部送信なし）"
         } else {
-            "未読込（「開く…」から HTML シートを選択してください／Tab 6・保存・新規作成は未接続）"
+            "未読込（「開く…」から HTML シートを選択してください／保存・新規作成・画像追加差替は未接続）"
         };
-        let bottom_status = if let Some(notice) = &self.web_download_notice {
-            notice.as_str()
+        let bottom_status: String = if let Some(notice) = &self.web_download_notice {
+            notice.clone()
         } else if self.workspace.is_some() {
             if self.web_bridge.is_some() {
-                "シート読込済み（Tab 1〜5 編集はブラウザ内完結。「別名で保存…」で別ファイルとしてダウンロード可。Tab 6 は未接続）"
+                "シート読込済み（Tab 1〜6 編集はブラウザ内完結。「別名で保存…」で別ファイルとしてダウンロード可。画像追加・差替は R4-G5 予定）"
+                    .to_owned()
             } else {
-                "シート読込済み（Tab 1〜5 編集可。Tab 6・保存・新規作成・Markdown 入出力は未接続）"
+                "シート読込済み（Tab 1〜6 編集可。保存・新規作成・Markdown 入出力・画像追加差替は未接続）"
+                    .to_owned()
             }
         } else {
-            self.state.status_message()
+            self.state.status_message().to_owned()
         };
         let save_as_enabled = if self.web_bridge.is_some() {
             self.workspace.is_some() && !ws_read_only
@@ -3452,7 +3681,10 @@ impl Render for MainWindow {
                                 .label(tab.tab_bar_label())
                                 .when(is_active, |b| b.primary())
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    if !this.is_any_input_composing(cx) {
+                                    if !this.is_any_input_composing(cx)
+                                        && !this.voice_icons_tab.is_voice_overlay_open()
+                                        && !this.voice_icons_tab.has_active_confirm()
+                                    {
                                         this.state.select_tab(tab);
                                         window.focus(&this.focus_handle, cx);
                                         cx.notify();
@@ -3535,13 +3767,8 @@ impl Render for MainWindow {
                 .render_personalities_tab(pal, window, cx)
                 .into_any_element(),
             TabId::Memories => self.render_memories_tab(pal, window, cx).into_any_element(),
-            _ => div()
-                .p_3()
-                .rounded_md()
-                .border_1()
-                .border_color(pal.border)
-                .bg(pal.inner_bg)
-                .child(Label::new(active_tab.skeleton_summary()))
+            TabId::VoiceAndSubIcons => self
+                .render_voice_icons_tab(pal, window, cx)
                 .into_any_element(),
         };
 
@@ -3648,7 +3875,7 @@ impl Render for MainWindow {
                         div()
                             .text_sm()
                             .text_color(pal.muted)
-                            .child(Label::new(bottom_status.to_owned())),
+                            .child(Label::new(bottom_status.clone())),
                     ),
             )
             .child(
@@ -3689,14 +3916,20 @@ impl Render for MainWindow {
             .track_focus(&self.focus_handle)
             .key_context("G1Shell")
             .on_action(cx.listener(|this, _: &NextTab, window, cx| {
-                if !this.is_any_input_composing(cx) {
+                if !this.is_any_input_composing(cx)
+                    && !this.voice_icons_tab.is_voice_overlay_open()
+                    && !this.voice_icons_tab.has_active_confirm()
+                {
                     this.state.next_tab();
                     window.focus(&this.focus_handle, cx);
                     cx.notify();
                 }
             }))
             .on_action(cx.listener(|this, _: &PrevTab, window, cx| {
-                if !this.is_any_input_composing(cx) {
+                if !this.is_any_input_composing(cx)
+                    && !this.voice_icons_tab.is_voice_overlay_open()
+                    && !this.voice_icons_tab.has_active_confirm()
+                {
                     this.state.prev_tab();
                     window.focus(&this.focus_handle, cx);
                     cx.notify();
@@ -3724,6 +3957,15 @@ impl Render for MainWindow {
                             && this.skill_tab.open_catalog_dialog(ws.read(cx)).is_ok()
                         {
                             let fh = this.skill_catalog_search_input.read(cx).focus_handle(cx);
+                            window.focus(&fh, cx);
+                        }
+                        cx.notify();
+                    }
+                    TabId::VoiceAndSubIcons => {
+                        if let Some(ws) = &this.workspace
+                            && this.voice_icons_tab.open_voice_overlay(ws.read(cx))
+                        {
+                            let fh = this.voice_search_input.read(cx).focus_handle(cx);
                             window.focus(&fh, cx);
                         }
                         cx.notify();
@@ -3771,6 +4013,14 @@ impl Render for MainWindow {
                             this.sync_memory_detail_inputs(window, cx);
                             cx.notify();
                         }
+                        TabId::VoiceAndSubIcons => {
+                            ws.update(cx, |w, cx| {
+                                let _ = this.voice_icons_tab.move_selected_sub_icon(w, -1);
+                                cx.notify();
+                            });
+                            this.sync_sub_icon_detail_inputs(window, cx);
+                            cx.notify();
+                        }
                         _ => {}
                     }
                 }
@@ -3809,6 +4059,14 @@ impl Render for MainWindow {
                             this.sync_memory_detail_inputs(window, cx);
                             cx.notify();
                         }
+                        TabId::VoiceAndSubIcons => {
+                            ws.update(cx, |w, cx| {
+                                let _ = this.voice_icons_tab.move_selected_sub_icon(w, 1);
+                                cx.notify();
+                            });
+                            this.sync_sub_icon_detail_inputs(window, cx);
+                            cx.notify();
+                        }
                         _ => {}
                     }
                 }
@@ -3820,42 +4078,60 @@ impl Render for MainWindow {
                 let _ = this.request_close_or_quit(window, cx);
             }))
             .on_action(cx.listener(|this, _: &Tab1, window, cx| {
-                if !this.is_any_input_composing(cx) {
+                if !this.is_any_input_composing(cx)
+                    && !this.voice_icons_tab.is_voice_overlay_open()
+                    && !this.voice_icons_tab.has_active_confirm()
+                {
                     this.state.select_tab(TabId::BasicInfo);
                     window.focus(&this.focus_handle, cx);
                     cx.notify();
                 }
             }))
             .on_action(cx.listener(|this, _: &Tab2, window, cx| {
-                if !this.is_any_input_composing(cx) {
+                if !this.is_any_input_composing(cx)
+                    && !this.voice_icons_tab.is_voice_overlay_open()
+                    && !this.voice_icons_tab.has_active_confirm()
+                {
                     this.state.select_tab(TabId::Status);
                     window.focus(&this.focus_handle, cx);
                     cx.notify();
                 }
             }))
             .on_action(cx.listener(|this, _: &Tab3, window, cx| {
-                if !this.is_any_input_composing(cx) {
+                if !this.is_any_input_composing(cx)
+                    && !this.voice_icons_tab.is_voice_overlay_open()
+                    && !this.voice_icons_tab.has_active_confirm()
+                {
                     this.state.select_tab(TabId::Skills);
                     window.focus(&this.focus_handle, cx);
                     cx.notify();
                 }
             }))
             .on_action(cx.listener(|this, _: &Tab4, window, cx| {
-                if !this.is_any_input_composing(cx) {
+                if !this.is_any_input_composing(cx)
+                    && !this.voice_icons_tab.is_voice_overlay_open()
+                    && !this.voice_icons_tab.has_active_confirm()
+                {
                     this.state.select_tab(TabId::Personalities);
                     window.focus(&this.focus_handle, cx);
                     cx.notify();
                 }
             }))
             .on_action(cx.listener(|this, _: &Tab5, window, cx| {
-                if !this.is_any_input_composing(cx) {
+                if !this.is_any_input_composing(cx)
+                    && !this.voice_icons_tab.is_voice_overlay_open()
+                    && !this.voice_icons_tab.has_active_confirm()
+                {
                     this.state.select_tab(TabId::Memories);
                     window.focus(&this.focus_handle, cx);
                     cx.notify();
                 }
             }))
             .on_action(cx.listener(|this, _: &Tab6, window, cx| {
-                if !this.is_any_input_composing(cx) {
+                if !this.is_any_input_composing(cx)
+                    && !this.voice_icons_tab.is_voice_overlay_open()
+                    && !this.voice_icons_tab.has_active_confirm()
+                {
                     this.state.select_tab(TabId::VoiceAndSubIcons);
                     window.focus(&this.focus_handle, cx);
                     cx.notify();
@@ -3877,11 +4153,45 @@ impl Render for MainWindow {
     }
 }
 
+/// Optional local voice catalog discovery (strictly non-Wasm, never embedded per U05).
+/// Checks `SAGA_SEEKER_VOICE_CATALOG_CSV` first, then sibling `voice_presets.csv` beside the EXE.
+#[cfg(windows)]
+fn load_optional_local_voice_catalog() -> Option<sheet_core::VoiceCatalog> {
+    use std::io::Read;
+    let mut candidates = Vec::new();
+    if let Some(override_path) = std::env::var_os("SAGA_SEEKER_VOICE_CATALOG_CSV") {
+        candidates.push(PathBuf::from(override_path));
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("voice_presets.csv"));
+    }
+    let max_bytes = sheet_core::MAX_VOICE_CSV_BYTES as u64;
+    for path in candidates {
+        let Ok(file) = std::fs::File::open(&path) else {
+            continue;
+        };
+        let mut raw = Vec::new();
+        if file.take(max_bytes + 1).read_to_end(&mut raw).is_err() {
+            continue;
+        }
+        if raw.len() as u64 > max_bytes {
+            continue;
+        }
+        if let Ok(catalog) = sheet_core::parse_voice_catalog_csv(&raw) {
+            return Some(catalog);
+        }
+    }
+    None
+}
+
 #[cfg(windows)]
 pub fn run_desktop() {
     let settings_store = SettingsStore::new(default_v3_settings_path());
     let legacy_reader = WindowsHkcuReader::for_v230();
     let background_asset = load_background_asset(&default_background_candidates());
+    let voice_catalog = load_optional_local_voice_catalog();
     let initial_state =
         G1ShellState::load(&settings_store, &legacy_reader, background_asset.is_some());
     let options = build_window_options(initial_state.settings().startup_display);
@@ -3894,14 +4204,16 @@ pub fn run_desktop() {
         bind_shell_keys(cx);
         let open_task = gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| {
-                MainWindow::with_state(
+                let mut mw = MainWindow::with_state(
                     initial_state,
                     settings_store,
                     background_asset,
                     None,
                     window,
                     cx,
-                )
+                );
+                mw.set_voice_catalog(voice_catalog);
+                mw
             })
         });
         cx.spawn(async move |cx| {
@@ -4164,6 +4476,14 @@ mod tests {
             ("down", "g1_shell::SelectNextMemoryTag"),
             ("delete", "g1_shell::DeleteSelectedMemoryTag"),
             ("escape", "g1_shell::DismissMemoryTagConfirm"),
+            ("up", "g1_shell::SelectPrevVoiceCandidate"),
+            ("down", "g1_shell::SelectNextVoiceCandidate"),
+            ("enter", "g1_shell::ConfirmSelectedVoiceCandidate"),
+            ("escape", "g1_shell::CloseVoiceSearchOverlay"),
+            ("up", "g1_shell::SelectPrevSubIconSlot"),
+            ("down", "g1_shell::SelectNextSubIconSlot"),
+            ("delete", "g1_shell::DeleteSelectedSubIcon"),
+            ("escape", "g1_shell::DismissSubIconConfirm"),
         ];
         assert_eq!(bindings.len(), expected.len());
         for (binding, (key, action_name)) in bindings.iter().zip(expected.iter()) {

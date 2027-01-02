@@ -35,10 +35,10 @@ pub use crate::recovery::{
 };
 pub use crate::session::{
     ERROR_UNABLE_TO_MOVE_REPLACEMENT, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2,
-    ERROR_UNABLE_TO_REMOVE_REPLACED, MemoryHistorySlotSummary, ProcessSaveGate, SaveCapability,
-    SaveExecution, SaveOutcome, SaveRequest, SaveRequestId, SaveResult, Session, SessionGeneration,
-    SessionId, SkillHistorySlotSummary, SkillSnapshot, VerifiedBaseline, execute_save,
-    handle_replace_error,
+    ERROR_UNABLE_TO_REMOVE_REPLACED, MemoryHistorySlotSummary, ProcessSaveGate,
+    RemovedSubIconBackup, SaveCapability, SaveExecution, SaveOutcome, SaveRequest, SaveRequestId,
+    SaveResult, Session, SessionGeneration, SessionId, SkillHistorySlotSummary, SkillSnapshot,
+    SubIconHistorySlotSummary, VerifiedBaseline, execute_save, handle_replace_error, sha256_bytes,
 };
 #[cfg(windows)]
 pub use crate::settings::WindowsHkcuReader;

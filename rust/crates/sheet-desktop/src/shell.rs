@@ -73,7 +73,12 @@ impl TabId {
     pub const fn is_connected(self) -> bool {
         matches!(
             self,
-            Self::BasicInfo | Self::Status | Self::Skills | Self::Personalities | Self::Memories
+            Self::BasicInfo
+                | Self::Status
+                | Self::Skills
+                | Self::Personalities
+                | Self::Memories
+                | Self::VoiceAndSubIcons
         )
     }
 
@@ -84,7 +89,7 @@ impl TabId {
             Self::Skills => "スキル",
             Self::Personalities => "性格キーワード",
             Self::Memories => "思い出",
-            Self::VoiceAndSubIcons => "ボイス・追加アイコン（未接続）",
+            Self::VoiceAndSubIcons => "ボイス・追加アイコン",
         }
     }
 
@@ -106,7 +111,7 @@ impl TabId {
                 "Tab 5: 思い出（未読込。「開く…」から HTML シートを選択すると思い出最大 15 件・1〜6 表示枠/7〜15 JSON のみ・タグ管理を編集できます）"
             }
             Self::VoiceAndSubIcons => {
-                "Tab 6: ボイス・追加アイコン — 未接続（参照枠のみ・編集不可）。現在このタブの内容表示および編集には対応していません（R4-G4 で接続予定）。"
+                "Tab 6: ボイス・追加アイコン（未読込。「開く…」から HTML シートを選択するとボイス選択・解除および追加アイコン最大 8 件の閲覧・用途ラベル・並替・削除を編集できます。画像追加・差替は R4-G5 で接続予定）"
             }
         }
     }
@@ -149,7 +154,7 @@ impl G1ShellState {
             settings_open: false,
             background_asset_available,
             status_tone: StatusTone::Warning,
-            status_message: "未読込（「開く…」から HTML シートを選択できます。Tab 6 および新規作成・保存・Markdown 入出力は未接続です）"
+            status_message: "未読込（「開く…」から HTML シートを選択できます。新規作成・保存・Markdown 入出力および画像追加・差替は未接続です）"
                 .to_owned(),
             last_settings_error: None,
         }
@@ -364,14 +369,8 @@ mod tests {
         let labels: Vec<&str> = TabId::ALL.iter().map(|t| t.label()).collect();
         assert_eq!(labels, V230_TABS);
 
-        // Tab 1–5 are connected (Tab 5 connected in R4-G4b); Tab 6 remains clearly marked unconnected.
-        for tab in [
-            TabId::BasicInfo,
-            TabId::Status,
-            TabId::Skills,
-            TabId::Personalities,
-            TabId::Memories,
-        ] {
+        // All 6 tabs (Tab 1–6) are connected (Tab 6 connected in R4-G4c).
+        for tab in TabId::ALL {
             assert!(tab.is_connected());
             assert_eq!(tab.tab_bar_label(), tab.label());
             assert!(!tab.skeleton_summary().contains("R4-G2 で接続予定"));
@@ -387,17 +386,17 @@ mod tests {
                 .contains("1〜6 表示枠/7〜15 JSON のみ")
         );
         assert!(TabId::Memories.skeleton_summary().contains("タグ管理"));
-
-        let voice = TabId::VoiceAndSubIcons;
-        assert!(!voice.is_connected());
-        assert!(voice.tab_bar_label().contains("未接続"));
-        assert!(voice.skeleton_summary().contains("未接続"));
-        assert!(voice.skeleton_summary().contains("編集不可"));
+        assert!(
+            TabId::VoiceAndSubIcons
+                .skeleton_summary()
+                .contains("追加アイコン最大 8 件")
+        );
+        assert!(TabId::VoiceAndSubIcons.skeleton_summary().contains("R4-G5"));
 
         let state = G1ShellState::from_settings(AppSettings::default(), false);
         assert!(state.open_html_enabled());
         assert!(!state.file_and_save_controls_enabled());
-        assert!(state.status_message().contains("Tab 6"));
+        assert!(!state.status_message().contains("Tab 6"));
         assert!(!state.status_message().contains("Tab 5・6"));
         assert!(state.status_message().contains("未接続"));
     }

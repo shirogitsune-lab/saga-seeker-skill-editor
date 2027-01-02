@@ -1,5 +1,5 @@
 ---
-title: "AUD-01〜150 全体台帳"
+title: "AUD-01〜155 全体台帳"
 type: concept
 status: active
 generated: 2026-12-26
@@ -15,9 +15,9 @@ sources:
     resource: "https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/135d070"
 ---
 
-# AUD-01〜150 全体台帳
+# AUD-01〜155 全体台帳
 
-確認日: 2027-01-02（`R4-G3` 正式合格 `ba44a58` / 実機 `e92a792`、`R4-G4a` 正式合格 `aea1764` / `AUD-147` 正式クローズ・`AUD-135` 完了。**`R4-G4b` 正式合格基点 `4151998`［修正 `b56bb30`、CI #93/#94/#137 全成功・`real_window_mode=skipped_in_ci`/`19`/`false`・通常 CI Release PE 未実行・開発者差分実機合格・`AUD-148`/`149`/`150` 全件正式クローズ］**。後続ローカル実装 **`5e1adf7`**［`R4-G4c` Tab 6 GUI、push 後 CI/GPT 独立監査待ち・自己正式合格なし］）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
+確認日: 2027-01-02（`R4-G3` 正式合格 `ba44a58` / 実機 `e92a792`、`R4-G4a` 正式合格 `aea1764` / `AUD-147` 正式クローズ・`AUD-135` 完了、`R4-G4b` 正式合格維持 `4151998`［修正 `b56bb30`、CI #93/#94/#137 全成功・`real_window_mode=skipped_in_ci`/`19`/`false`・通常 CI Release PE 未実行・開発者差分実機合格・`AUD-148`/`149`/`150` 正式クローズ維持］。**`R4-G4c` 条件付き合格基点 `18dbda3`［実装 `5e1adf7`、Rust #95/#96・Python #138 成功・CI 実窓 21 件省略 vs ローカル 22 件］、`AUD-151`〜`155`/`PERF-G4C-01` を `699cfd5` でローカル是正・実測済み［push 後 CI/GPT 独立再監査待ち・自己正式合格/自己クローズなし］**）。過去の監査番号のうち、公開リポジトリの追跡済み文書またはコミット履歴から根拠を確認できる範囲だけを記載する。公開根拠が不足している番号は推測せず、欠落範囲として明示する。
 
 ## 監査フェーズ別サマリー
 
@@ -109,6 +109,12 @@ sources:
 | `AUD-148` | タグ入力欄の未確定入力保護（`tag_input_draft` 保持/保護＋残件: 未確定入力中に `remove_selected_tag()` がボタン/`Delete` 両経路で削除を実行した欠陥） | `13e0c9b`・`ed3fbcf`・`b56bb30`・`4151998`、`rust/crates/sheet-desktop/src/{g4b_memories.rs,g4b_memories_view.rs,lib.rs}` | **正式クローズ（`4151998`、CI #93/#94/#137 成功・欠落否定 28/28・2027-01-02 開発者差分実機合格）** | `docs/rust-migration/r4-g4-plan-and-matrix.md` |
 | `AUD-149` | マウスなし Tab 巡回・タグ一覧キーボード操作（`gpui 0.3.0` で外部 `FocusHandle` の `tab_stop` が既定 `false` のため一覧・タグ欄が Tab からスキップされた欠陥） | `13e0c9b`・`ed3fbcf`・`b56bb30`・`4151998`、`rust/crates/sheet-desktop/src/{lib.rs,g4b_memories.rs,g4b_memories_view.rs,g3b_personalities_view.rs}` | **正式クローズ（`4151998`、CI #93/#94/#137 成功・連続 E2E 補強・2027-01-02 開発者差分実機合格）** | `docs/rust-migration/r4-g4-plan-and-matrix.md` |
 | `AUD-150` | 確認フロー中の競合操作・状態変化ガード（確認バナー表示中に編集/状態変化しても古い確認が確定でき得た欠陥） | `13e0c9b`・`ed3fbcf`・`4151998`、`rust/crates/sheet-desktop/src/{g4b_memories.rs,g4b_memories_view.rs,lib.rs}` | **正式クローズ維持（`ed3fbcf`・`4151998`、CI #91/#92/#93/#94 成功）** | `docs/rust-migration/r4-g4-plan-and-matrix.md` |
+| `AUD-151` | 追加アイコンの二重復元防止（高・R4-G4c）: `restore_removed_sub_icon` / `rebuild_sub_icons_draft` が `sub_icon_uid` 一意性を検査せず、削除→Undo→復元や同一控え再復元で重複し得た欠陥。GUI も Undo 復活時に `last_removed_backup` を保持 | `699cfd5`、`rust/crates/sheet-app/src/{session.rs,session_g4a.rs}`・`rust/crates/sheet-app/tests/g4a_session_memories_voice_subicons.rs`・`rust/crates/sheet-desktop/src/g4c_voice_icons.rs` | **ローカル修正・検証済み（`699cfd5`、push 後 CI・GPT 独立再監査待ち／自己クローズなし）** | `docs/rust-migration/r4-g4-plan-and-matrix.md` |
+| `AUD-152` | 削除確認中のラベル入力保護（高・R4-G4c）: `sub_icon_label_input` が操作可能なまま `set_selected_label_draft` が黙って入力無視し、表示（`"笑顔x"`）と内部（`"笑顔"`）が乖離。`Input::disabled(true)`＋案内＋`Result` 返却＆再同期＋IME 開始時確認取消で是正 | `699cfd5`、`rust/crates/sheet-desktop/src/{g4c_voice_icons.rs,g4c_voice_icons_view.rs,lib.rs}` | **ローカル実窓再現・修正・検証済み（`699cfd5`、再監査待ち／物理 IME `未判定`）** | `docs/rust-migration/r4-g4-plan-and-matrix.md` |
+| `AUD-153` | ボイス検索状態の再同期（中・R4-G4c）: 再表示時に `voice_search_input` に旧検索語が残留し、`on_sheet_switched_or_closed` も旧検索状態を保持・フォーカス未復帰。統一ヘルパー＋`overlay = default()`＋フォーカス復帰で是正 | `699cfd5`、`rust/crates/sheet-desktop/src/{g4c_voice_icons.rs,g4c_voice_icons_view.rs,lib.rs}` | **ローカル実窓再現・修正・検証済み（`699cfd5`、再監査待ち／物理 IME `未判定`）** | `docs/rust-migration/r4-g4-plan-and-matrix.md` |
+| `AUD-154` | 正本・Knowledge Compiler 整合性修正（R4-G4c）: `r4-g4-plan-and-matrix.md` §3.4/§5/§6/§7 の旧状態残存、`test-and-ci-matrix.md` の `R4-G4C` 試験未記載・`18dbda3` 監査記録、Windows 保存コアと GUI 保存 UI 接続（`R4-G5`）の区別明記 | `699cfd5` 後続文書コミット、`AGENTS.md`・`docs/HANDOFF.md`・`docs/rust-migration/{README.md,r4-g4-plan-and-matrix.md}`・`vault/` | **ローカル同期済み（GPT 独立再監査待ち／自己クローズなし）** | `docs/rust-migration/r4-g4-plan-and-matrix.md` |
+| `AUD-155` | Web 版共通化評価・製品化計画の補強（R4-G4c）: 4 段階成熟度分離、`MainWindow::new_for_web`・`experiments/wasm-gpui` 到達性、`localStorage` ~5 MiB 容量整合、案 C（段階的並行・Win/Web v3.0.0 同時公開目標維持）の工程/依存/Entry/Exit/見積根拠 | `699cfd5` 後続文書コミット、`docs/rust-migration/web-productization-matrix.md` | **ローカル更新済み（Web 製品 GUI 新規実装なし・GPT 独立再監査待ち）** | `docs/rust-migration/web-productization-matrix.md` |
+| `PERF-G4C-01` | Tab 6 サムネイル一覧の性能計測・非破壊改善候補（非ブロッカー）: 合成 8×512×512 WebP（`1.72 MiB`）で RGBA `8.00/16.00 MiB`、cold `129.018 ms`、warm `sync_summaries` ×1000 `1,822.326 ms`、`build_sub_icon_rows` ×1000 `974.027 ms`、`sha256` 単体 `875.390 ms`（約 90%/96%） | 計測のみ（製品コード未変更）、`docs/rust-migration/r4-g4-plan-and-matrix.md` §3.7 | **実測・非破壊改善提案済み（実装は後続判断）** | `docs/rust-migration/r4-g4-plan-and-matrix.md` |
 
 ## 公開根拠が残る初期監査（AUD-01〜33）の要点
 

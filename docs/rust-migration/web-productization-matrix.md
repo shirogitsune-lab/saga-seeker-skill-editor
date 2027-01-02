@@ -1,83 +1,110 @@
 # Saga & Seeker v3 Web 版製品化マトリクス・移植性監査・工程計画更新
 
-> **承認境界と位置づけ**: 本書は `R4-G4c` 指示書 §13 に基づく **調査・設計・現状評価・計画更新のみ** の文書である。Web 製品 GUI の新規実装、公開方針の確定、GitHub Pages 有効化、リポジトリ改名は **未承認・未着手** である。過去の計画文書 [v3-wasm-plan-and-report.md](v3-wasm-plan-and-report.md)（基点 `022bb07` 当時）の記録は改変せず保持し、現在地との差分と不整合を本書で明示的に整理する。
+> **承認境界と位置づけ**: 本書は `R4-G4c`（`5e1adf7`）および `AUD-155` 独立監査指摘（基点 `18dbda3`）に基づく **調査・設計・現状評価・計画更新のみ** の文書である。Web 製品 GUI の新規実装、公開方針の確定、GitHub Pages 有効化、リポジトリ改名は **未承認・未着手** である。過去の計画文書 [v3-wasm-plan-and-report.md](v3-wasm-plan-and-report.md)（基点 `022bb07` 当時）の記録は改変せず保持し、現在地との差分・不整合および 4 段階成熟度を本書で明示的に整理する。
 
-## 1. 19 領域 × 9 区分 パリティ表（2027-01-02 時点）
+## 1. 4 段階成熟度定義（`AUD-155` — 混同禁止）
 
-**区分凡例（`AUD-130` 5 層区分準拠）**:
-- **① 共通 Core/App**: `sheet-core` / `sheet-app` での実装有無
-- **② 共通 View**: `sheet-desktop` での共通 UI 実装有無
-- **③ Win 実装**: Windows Desktop 接続状況
-- **④ Win 検証**: Windows 自動／ローカル実窓／実機 QA 状況（`CI_SKIPPED_REAL_WINDOW`・`未判定` を区別）
-- **⑤ `wasm32` ビルド**: `wasm32-unknown-unknown` コンパイル確認
-- **⑥ 実行時安全性**: `wasm32` ブラウザ実行時パニック／非決定性の有無（§2 参照）
-- **⑦ Web 試作接続**: `experiments/wasm-gpui` での接続・ブラウザ検証状況
-- **⑧ Web 製品 GUI**: Web 製品版としての実装・受入状況
-- **⑨ 残件・方針**: 製品化に向けて必要な作業または判断事項
+`wasm32-unknown-unknown` でコンパイルが通ることと、ブラウザ上で製品として操作・検証・提供できることは別の事実である。以下を厳格に区別する。
 
-| # | 機能領域 | ① 共通 Core/App | ② 共通 View | ③ Win 実装 | ④ Win 検証 | ⑤ `wasm32` ビルド | ⑥ 実行時安全性 | ⑦ Web 試作接続 | ⑧ Web 製品 GUI | ⑨ 残件・方針 |
-|---|---|---|---|---|---|---|---|---|---|---|
-| 1 | バイト保持パーサ／HTML 読込・書出 | 実装済 | — | 接続済 | 正式合格（R3-S1〜S5） | 通過 | 安全（純メモリ） | 試作接続済（`open_bytes`） | 未着手 | 実ブラウザ全タブ往復検証（`AUD-130` 第 5 層） |
-| 2 | 原本保護・別名保存 | 実装済 | 共通 | 接続済（`SaveOps`） | 正式合格（R3-S4/R4-G3） | 通過（`--no-default-features`） | 安全（Web はダウンロード） | 試作接続済（`Blob` DL） | 未着手 | `R4-G5` で保存 UI 接続。Web は上書き不可 |
-| 3 | Tab 1 基本情報（名前・読み仮名・7 項目） | 実装済 | 共通 | 接続済 | 正式合格（R4-G2） | 通過 | 安全 | 試作接続済（Chrome/Edge/Firefox） | 未着手 | 物理日本語 IME（`未判定`）のブラウザ確認 |
-| 4 | Tab 1 プロフィール比較（インライン 3 ペイン／別窓） | 実装済 | 共通 | 接続済（別窓含む） | 正式合格（R4-G2/G3） | 通過 | 注意（単一キャンバス） | インライン代替済 | 未着手 | Web は別窓不可のためインライン 3 ペイン標準 |
-| 5 | Tab 2 ステータス（6 項目ランク） | 実装済 | 共通 | 接続済 | 正式合格（R4-G2/G3） | 通過 | 安全 | 試作接続済 | 未着手 | `UI-STATUS-03` 開発者実機評価待ち（Win 先行） |
-| 6 | Tab 3 スキル（一覧・詳細・96 件検索・保護置換） | 実装済 | 共通 | 接続済 | 正式合格（R4-G3c） | 通過（`check` 範囲） | 安全 | 未接続（試作外） | 未着手 | 実ブラウザ全操作・`AUD-125`/`126` 検証 |
-| 7 | Tab 4 性格キーワード（150 件・6 枠・DnD） | 実装済 | 共通 | 接続済 | 正式合格（R4-G3b） | 通過（`check` 範囲） | 安全 | 未接続（試作外） | 未着手 | ブラウザ内 DnD・スクロール追従実測 |
-| 8 | Tab 5 思い出（15 件・6↔7 境界・タグ・`AUD-147`） | 実装済 | 共通 | 接続済 | 正式合格（R4-G4b `4151998`） | 通過（`check` 範囲） | **要改修（`session.rs:2318` / `:3648-3663`）** | 未接続（試作外） | 未着手 | **`generate_unique_memory_id()` / `generate_uuid_v4_bytes()` が `wasm32` で実行時パニック**（§2 参照） |
-| 9 | Tab 6 ボイス（CSV 検索オーバーレイ・解除/取消） | 実装済 | 共通（`g4c`） | ローカル実装済（`R4-G4c`） | ローカル検証済（未監査） | 通過（`check` 範囲） | 安全（読込元のみ差・`set_voice_catalog` dead_code 警告 1 件） | 未接続 | 未着手 | Web は `<input type="file">` 手動選択のみ（`U05` 遵守） |
-| 10 | Tab 6 追加アイコン（一覧・用途・並替・削除・キャッシュ） | 実装済 | 共通（`g4c`） | ローカル実装済（`R4-G4c`） | ローカル検証済（未監査） | 通過（`check` 範囲） | 要確認（画像デコード負荷） | 未接続 | 未着手 | ブラウザ上でのメモリ・描画性能実測 |
-| 11 | 画像追加・差替・正方形切抜・新規 WebP 符号化 | 検証のみ | 未実装 | 未実装（`R4-G5` 予定） | 未実施 | — | 未評価 | 未接続 | 未着手 | Win `libwebp` 対 Web Canvas `toBlob`（バイト差あり） |
-| 12 | Undo/Redo・未反映保護・確認ガード | 実装済 | 共通 | 接続済 | 正式合格（G3/G4b）／G4c 検証中 | 通過 | 安全 | 試作一部接続 | 未着手 | ブラウザ `beforeunload` 離脱警告と整合 |
-| 13 | 復旧控え（`SSSE-DRAFT-2`・`rebuild_draft`） | 実装済 | 共通 | 接続済（`RecoveryStore`） | 正式合格（R4-G4a） | 通過（`--no-default-features`） | **要改修（`recovery.rs:218`）** | `localStorage` 試作 | 未着手 | `localStorage` 5 MiB 制限と大容量アイコン対応（IndexedDB 検討要否） |
-| 14 | 3 テーマ（Light/Dark/HC）・背景画像 | 実装済 | 共通 | 接続済 | 正式合格（R4-G1〜G3） | 通過 | 安全 | 試作接続済 | 未着手 | 背景画像は任意ローカル選択のみ（公開ビルド非同梱） |
-| 15 | 日本語フォント・IME（preedit/確定 Enter 抑止） | 基盤済 | 共通 | 接続済 | 論理試験済／物理 IME 一部実機済 | 通過 | 要実測（OS/ブラウザ差） | 一部試作検証 | 未着手 | 日本語フォント配信（OFL）とブラウザ IME 実測必須 |
-| 16 | キーボード操作・フォーカス・`AUD-118` スクロール | — | 共通 | 接続済 | 正式合格（G3b/G3c/G4b）／G4c 検証中 | 通過 | 要実測（ブラウザ予約キー） | 未網羅 | 未着手 | `Ctrl+Tab`/`Ctrl+F`/`Alt+F4` 等のブラウザ競合設計 |
-| 17 | 新規作成・Markdown 入出力・一括保存 UI | 基盤一部 | 未実装 | 未実装（`R4-G5` 予定） | 未実施 | — | — | 未接続 | 未着手 | `R4-G5` 設計時に Win/Web 共通境界を確定 |
-| 18 | ライセンス・第三者資材・`U05` 非公開境界 | — | — | 遵守中 | 監査済 | 通過 | 安全 | 試作遵守中 | 未確定 | `AGPL-3.0-only` ソース開示義務・OFL フォント・`U05` 非同梱 |
-| 19 | 公開・配信・切戻し（Pages / Releases） | — | — | 手動 QA のみ | 未リリース | — | — | 試作のみ（非公開） | 未承認 | GitHub Pages 静的配信適格だが公開方針は開発者決裁待ち |
+| 段階 | 定義 | 現時点の該当範囲（2027-01-02） |
+|---|---|---|
+| **1. Wasm コンパイル対象** | `cargo check --target wasm32-unknown-unknown` を通過する | `sheet-core`（`--no-default-features`）、`sheet-app`（`--no-default-features`）、`sheet-desktop`（`experiments/wasm-gpui` 経由。`set_voice_catalog` の `dead_code` 警告 1 件あり） |
+| **2. ブラウザから操作可能** | `MainWindow::new_for_web`（[`lib.rs:879`](../../rust/crates/sheet-desktop/src/lib.rs#L879)）の共通 `render()` キャンバス内または JS/Wasm ブリッジから実際に操作できる | キャンバス UI としては **全 6 タブが描画・切替可能**（ただし Tab 6 の `ボイスを選ぶ` は `<input type="file">` 未接続で無効、Tab 5 新規思い出 ID 採番・復旧 UUID 生成は実行時パニック恐れ）。**JS/Wasm エクスポート API**（[`experiments/wasm-gpui/src/lib.rs`](../../experiments/wasm-gpui/src/lib.rs)）は **Tab 1〜2 の一部項目のみ** |
+| **3. ブラウザ E2E 検証済み** | Chrome / Edge / Firefox の実ブラウザ自動検証で動作・出力一致を確認済み | **Tab 1〜2 試作範囲のみ**（`verify_browsers.mjs` / `verify_firefox.mjs`: Chrome 17/17・Edge 17/17・Firefox 16/16）。**Tab 3〜6 のブラウザ E2E は未実施** |
+| **4. 製品提供可能** | 実行時パニック解消、物理日本語 IME、フォント同梱（OFL）、大容量復旧、`AGPL-3.0-only` 開示・`U05` 非同梱、公開手順まで完了 | **全 19 領域で未到達（未承認）** |
+
+## 2. `MainWindow::new_for_web` および `experiments/wasm-gpui` 到達性分析
+
+### 2.1 `MainWindow::new_for_web`（[`rust/crates/sheet-desktop/src/lib.rs:879-893`](../../rust/crates/sheet-desktop/src/lib.rs#L879-L893)）
+- `SettingsStore::new(PathBuf::from("web-memory-settings.ini"))`、背景画像 `None`、**ボイスカタログ `None`**、`WebBridge`（`request_open` / `download_html` / `save_recovery` / `clear_recovery`）で初期化する。
+- `MainWindow::render` は Windows / Web 共通のため、**Tab 1〜6 の UI 自体は単一キャンバス内に到達可能**。ただし以下の差がある:
+  - Tab 6 ボイス: カタログが常に `None` のため `ボイスを選ぶ` は理由表示付きで無効化される（既存 `voiceId` の保持・解除は可）。
+  - Tab 6 追加アイコン: 既存 `subIcons` の閲覧・用途ラベル編集・並替・削除・未保存復元は共通ロジックだが、ブラウザ実機でのデコード性能・メモリ実測は未実施。
+  - Tab 1 比較別窓: ブラウザ単一キャンバス制約によりインライン 3 ペイン代替のみ。
+
+### 2.2 `experiments/wasm-gpui/src/lib.rs` エクスポート一覧（`#[wasm_bindgen]` 15 関数）
+- 起動・診断: `get_boot_telemetry_json`（L115）、`start_gpui_web`（L203）、`is_gpui_ready`（L313）
+- 入力・状態（**Tab 1〜2 限定**）: `focus_name_reading_input`（L320）、`load_html_bytes`（L339）、`get_ui_snapshot`（L362：`name` / `nameReading` / `basicSettings` / `strength` 等）、`apply_web_edits`（L407）、`toggle_inline_compare`（L504）
+- 履歴・書出・復旧: `trigger_undo`（L450）、`trigger_redo`（L477）、`export_edited_html_bytes`（L532）、`save_web_recovery`（L552）、`restore_web_recovery`（L578）、`clear_web_recovery`（L607）
+- 画像補助: `decode_crop_resize_512_rgba`（L615）
+
+**未接続の主要 Web ブリッジ**: ボイス CSV 用 `<input type="file">` 読込、Tab 3〜6 用 E2E 操作/観測フック（テスト自動化用）、大容量復旧用の容量超過警告／IndexedDB 検討、`beforeunload` 離脱警告連携。
+
+## 3. 19 領域 × 4 段階成熟度マトリクス（2027-01-02 時点）
+
+| # | 機能領域 | 1. Wasm コンパイル | 2. ブラウザ操作可能 | 3. ブラウザ E2E 検証済 | 4. 製品提供可能 | Win 側現状（参考） | 主なギャップ・残件 |
+|---|---|---|---|---|---|---|---|
+| 1 | バイト保持パーサ／HTML 読込・書出 | 対象済 | 可（`open_bytes`） | 一部済（Tab 1〜2） | 未到達 | R3 正式合格 | Tab 3〜6 往復 E2E（`AUD-130` 第 5 層） |
+| 2 | 原本保護・別名保存 | 対象済（`--no-default-features`） | 可（`Blob` DL） | 一部済（Tab 1〜2） | 未到達 | 保存コア合格・**GUI 保存 UI は `R4-G5`** | Web は上書き不可。Win 保存 UI 接続と区別管理 |
+| 3 | Tab 1 基本情報（名前・読み仮名・7 項目） | 対象済 | 可（UI＋API） | 済（Chrome/Edge/Firefox） | 未到達 | R4-G2/G3 正式合格 | 物理日本語 IME（`未判定`）・OFL フォント |
+| 4 | Tab 1 プロフィール比較 | 対象済 | 可（インライン 3 ペイン） | 一部済 | 未到達 | R4-G2/G3 正式合格 | Web は別窓不可（インライン標準） |
+| 5 | Tab 2 ステータス（6 項目ランク） | 対象済 | 可（UI＋API） | 済（試作範囲） | 未到達 | R4-G2/G3 正式合格（`UI-STATUS-03` 実機待ち） | 案 C 反映後のブラウザ確認 |
+| 6 | Tab 3 スキル（一覧・96 件検索・保護置換） | 対象済 | 可（UI 描画のみ） | 未実施 | 未到達 | R4-G3c 正式合格 | ブラウザ E2E・`AUD-125`/`126` 検証 |
+| 7 | Tab 4 性格キーワード（150 件・6 枠・DnD） | 対象済 | 可（UI 描画のみ） | 未実施 | 未到達 | R4-G3b 正式合格 | ブラウザ内 DnD・スクロール追従実測 |
+| 8 | Tab 5 思い出（15 件・6↔7 境界・タグ・`AUD-147`） | 対象済 | **要注意（新規 ID 採番パニック恐れ）** | 未実施 | 未到達 | R4-G4b 正式合格（`4151998`） | **`session.rs:2325`（`SystemTime::now()`）と `:3668-3685`（`process::id()` 等）のシーム化必須** |
+| 9 | Tab 6 ボイス（CSV 検索・解除/取消） | 対象済（`dead_code` 警告 1） | 一部可（**CSV 未接続で選択無効**） | 未実施 | 未到達 | `R4-G4c` 条件付き合格（`699cfd5` 再監査待ち） | Web 用 `<input type="file">` CSV 読込ブリッジ（`U05` 遵守） |
+| 10 | Tab 6 追加アイコン（一覧・用途・並替・削除・キャッシュ） | 対象済 | 可（UI 描画のみ・負荷未実測） | 未実施 | 未到達 | `R4-G4c` 条件付き合格（`699cfd5` 再監査待ち） | ブラウザ内 WebP デコード CPU/メモリ実測・`PERF-G4C-01` |
+| 11 | 画像追加・差替・正方形切抜・新規 WebP 符号化 | 未対象（G5） | 一部（RGBA リサイズ補助のみ） | 未実施 | 未到達 | 未実装（`R4-G5` 予定） | Win `libwebp` 対 Web Canvas `toBlob`（バイト差あり） |
+| 12 | Undo/Redo・未反映保護・確認ガード | 対象済 | 一部可 | 一部済（API） | 未到達 | G3/G4b 合格・G4c 再監査待ち | `beforeunload` 離脱警告統合・全タブ確認ガード |
+| 13 | 復旧控え（`SSSE-DRAFT-2`・`rebuild_draft`） | 対象済（`--no-default-features`） | 一部可（`localStorage`） | 一部済（試作） | 未到達 | R4-G4a 正式合格 | **`localStorage` ~5 MiB 上限と大容量 WebP 整合（§4）・`recovery.rs:218` 分離** |
+| 14 | 3 テーマ（Light/Dark/HC）・背景画像 | 対象済 | 可 | 一部済 | 未到達 | R4-G1〜G3 合格 | 背景画像は任意ローカル選択のみ（公開ビルド非同梱） |
+| 15 | 日本語フォント・IME（preedit/確定 Enter 抑止） | 対象済 | 一部可 | 一部済（合成） | 未到達 | 論理合格・物理 IME 一部実機済 | OFL 日本語フォント同梱/配信サイズ・実ブラウザ物理 IME |
+| 16 | キーボード操作・フォーカス・`AUD-118` スクロール | 対象済 | 一部可（予約キー競合あり） | 未網羅 | 未到達 | G3b/G3c/G4b 合格・G4c 再監査待ち | `Ctrl+F`/`Ctrl+Tab`/`Alt+F4` ブラウザ競合設計 |
+| 17 | 新規作成・Markdown 入出力・一括保存 UI | 基盤一部 | 未実装（`R4-G5`） | 未実施 | 未到達 | 未実装（`R4-G5` 予定） | `R4-G5` 設計時に Win/Web 共通境界を確定 |
+| 18 | ライセンス・第三者資材・`U05` 非公開境界 | — | — | — | 未確定 | 遵守中 | `AGPL-3.0-only` ソース開示・OFL フォント・`U05` 非同梱 |
+| 19 | 公開・配信・切戻し（Pages / Releases） | — | — | — | 未承認 | 手動 QA のみ | GitHub Pages 静的配信適格だが公開方針は開発者決裁待ち |
 
 ---
 
-## 2. 移植性・`wasm32` 実行時ハザード監査（実コード行番号確認済み）
+## 4. `wasm32` 実行時ハザード・DB なし `localStorage` 容量監査（`AUD-155`）
 
-`wasm32-unknown-unknown` での **`cargo check` 通過は「ブラウザでパニックしない」ことを意味しない**。2027-01-02 時点の実ソース静的スキャンにより、以下の実行時ハザードを確認した。
-
-| 重大度 | ファイル・行番号 | API / 実装 | `wasm32` での挙動 | 対策方針（Web 製品化前） |
+| 区分 | ファイル・行番号 | 内容 | `wasm32` / ブラウザ影響 | 対策方針 |
 |---|---|---|---|---|
-| **高** | [session.rs](../../rust/crates/sheet-app/src/session.rs#L2318) | `generate_unique_memory_id()` → `std::time::SystemTime::now()` | **コンパイルは通るがブラウザ実行時にパニックする**（`time not implemented on this platform`） | 時刻・乱数供給をトレイトまたは `#[cfg(target_arch = "wasm32")]` シームで分離し、Web では `js_sys::Date::now()` 等を注入する |
-| **高** | [session.rs](../../rust/crates/sheet-app/src/session.rs#L3648-L3663) | `generate_uuid_v4_bytes()` → `RandomState::new()` + `std::time::SystemTime::now()` + `std::process::id()` | **`SystemTime::now()` と `process::id()` が実行時パニックする**。加えて `RandomState` は暗号学的乱数ではない | Web では WebCrypto（`crypto.getRandomValues`）相当のシームを注入し、Windows 実装と明確に分離する |
-| **中** | [recovery.rs](../../rust/crates/sheet-app/src/recovery.rs#L218) | `RecoveryStore` 一時ファイル名に `std::process::id()` と `std::fs` を使用 | Windows 専用ファイルストア（`--no-default-features` で除外）。Web 側の `localStorage` 保存と別経路 | `RecoveryStore` は非 Wasm 限定を明示維持し、Web 側は大容量シート対応（`5 MiB` 上限エラー案内／必要なら IndexedDB）を設計 |
-| **低** | [background.rs](../../rust/crates/sheet-desktop/src/background.rs) / [lib.rs](../../rust/crates/sheet-desktop/src/lib.rs) | `default_background_candidates()`, `load_optional_local_voice_catalog()` | `#[cfg(windows)]` ガード済み。`wasm32` ビルド・実行へ非混入 | Web では `<input type="file">` 経由の明示的ユーザー選択のみ接続（`U05` 遵守） |
-| **低** | `sheet-desktop/src/lib.rs` ショートカット | `Ctrl+Tab` / `Ctrl+F` / `Alt+F4` / `Ctrl+Z` 等 | ブラウザ固有の予約キー・タブ切替と競合する可能性 | Web 製品化フェーズでキー競合表を作成し、UI ボタン併用・代替ショートカットを設計 |
+| **高（時刻パニック）** | [`session.rs:2325`](../../rust/crates/sheet-app/src/session.rs#L2325) | `generate_unique_memory_id()` → `std::time::SystemTime::now()` | コンパイルは通るが **実行時パニック**（`time not implemented on this platform`） | 時刻・UUID 供給をトレイトまたは `#[cfg(target_arch = "wasm32")]` シームへ分離し、Web では `js_sys::Date::now()` 等を注入 |
+| **高（ID/プロセス ID パニック）** | [`session.rs:3668-3685`](../../rust/crates/sheet-app/src/session.rs#L3668-L3685) | `generate_uuid_v4_bytes()` → `RandomState::new()` + `SystemTime::now()` + `std::process::id()` | `SystemTime::now()` と `std::process::id()` が **実行時パニック**。`RandomState` は暗号学的乱数ではない | Web では `crypto.getRandomValues`（WebCrypto）シームを注入し、Windows 実装と明確に分離 |
+| **中（Windows 専用復旧ストア）** | [`recovery.rs:218`](../../rust/crates/sheet-app/src/recovery.rs#L218) | `RecoveryStore` 一時ファイル名に `std::process::id()` と `std::fs` を使用 | `--no-default-features` で除外済み（`wasm32` 非混入）。Web は `localStorage` 別経路 | 非 Wasm 限定を維持し、自動復旧・容量超過時の契約を明確化 |
+| **中（`localStorage` ~5 MiB 制限・DB なし整合）** | `experiments/wasm-gpui/src/lib.rs`（`ssse_v3_web_recovery_draft2`） | 復旧ペイロード（`SSSE-DRAFT-2`）を `localStorage` に保存。追加アイコン 8 件の Data URI（合成 512×512 実測で約 `1.72 MiB`、上限付近では **約 2〜5 MiB 超**）を含む場合あり | **`QuotaExceededError` で保存失敗**するリスクがある。また DB なし方針のためサーバー退避は不可 | ① 容量超過時の明示エラー案内（未保存編集はメモリ保持・破壊しない）、② `raw_object_json` / `sub_icon.*.data_uri` の重複排除または **クライアント内 IndexedDB** 移行要否を Web 試作拡張時に評価（DB なし・外部送信ゼロは維持） |
+| **低（ボイスカタログ供給）** | `sheet-desktop/src/lib.rs`（`load_optional_local_voice_catalog`） | `#[cfg(windows)]` ガード済み。`MainWindow::new_for_web` は `None` 固定 | `wasm32` へ非混入。現状ブラウザから CSV 読込不可 | Web 用 `<input type="file">` 選択ブリッジのみ追加（`U05` 遵守・サーバー非配置） |
+| **低（Windows 依存 / 背景画像）** | `sheet-desktop/src/background.rs` | `#[cfg(windows)]` ガード済み | `wasm32` へ非混入 | 背景画像は任意ローカル選択のみ（公開ビルド非同梱） |
+| **低（キー競合）** | `sheet-desktop/src/lib.rs` ショートカット | `Ctrl+F` / `Ctrl+Tab` / `Alt+F4` / `Ctrl+Z` 等 | ブラウザ予約キー・タブ切替と競合可能性 | キー競合表の作成、UI ボタン併用・代替ショートカット設計 |
+
+※ なお、`sheet-core` の既存 `open_bytes` / `render_draft_bytes`、`Undo`/`Redo`（`generate_unique_memory_id` を除く通常編集）、メモリ追加・変換ロジック自体は純メモリ動作であり `wasm32` で安全に共有可能。ただし **Windows 原生保存コア（`SaveOps`）は合格済みである一方、GUI の保存ダイアログ接続は `R4-G5`** である点も混同しない。
 
 ---
 
-## 3. 更新版ロードマップ 3 案比較（`R4-G2` `022bb07` 当時見積もりとの整合）
+## 5. 推奨ロードマップ: 案 C（段階的並行開発・Win/Web v3.0.0 同時公開目標維持）
 
-### 過去の記録との差分（履歴は保持し上書きしない）
-- [v3-wasm-plan-and-report.md](v3-wasm-plan-and-report.md)（基点 `022bb07` 当時）§1.2 / §6.2 / §6.3 では **「進め方 1: G2 Web 追いつき後に G3〜G5 並行」（案 B: +38.0 人日）** を推奨していた。
-- その後、実際の開発は **Windows 先行** で進行し、`R4-G3` 正式合格（`ba44a58`）、`R4-G4a` 正式合格（`aea1764`）、`R4-G4b` 正式合格（`4151998`）、`R4-G4c` ローカル実装まで完了した。一方、Web 試作（`experiments/wasm-gpui`）は **Tab 1〜2 のみ** に留まっている。
-- よって、かつての「G2 Web 追いつき後に G3〜G5 並行」という前提は **現在の進捗と矛盾** しており、現時点での選択肢は以下の 3 案に再整理される（**どの案を選ぶかは開発者判断事項であり、本書では公開方針を自己決定しない**）。
+### 過去の記録との整合（履歴は上書きしない）
+- [v3-wasm-plan-and-report.md](v3-wasm-plan-and-report.md)（基点 `022bb07` 当時）では「G2 Web 追いつき後に G3〜G5 並行」（案 B: +38.0 人日）を推奨していた。
+- 現時点（2027-01-02）では Windows 側が `R4-G3`・`R4-G4a`・`R4-G4b` 正式合格、`R4-G4c` 条件付き合格まで進んでおり、Web 試作は Tab 1〜2 に留まっている。
+- よって **Windows/Web の `v3.0.0` 同時公開目標を維持しつつ、完了済み Windows 資産を止めずに Web 側のブロッカーを段階解消する「案 C（段階的並行開発）」を推奨案** として再設定する（最終採択・公開時期は開発者決裁事項）。
 
-| 評価軸 | 案 1: Windows 先行完了後に Web 追いつき | 案 2: 今から Windows・Web 完全同時進行 | 案 3: 段階的並行（`G4d` で `wasm32` 実行時シーム修正、以降機能単位で検証） |
+### 3 案比較
+
+| 評価軸 | 案 A: Windows 先行完了後に Web 追いつき | 案 B: 今から Win/Web 全工程完全同時 | **案 C（推奨）: 段階的並行開発** |
 |---|---|---|---|
-| **概要** | `R4-G4d`・`R4-G5`・`R6` Windows 配布まで先行完了し、その後 Web 製品 GUI（Tab 3〜6・保存・IME・フォント）を一括接続 | `R4-G4d` 以降をすべて Win/Web 同時合格ゲートに変更し、Tab 3〜6 試作追いつきを即座に挟む | `R4-G4c` 監査完了後、`R4-G4d` で §2 の **`wasm32` 実行時パニック 2 箇所のみ先行解消**。Tab 3〜6 の Web ブラウザ統合試験は `R4-G5` と並行で段階追加 |
-| **過去 `022bb07` 見積もりとの整合** | 旧「進め方 2」系（直列で長期化しやすいが、Windows リリースは最速） | 旧「進め方 1 / 案 B +38.0 人日」を今やり直す形（既に G3/G4b 完了済みのため、今から止める手戻りコストが大きい） | 旧「案 B」の共通化思想を維持しつつ、既に完了した Win 資産を無駄に止めない現実解 |
-| **概算追加工数（残 Web 分のみ・暫定参考値）** | 25〜35 人日（G5 後の纏め改修＋全ブラウザ E2E＋IME/フォント＋Pages） | 28〜38 人日（Win 側ゲート待ち・CI 負荷増が毎回発生） | 24〜34 人日（ハザード早期除去で後続手戻りを最小化） |
-| **メリット** | Windows 配布時期が明確。`UI-STATUS-03`/物理 IME を先に確定できる | Win/Web 乖離を完全に防げる | 実行時パニック（`SystemTime`/`process::id`）を早期排除でき、Windows 進行を止めずに Web 適格性を維持できる |
-| **リスク** | Tab 3〜6 のブラウザ固有制約（IME/キー競合/`localStorage` 容量）が後半に集中する | CI 実行時間・監査負荷が増え、`R4-G5` 着手が大幅に遅延する | Web 正式公開時期と Win 公開時期の二段階管理が必要 |
+| 概要 | Win `R6` 配布後に Web Tab 3〜6・保存・IME を一括接続 | `R4-G4d` 以降を即座に Win/Web 完全同時ゲート化 | `R4-G4d` で `wasm32` パニック 2 箇所解消・CSV/復旧設計、`R4-G5` 以降で機能単位に Web 接続＋E2E を並行追加し `v3.0.0` 同時公開を目指す |
+| 概算追加工数（残 Web 分・参考レンジ） | 25〜35 人日 | 28〜38 人日 | **24〜34 人日** |
+| 工数見積根拠 | `022bb07` 時点の旧案 B 差分（`+38.0` 人日）から、既に共通実装・CI 基盤整備済みの `sheet-core`/`sheet-app` 検証分と 3 ブラウザ試作土台（約 10〜14 人日相当）を差し引き、未接続ブリッジ・Tab 3〜6 E2E・IME/フォント・`localStorage`/IndexedDB 検証を積み上げた概算レンジ（実測確定値ではない） | 同上に、毎フェーズの二重監査・CI 待機コストを上乗せ | ハザード早期除去で後半の手戻りを抑制 |
+| リスク | 後半にブラウザ制約（IME/`localStorage`/キー競合）が集中し同時公開遅延リスク大 | CI・監査負荷増で Win 側 `R4-G5` が長期停滞 | Web 固有試験（IME・OFL フォント・容量）の前倒し規律が必要 |
 
-※ 工数はいずれも `022bb07` 時点の参考見積もりをベースにした概算レンジであり、実測確定値ではない。
+### 案 C フェーズ別 依存関係・着手条件（Entry）・完了条件（Exit）
+
+| フェーズ | 主作業（Web 並行分） | 依存関係 | 着手条件（Entry） | 完了条件（Exit） |
+|---|---|---|---|---|
+| **P1: `R4-G4d`（統合＋ハザード除去）** | `session.rs:2325` / `:3668-3685` の時刻・UUID シーム化、`wasm32` 単体検証（`cargo test` / `wasm-bindgen-test` 検討）、`localStorage` 5 MiB 超過挙動設計 | `R4-G4c` 正式合格 | `R4-G4c` 正式合格＋開発者の `R4-G4d` 着手承認 | Win Tab 1〜6 横断統合合格、`wasm32` パニック 2 箇所解消、容量超過時の非破壊エラー契約確定 |
+| **P2: `R4-G5`（保存 UI・新規・画像・CSV ブリッジ）** | Win 保存/新規/Markdown/切抜 UI と並行し、Web 用 `<input type="file">` ボイス CSV・`Blob` DL・Canvas `toBlob` WebP（バイト差許容明示）・`beforeunload` を接続 | P1 完了 | `R4-G5` 着手承認＋`U05` 合成データ境界維持 | Win/Web 双方で保存・新規・Markdown・画像・ボイス CSV の基本導線通過 |
+| **P3: `R5`（全タブ 3 ブラウザ E2E・IME・フォント）** | Chrome / Edge / Firefox で Tab 1〜6 E2E、物理日本語 IME、OFL フォント配信サイズ実測、大容量アイコン復旧（`localStorage`/IndexedDB）、キー競合表 | P2 完了 | `R5` 着手承認＋OFL フォント選定 | 3 ブラウザ全タブ E2E 合格・物理 IME 確認・容量超過非破壊確認・`v2.3.0` 互換回帰合格 |
+| **P4: `R6` / `R7`（配布準備・同時公開判断）** | `AGPL-3.0-only` ソース開示・NOTICE・`U05` 非同梱監査・静的配信（GitHub Pages 適格確認） | P3 完了 | 開発者の公開・Pages・改名・タグ個別承認 | Win/Web `v3.0.0` リリース判定完了（未承認なら保留維持） |
 
 ---
 
-## 4. Web 製品化の不変前提条件（変更不可）
+## 6. Web 製品化の不変前提条件（変更不可）
 
 1. **ブラウザ内ローカル完結・DB なし・外部送信ゼロ**: 入力 HTML・画像・ボイス CSV はすべてブラウザメモリ内で処理し、サーバー・DB・解析基盤へ一切送信しない。
 2. **原本保護**: 元のキャラクターシート HTML を上書きせず、`Blob` ダウンロードによる別名保存のみを提供する。
-3. **Windows との互換性契約**: `sheet-core` / `sheet-app` の安全規則（バイト保持・`script` 安全エスケープ・位置照合・`AUD-72`/`74`/`75`/`140`〜`147`）をそのまま共有する。
-4. **GPUI Kit 案 1 継続**: `sheet-desktop` の共通ビューをそのまま Wasm 化する方針を継続し、UI の二重実装（別フレームワーク書き直し）を避ける。
-5. **IME・フォント制約**: 実ブラウザ（Chrome / Edge / Firefox）での物理日本語 IME（変換中・確定 `Enter` 抑止）および OFL 日本語フォント同梱/配信サイズを正式公開前に必ず実測する。
+3. **Windows との互換性契約**: `sheet-core` / `sheet-app` の安全規則（バイト保持・`script` 安全エスケープ・位置照合・`AUD-72`/`74`/`75`/`140`〜`153`）を共有する。
+4. **GPUI Kit 案 1 継続**: `sheet-desktop` の共通ビューをそのまま Wasm 化する方針を継続し、別フレームワークでの二重実装を避ける。
+5. **IME・フォント制約**: 実ブラウザ（Chrome / Edge / Firefox）での物理日本語 IME および OFL 日本語フォント同梱/配信サイズを正式公開前に必ず実測する。
 6. **ライセンス・非公開境界**: `AGPL-3.0-only` に従いソース開示・ライセンス表示を維持する。非公開ボイス CSV（`U05`）・実画像・実シート・個人パスを Web 公開資材に一切含めない。
-7. **GitHub Pages 適合性**: 静的配信（HTML/JS/WASM/CSS/ライセンス表記）で動作可能であり技術的には適合する。ただし `SharedArrayBuffer` 不要構成の維持、Pages 有効化・リポジトリ改名・公開時期は **開発者の個別承認事項** とする。
+7. **GitHub Pages 適合性**: 静的配信（HTML/JS/WASM/CSS/ライセンス表記）で動作可能（`SharedArrayBuffer` 不要構成維持）。ただし Pages 有効化・リポジトリ改名・公開時期は **開発者の個別承認事項** とする。

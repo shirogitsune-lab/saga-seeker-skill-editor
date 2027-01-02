@@ -2,7 +2,7 @@
 
 作成日: 2027-01-01（基点 `3b935787185ee220eb1dcf5b44648a86e60af5d1`、互換性基準 Python v2.3.0 `27b38bf9e85b216e183fd66ac2367c9b1ce6e4cd`）。
 
-> **承認境界（2027-01-02 更新）**: **`R4-G3` 正式合格維持（`ba44a58` / 実機 `e92a792`）。`R4-G4a` 正式合格維持（`aea1764` / コード `c92b567`、`AUD-147` クローズ、`AUD-135` 完了）。`R4-G4b`（Tab 5 思い出 GUI）は GPT 独立再監査基点 [`415199887aaf91b3314cc5989ae352d2c2330904`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/415199887aaf91b3314cc5989ae352d2c2330904)（修正 `b56bb30`、[push #93 `53293286291`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/53293286291) / [PR #94 `53293290450`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/53293290450) / [Python #137 `53293290363`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/53293290363) 全成功、Rust 必須 **174/174**＋doc **3/3**＝**177/177**、`R4-G4A=15/15`、`R4-G4B=14/14`、自己試験 **125/125**、PE **7/7**、変異 **4/4**、Python **498×2**、Chrome **17**/Edge **17**/Firefox **16**、Artifacts **6/6**/内部 **34/34** SHA-256、GPT 欠落否定 **28/28**、0 脆弱性/5 警告、`cargo-deny`/Vault 合格、依存/ライセンス無差分、両 Rust Artifact `test-summary.json` で `real_window_mode=skipped_in_ci`・`real_window_gated_total=19`・`real_window_ui_executed=false` 確認済み、通常 CI Windows Release PE 未実行）および 2027-01-02 開発者差分実機試験報告（「実機試験を一通り実施した。全項目期待通りで、特に問題はなかった。」）をもって正式合格とし、`AUD-148`・`149`・`150` を正式クローズした。** **`R4-G4c`（Tab 6 ボイス・追加アイコン GUI）はコードコミット `5e1adf7` でローカル実装・検証済み（Rust **185/185**＝必須 **182**＋doc **3**、`R4-G4C=8/8`、自己試験 **133/133**、`REAL_WINDOW_GATED_TESTS=21`、欠落否定 **8/8**、ローカル Windows 実窓 **22/22**、Release PE=`2` **`30,141,440` B** `SHA-256: 2BEED06F6A36AE0569B6D577800C089F6FF628285EC63DDB0C434BEBC7512F4B`、DLL **0**、`wasm32` 両系、`cargo-audit` 両 **0/5**、`cargo-deny`、変異 **4/4 killed**、ロック/ライセンス/`unsafe` 無差分。push 後 CI・GPT 独立監査待ち／自己正式合格なし）。** 開発者 QA 一式を `work/r4-g4c-voice-icons-review/`（合成 100 件 `voice_presets.csv`・合成 HTML 5 件・全項目 `未判定`）へ配置済み。Web 版製品化調査は [web-productization-matrix.md](web-productization-matrix.md) 参照（Web 製品 GUI 新規実装なし）。**`UI-STATUS-03` は開発者実機評価待ち（`未判定`）維持。`R4-G4d+` / `R4-G5+`（画像切抜/新規 WebP/保存・新規・Markdown ダイアログ）/ Web 本格実装 / 公開 / リリース / リポジトリ改名 / GitHub Pages / 非公開素材同梱（`U05`）は未承認・未着手・保留維持。**
+> **承認境界（2027-01-02 更新）**: **`R4-G3` 正式合格維持（`ba44a58` / 実機 `e92a792`）。`R4-G4a` 正式合格維持（`aea1764` / コード `c92b567`、`AUD-147` クローズ、`AUD-135` 完了）。`R4-G4b`（Tab 5 思い出 GUI）正式合格維持（`4151998` / 修正 `b56bb30`、CI #93/#94/#137 全成功・`real_window_mode=skipped_in_ci`/`19`/`false`・通常 CI Release PE 未実行・2027-01-02 開発者差分実機合格、`AUD-148`・`149`・`150` 正式クローズ維持）。** **`R4-G4c`（Tab 6 ボイス・追加アイコン GUI）は独立監査基点 [`18dbda3a0aab9ec40f057037851c700a5198e99c`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/commit/18dbda3a0aab9ec40f057037851c700a5198e99c)（実装 `5e1adf7`、Rust #95/#96・Python #138 全成功、Rust **185/185**、`R4-G4C=8/8`、自己試験 **133/133**、PE **7/7**、GPT 欠落否定 **16/16**、変異 **4/4**、Python **498×2**、Chrome **17**/Edge **17**/Firefox **16**、Artifacts **6/6**/内部 **34/34** SHA-256、0 脆弱性/5 警告、`cargo-deny` 合格、依存/ライセンス無差分。通常 CI では実窓試験 21 件の GUI 操作部分が省略＝ローカル実窓 22 件と区別）で `条件付き合格`・正式合格保留。** 指摘 **`AUD-151`〜`155`** および性能候補 **`PERF-G4C-01`** を登録し、是正コミット **`699cfd5`**（`699cfd549b6d788c641dd1d5c08c7140dbdcfac2`）で **`AUD-151`〜`153` の修正・回帰試験、`PERF-G4C-01` 実測、および本文書/`web-productization-matrix.md`/Vault 同期（`AUD-154`/`155`）をローカル検証済み（Rust **189/189**＝必須 **186**＋doc **3**、`R4-G4C=12/12`、自己試験 **137/137**、`REAL_WINDOW_GATED_TESTS=23`、欠落否定 **4/4**、`nextest` **186/186**、PE **7/7**・`--require-release` Release PE=`2` **`30,146,560` B** `SHA-256: 4D2E882A9E08575D6DE9747D3B56E043586BCBD920F9E42E9EAEF74A4104647F`・DLL **0**、ローカル Windows 実窓 **24/24**［23＋`aud_90`］、`wasm32` 両系、`cargo-audit` 両 **0/5**、`cargo-deny`、変異 **4/4 killed**、ロック/ライセンス/`unsafe` 無差分。push 後 CI・GPT 独立再監査待ち／自己正式合格・自己クローズなし）。** 開発者 QA 一式は `work/r4-g4c-voice-icons-review/`（`699cfd5` Release EXE・合成 100 件 `voice_presets.csv`・合成 HTML 5 件・`Q-G4C-01`〜`10` 全項目 `未判定`）。Web 版製品化調査は [web-productization-matrix.md](web-productization-matrix.md) 参照（4 段階成熟度分離・案 C 推奨・Web 製品 GUI 新規実装なし）。**`UI-STATUS-03` は開発者実機評価待ち（`未判定`）維持。`R4-G4d+` / `R4-G5+`（画像切抜/新規 WebP/GUI 保存・新規・Markdown ダイアログ）/ Web 本格実装 / 公開 / リリース / リポジトリ改名 / GitHub Pages / 非公開素材同梱（`U05`）は未承認・未着手・保留維持。**
 
 ---
 
@@ -151,9 +151,9 @@
 | `sheet-app` | なし（`Session` には `voice_state` / `sub_icons` のアクセサ・編集コマンドが未接続） | `Session::{voice_state, sub_icons, set_voice_id, clear_voice_id, set_sub_icons, edit_sub_icon_label, reorder_sub_icons, remove_sub_icon}`、`EditSnapshot` への `voice`/`sub_icons` 状態統合、`rebuild_draft` 復元、`SSSE-DRAFT-2` 復旧控え拡張（後方互換維持・読取不能/上限検証）、`AUD-74` の `Session` 経由同時削除回帰 |
 | `sheet-desktop` | `TabId::VoiceAndSubIcons` 骨格、3 テーマ・IME 保護・未反映ガード基盤 | `g4c_voice_icons.rs` / `g4c_voice_icons_view.rs`: ボイス現在表示・解除/取消・カタログ読込時のみ有効な検索ダイアログ（`AUD-118` 準拠フラット一覧＋3 フィルタ＋キーボード選択）、追加アイコン一覧・サムネイル・用途入力（20 UTF-16 カウンタ・インライン警告）・並替・削除・未保存復元、IME 保護 |
 
-### 3.4 `R4-G4c`（Tab 6 ボイス・追加アイコン GUI）詳細設計・画面構成案（採用・補強確定／製品実装未承認）
+### 3.4 `R4-G4c`（Tab 6 ボイス・追加アイコン GUI）実装状況・画面構成（`5e1adf7` → `18dbda3` 条件付き合格・`699cfd5` 是正再監査待ち）
 
-> **承認境界**: 本節〜§3.6 は `R4-G4c` の **確定詳細設計・既存資産調査のみ** である（`ed3fbcf` 独立再監査で基本方針採用、本改訂で §8.1〜§8.5 の補強を反映）。**製品コードの実装は未承認・未着手**（`R4-G4b` 再監査完了および開発者の個別着手承認後のみ開始）。`ImageCropDialog`・新規 WebP 符号化・ファイル選択ダイアログは `D-G4-3` により **`R4-G5`** へ分離維持する。
+> **承認境界**: 本節〜§3.6 は `R4-G4c` の実装基準・監査状況である。`5e1adf7` で実装され、GPT 独立監査基点 `18dbda3` で **`条件付き合格`（正式合格保留）** となり、`699cfd5` で `AUD-151`〜`153` 是正および `AUD-154`/`155` 文書・Vault 同期をローカル検証済み（**push 後 CI・GPT 独立再監査待ち／自己正式合格なし**）。`ImageCropDialog`・新規 WebP 符号化・ファイル選択ダイアログ・**GUI 保存ダイアログ接続**は `D-G4-3` により **`R4-G5`** へ分離維持する（Windows 原生保存コア `SaveOps` 合格済みとは区別管理）。
 
 #### Python v2.3.0 参照実装（`voice_and_icons_view.py` / `voice_selection_dialog.py` / `additional_icons_editor.py`）との対応
 
@@ -214,6 +214,24 @@
 
 ---
 
+### 3.7 `PERF-G4C-01` 性能計測結果と非破壊改善提案（非ブロッカー・2027-01-02）
+
+`699cfd5` 時点の Release ビルド上で、合成 `512×512` WebP 追加アイコン 8 件（Data URI 合計 **`1,802,228` B** ≒ `1.72 MiB`）を用いて実測した。
+
+| 計測項目 | 実測値 | 備考 |
+|---|---:|---|
+| キャッシュ RGBA 合計 / 上限 | **`8,388,608` B（`8.00 MiB`） / `16,777,216` B（`16.00 MiB`）** | `entries=8`, `decodes=8`, `evictions=0`（50% 余力） |
+| `sync_summaries()` コールド（8 件展開） | **`129.018 ms`** | 1 件あたり約 `16.1 ms` |
+| `sync_summaries()` ウォーム × 1,000 回 | **`1,822.326 ms`（`1,822.3 µs/call`）** | 1 呼び出し内で `from_summary` が 2 回呼ばれる（`next_active` 構築＋ループ） |
+| `build_sub_icon_rows()` × 1,000 回 | **`974.027 ms`（`974.0 µs/call`）** | 再描画時の行モデル構築 |
+| `sha256_bytes` 単体（8 件 × 1,000 回） | **`875.390 ms`（`875.4 µs/call`）** | `build_sub_icon_rows()` の **約 90%**、ウォーム `sync_summaries()` の **約 96%** を占める |
+
+**非破壊改善提案（今回は未実装・キャッシュ構造の全面変更不要）**:
+1. `SubIconHistorySlotSummary` に生成時計算済みの `data_uri_sha256: [u8; 32]` を保持し、フレーム毎の `1.72 MiB` 再ハッシュを排除する（`build_sub_icon_rows()` を `~0.97 ms → <0.10 ms`、ウォーム `sync_summaries()` を `~1.82 ms → <0.07 ms` へ低減見込み）。
+2. `sync_summaries()` 内で `SubIconCacheKey` 配列を 1 回だけ生成して再利用し、`data_uri` 文字列クローンがなお目立つ場合のみ `Arc<str>` 化を検討する。
+
+---
+
 ## 4. Windows / Web 共通化と環境固有処理（`AUD-130` 5 層区分維持）
 
 | 機能領域 | 共通 Rust（Windows / Web 同一） | Windows 固有 | Web 固有（将来・未承認） |
@@ -235,36 +253,36 @@
    - `sheet-core`: `add_placeholder_memory` / `fill_placeholder_memories` / `add_sub_icon` / `add_preserved_memory` / `set_memory_html_preservation` / `add_preserved_sub_icon` / `restore_empty_voice_id` / `restore_empty_sub_icons_array` / `restore_sub_icon_label` / `validate_loadable_sub_icon_label` / `VoiceEmptyKind` / `MemoryHtmlPreservation` / `MemoryPreservationReport` / `MemoryPreservationIssue` / `CharacterSheetDraft::{memory_preservation_report, check_remove_memory, check_replace_memory_with_placeholder, check_move_memory}`（`memory_html_preservation_issues` 廃止）/ `sanitize_json_object_for_script` / `validate_raw_memory_object_json` / `validate_memory_html_preservation` / `validate_raw_sub_icon_object_json`（`AUD-112` 不変性維持、`AUD-147` 単一ソース化）と単体試験 `g4a_01`。
    - `sheet-app`: `session_g4a.rs`＋`session.rs` 配線（思い出/ボイス/追加アイコン全コマンド、`memory_preservation_report`/`can_remove_memory`/`can_replace_memory_with_placeholder`/`can_move_memory` のライブ Draft 委譲、`rebuild_memories_draft`/`apply_recovery_payload` の `raw_object_json` 256 KiB フィルタ統一、非永続 `memory_uid`/`origin_uid`/`sub_icon_uid`/`restorable_legacy_label`、`Arc` 共有メタデータ、4 段階 `SSSE-DRAFT-2`、`rebuild_draft`、`AUD-74`/`75` 同時削除・未知キー保持・読取専用隔離）、必須試験 `R4-G4A` **15 件**（`g4a_01`〜`05`＋`aud_139`〜`147`＋`aud_147_oversize_json_boundary_move_and_shared_eligibility`）登録・自己試験 **109/109**。
    - 完了確認: `aea1764` CI（#87/#88/#134 全成功、通常 CI の Windows Release PE 検査は未実行）・GPT 独立再監査合格（必須 **160/160**＋doctest **3/3**＝**163/163**、欠落否定 **30/30**、独立 Python 境界移動モデル検証 **1240/1240** 一致［Rust 製品実行試験とは別］）。`AUD-147` 正式クローズ、`AUD-135` G4a 4 段階復旧契約完了・正式合格。
-2. **`R4-G4b`（`e9888ba` → `ed3fbcf` 条件付き合格維持、`b56bb30` ローカル検証済み・push 後 CI/GPT 独立再監査待ち）**: Tab 5（思い出）GUI 接続・`(memory_uid, origin_uid, committed_record_snapshot)` 未反映保護（`AUD-148` 残件の未確定タグ入力削除拒否まで `b56bb30` で是正）・`AUD-147` 共有判定/間接押し出し事前案内・`AUD-149` マウスなし Tab 巡回/連続 E2E キーボード（`ed3fbcf` 実装是正合格・開発者差分実機確認待ち）・`AUD-150` 確認スナップショットガード（`ed3fbcf` 正式クローズ）・`1000` 文字目安・`R4-G4B` 必須 **14 件**（`--self-test` **125/125**・`REAL_WINDOW_GATED_TESTS=19`・欠落否定 **2/2**）・ローカル Windows 実窓 **19/19**＋`aud_90`（通常 CI は `real_window_mode=skipped_in_ci`）。差分開発者 QA 一式を `gitignored` `work/r4-g4b-aud148-final-review/` に配置済み（物理日本語 IME・OS ダイアログ・実機 DPI/3 テーマ/`<720px`・差分 7 項目は `未判定`）。初回履歴 `689586c`（必須 9 件・実窓 17/17）・`13e0c9b`（必須 12 件・実窓 18/18）。
-3. **`R4-G4c`（詳細設計採用・補強確定／製品実装未承認）**: Tab 6（ボイス・追加アイコン）GUI 接続・タブ内モーダル風合成ボイス検索オーバーレイ・一覧 `44–56px`/詳細 `128–192px` プレビュー・有界サムネイルキャッシュ/破損フォールバック（新規依存ゼロ）・IME 保護・実窓試験（§3.4〜§3.6）。
-4. **`R4-G4d`**: Tab 1〜6 横断統合・Windows 原生保存 対 portable メモリ経路パリティ・実窓回帰・手動試験チェックリスト整備。
+2. **`R4-G4b`（正式合格済み、`4151998` / 修正 `b56bb30`）**: Tab 5（思い出）GUI 接続・`(memory_uid, origin_uid, committed_record_snapshot)` 未反映保護（`AUD-148` クローズ）・`AUD-147` 共有判定/間接押し出し事前案内・`AUD-149` マウスなし Tab 巡回/連続 E2E キーボード（クローズ）・`AUD-150` 確認スナップショットガード（クローズ）・`1000` 文字目安・`R4-G4B` 必須 **14 件**（CI #93/#94/#137 全成功・`real_window_mode=skipped_in_ci`/`19`/`false`・通常 CI Release PE 未実行・2027-01-02 開発者差分実機合格）。
+3. **`R4-G4c`（`18dbda3` 条件付き合格・`699cfd5` 是正ローカル検証済み・GPT 再監査待ち）**: Tab 6（ボイス・追加アイコン）GUI 接続・タブ内モーダル風合成ボイス検索オーバーレイ 12 要件・一覧 `48×48`/詳細 `128–160px` プレビュー・有界サムネイルキャッシュ/破損フォールバック（新規依存ゼロ）・IME 保護・`AUD-151`〜`153` 是正＋回帰/実窓試験（`R4-G4C=12/12`、`REAL_WINDOW_GATED_TESTS=23`、ローカル実窓 **24/24**）。`PERF-G4C-01` 実測・非破壊提案済み（§3.7）。`AUD-154`/`155` 文書・Vault 同期済み。QA 一式 `work/r4-g4c-voice-icons-review/`（`Q-G4C-01`〜`10` 全 `未判定`）。
+4. **`R4-G4d`（未承認・未着手）**: Tab 1〜6 横断統合・Windows 原生保存コア 対 portable メモリ経路パリティ・`wasm32` パニック 2 箇所シーム化（[web-productization-matrix.md](web-productization-matrix.md) 案 C 推奨）・実窓回帰・手動試験チェックリスト整備。GUI の保存/新規/Markdown/画像切抜ダイアログ接続は `R4-G5`（未承認・未着手）で実施。
 
 ---
 
-## 6. 試験マトリクス（`T-G4-01`〜`T-G4-12`・`G4a` 正式合格 / `G4b` 条件付き合格維持・`b56bb30` ローカル検証済み）
+## 6. 試験マトリクス（`T-G4-01`〜`T-G4-12`・`G4a`/`G4b` 正式合格・`G4c` 条件付き合格/`699cfd5` 再監査待ち）
 
 | 試験 ID | 区分 | 検証内容 | 対象層 | 状態 |
 |---|---|---|---|---|
-| `T-G4-01` | 思い出 正常系 | 5 項目編集・タグ追加/編集/削除/並替・通常追加・15 件空白補充・変換・空白置換・削除・同位置再作成（`AUD-139`） | `sheet-core` / `sheet-app` / `sheet-desktop` | `G4a` 非 GUI 分正式合格（`aea1764`: `g4a_01`/`g4a_02`/`aud_139`）。`G4b` GUI 分 `ed3fbcf` 条件付き合格維持＋`b56bb30` ローカル合格（`g4b_01`/`g4b_04`/`g4b_06`/`aud_148_*`、push 後 CI・GPT 独立再監査待ち。実機目視 `未判定`） |
-| `T-G4-02` | 思い出 6↔7 境界 | 位置 6↔7 横断並替、HTML `ul#memories-value > li` 6 枠整合、7〜15 JSON のみ保持、未編集バイト不変 | `sheet-core` / `sheet-app` / `sheet-desktop` | `G4a` 正式合格（`aea1764`: `g4a_02`/`g4a_04`/`g4a_05`/`aud_139`）。`G4b` GUI 分 `ed3fbcf` 条件付き合格維持＋`b56bb30` ローカル合格（`g4b_01`/`g4b_02`/`g4b_06`） |
-| `T-G4-03` | 思い出 異常系・上限 | 16 件目追加拒否、重複 ID 拒否、空白枠直接編集拒否、1,000 文字超・特殊文字 `<>&"'`・パイプタグ保持（ADR 0012） | `sheet-core` / `sheet-app` / `sheet-desktop` | `G4a` 正式合格（`aea1764`: `g4a_01`/`g4a_02`）。`G4b` GUI 分 `ed3fbcf` 条件付き合格維持＋`b56bb30` ローカル合格（`g4b_01`/`g4b_04`/`g4b_06`。実機折り返し/目視 `未判定`） |
-| `T-G4-04` | ボイス 正常/未導入 | 合成 CSV 検索（部分一致＋性別/年齢/雰囲気）、選択/解除/取消、`null`/`""`/キーなし/設定の区別復元（`AUD-140`）、カタログ未導入時の無効化と既存 `voiceId` 保持、未知 ID 保持 | `sheet-core` / `sheet-app` / `sheet-desktop` | `G4a` 非 GUI 分（未知 ID 保持・設定/解除・`null`/`""`/欠落区別）正式合格（`aea1764`: `g4a_03`/`aud_140`）。検索オーバーレイ GUI（`G4c` §3.4〜§3.6 確定設計）製品実装未承認/未着手 |
-| `T-G4-05` | 追加アイコン 正常/上限 | 0..=8 件表示・ラベル編集・並替・削除・未保存復元、9 件目拒否、20 UTF-16 境界（絵文字 2 単位）、空白のみ拒否、未知外側/内側キー保持（`AUD-75`/`AUD-141`） | `sheet-core` / `sheet-app` / `sheet-desktop` | `G4a` 非 GUI 分正式合格（`aea1764`: `g4a_01`/`g4a_03`/`aud_141`、`set_sub_icons(vec![])` 含む）。サムネイル GUI（`G4c` §3.4〜§3.6 確定設計）製品実装未承認/未着手 |
-| `T-G4-06` | 同時削除整合（`AUD-74`） | `Session` 経由で `voiceId` と最後の `subIcons` を同時削除・Undo/Redo・保存後再読込・未編集バイト一致 | `sheet-app` | `G4a` 正式合格（`aea1764`: `g4a_03`/`g4a_05`） |
-| `T-G4-07` | 読取専用隔離 | 思い出のみ／ボイスのみ／追加アイコンのみ読取専用時に他区画編集・復旧を妨げない | `sheet-app` / `sheet-desktop` | `G4a` 非 GUI 分正式合格（`aea1764`: `g4a_01`/`g4a_05`）。`G4b` 思い出 GUI 読取専用隔離 `ed3fbcf` 条件付き合格維持＋`b56bb30` ローカル合格（`g4b_05`/`g4b_07`）。`G4c` ボイス/追加アイコン GUI 未着手 |
-| `T-G4-08` | Undo/Redo・`SSSE-DRAFT-2` 復旧・`rebuild_draft`（`AUD-135`/`139`〜`147`） | **思い出**: `0→15→0`、`6↔7` 横断、16 件拒否、空白保持枠、通常→空白→別 ID 再作成の `origin_uid` 識別と旧未知属性隔離（`AUD-139`・`f7bb7b4` 合格）、削除/置換/6↔7 横断/元ファイル欠落後の未知 JSON 属性・未知 HTML 属性・ADR 0012 パイプタグ符号化復元とセキュリティ拒否（`AUD-143`・`2033859` 合格）、31/32/33 属性・8191/8192/8193 B 値・127/128/129 B 名・`262,143/262,144/262,145 B` JSON・危険/重複属性の境界検出と破壊的編集・6↔7 移動（直接・間接押し出し含む）の拒否、および **ライブ編集超過/Undo 復帰・`SSSE-DRAFT-2` 境界移動拒否・`can_*` 単一ソース共有判定（`AUD-147`・`aea1764` 正式クローズ）**。<br>**ボイス・追加アイコン**: `null`/`""`/キー欠落/有効 ID の区別往復（`AUD-140`・`f7bb7b4` 合格）、0〜8 件と 9 件拒否、外側/内側未知属性保持・ラベル同期（`AUD-141`・`f7bb7b4` 合格）、`&`/`<`/`>` 含む既存値・JSON エスケープ・空白/11 絵文字既存ラベルの script-safe 復元と新規入力厳格維持（`AUD-144`・`2033859` 合格）、キー欠落 対 空配列 `[]` 対 1 件以上の区別往復と明示全削除分離（`AUD-145`・`2033859` 合格）、既存旧仕様ラベル（空/空白/11 絵文字/`emoji10+a`/`喜び&驚き`/通常）のラベル変更→保存→Undo→復旧→再保存→Redo・同名同画像並替組合せ・`legacy_label_restore=true` 改ざん拒否（`AUD-146`・`ad81c15` **是正合格・クローズ**）、同時削除（`AUD-74`）、読取専用隔離。<br>**互換/参照整合性/異常系**: 新→旧継承、旧→新安全拒否、参照整合性・不正生 JSON 原子拒否・出力意味一致検査（`AUD-142`・`f7bb7b4` 合格） | `sheet-core` / `sheet-app` / `sheet-desktop` | `G4a` 非 GUI 自動試験正式合格（`aea1764`: `R4-G4A` **15/15**、`AUD-139`〜`147` 全件解消、`AUD-135` G4a 4 段階復旧契約完了・正式合格）。`G4b` GUI 連携（`g4b_api_*`/`g4b_02`/`g4b_03`/`g4b_05`/`g4b_07`/`aud_148_*`/`aud_150`）`ed3fbcf`（`AUD-150` クローズ・`AUD-148` 継続）＋`b56bb30` ローカル合格（push 後 CI・GPT 独立再監査待ち）。`G4c` GUI 連携・実機確認は未実施 |
-| `T-G4-09` | 未反映保護・IME・閉窓 | `memory_uid` / タグ入力 / `subIcon` 未反映入力が他タブ切替・並替・削除・Undo で消失せず終了/切替をガード。IME 変換中の入力欄維持・誤確定抑止 | `sheet-desktop`（実窓含む） | `G4b` Tab 5 分 `ed3fbcf`（`AUD-150` 正式クローズ・`AUD-148` 一部是正継続）＋`b56bb30` ローカル合格（未確定タグ削除拒否 `aud_148_dirty_tag_input_*` / 実窓 `aud_148_real_window_*` 追加、push 後 CI・GPT 独立再監査待ち。**CI 実窓は `skipped_in_ci`、物理日本語 IME・OS ネイティブダイアログは `未判定`**）。`G4c`（`subIcon`）未実施 |
-| `T-G4-10` | キーボード・スクロール | マウスなし `Tab`/`Shift+Tab`、`Alt+Up`/`Down`、思い出/ボイス候補一覧のフラット `ScrollHandle` 実境界追従（`AUD-118` 準拠）、`Esc` 閉鎖、タブ/0 件復帰フォーカス | `sheet-desktop`（実窓含む） | `G4b` Tab 5 分: **`AUD-149` 実装是正合格（`ed3fbcf`）**＋`b56bb30` でマウスなし・`window.focus()` なし連続 E2E 実窓経路補強ローカル合格（push 後 CI・GPT 独立再監査待ち。**実機差分 QA・DPI 100/150/200%・3 テーマ目視・`<720px` 実機確認は `未判定`**）。`G4c`（ボイス候補）未実施 |
-| `T-G4-11` | U05 非公開境界 | 公開ビルド/CI/Git 追跡対象に非公開ボイス CSV・実画像・音声・外部 API・個人パスが混入しないこと | CI / 検査スクリプト | 未実施（`G4c`/`G4d` 以降継続確認） |
-| `T-G4-12` | 横断統合・互換 | Tab 1〜6 連続編集・Windows 原生保存 対 Windows 上 portable メモリ経路一致（`AUD-130` 区分準拠）・既存全必須回帰維持 | `sheet-desktop` / CI | `G4b` 範囲（Tab 1〜5 連続編集・原本バイト保持）`ed3fbcf` 条件付き合格維持＋`b56bb30` ローカル合格（`g4b_05`）。Tab 1〜6 横断・`G4d` 統合は未実施（未承認） |
+| `T-G4-01` | 思い出 正常系 | 5 項目編集・タグ追加/編集/削除/並替・通常追加・15 件空白補充・変換・空白置換・削除・同位置再作成（`AUD-139`） | `sheet-core` / `sheet-app` / `sheet-desktop` | `G4a` 正式合格（`aea1764`）。`G4b` GUI 分 **正式合格（`4151998`、開発者差分実機合格）** |
+| `T-G4-02` | 思い出 6↔7 境界 | 位置 6↔7 横断並替、HTML `ul#memories-value > li` 6 枠整合、7〜15 JSON のみ保持、未編集バイト不変 | `sheet-core` / `sheet-app` / `sheet-desktop` | `G4a` 正式合格（`aea1764`）。`G4b` GUI 分 **正式合格（`4151998`）** |
+| `T-G4-03` | 思い出 異常系・上限 | 16 件目追加拒否、重複 ID 拒否、空白枠直接編集拒否、1,000 文字超・特殊文字 `<>&"'`・パイプタグ保持（ADR 0012） | `sheet-core` / `sheet-app` / `sheet-desktop` | `G4a` 正式合格（`aea1764`）。`G4b` GUI 分 **正式合格（`4151998`）** |
+| `T-G4-04` | ボイス 正常/未導入 | 合成 CSV 検索（部分一致＋性別/年齢/雰囲気）、選択/解除/取消、`null`/`""`/キーなし/設定の区別復元（`AUD-140`）、再表示同期（`AUD-153`）、カタログ未導入時の無効化と既存 `voiceId` 保持、未知 ID 保持 | `sheet-core` / `sheet-app` / `sheet-desktop` | `G4a` 非 GUI 分正式合格（`aea1764`）。`G4c` GUI 分: `18dbda3` 条件付き合格・`699cfd5`（`g4c_01`/`g4c_06`/`aud_153`）ローカル検証済み（push 後 CI・GPT 再監査待ち、`Q-G4C-01`〜`03`/`10` `未判定`） |
+| `T-G4-05` | 追加アイコン 正常/上限 | 0..=8 件表示・ラベル編集・並替・削除・未保存復元（二重復元防止 `AUD-151`）・削除確認中入力保護（`AUD-152`）、9 件目拒否、20 UTF-16 境界（絵文字 2 単位）、空白のみ拒否、未知外側/内側キー保持（`AUD-75`/`AUD-141`） | `sheet-core` / `sheet-app` / `sheet-desktop` | `G4a` 非 GUI 分正式合格（`aea1764`）。`G4c` GUI 分: `18dbda3` 条件付き合格・`699cfd5`（`g4c_02`/`g4c_03`/`g4c_api`/`aud_151`×2/`aud_152`）ローカル検証済み（再監査待ち、`Q-G4C-04`/`05`/`08`/`09` `未判定`） |
+| `T-G4-06` | 同時削除整合（`AUD-74`） | `Session` / Tab 6 GUI 経由で `voiceId` と最後の `subIcons` を同時削除・Undo/Redo・保存後再読込・未編集バイト一致 | `sheet-app` / `sheet-desktop` | `G4a` 正式合格（`aea1764`: `g4a_03`/`g4a_05`）。`G4c` GUI 分 `g4c_04` 条件付き合格（`18dbda3`）・`699cfd5` 回帰合格 |
+| `T-G4-07` | 読取専用隔離 | 思い出のみ／ボイスのみ／追加アイコンのみ読取専用時に他区画編集・復旧を妨げない | `sheet-app` / `sheet-desktop` | `G4a`・`G4b` 正式合格（`aea1764`/`4151998`）。`G4c` ボイス/追加アイコン GUI 分 `g4c_04` 条件付き合格・`699cfd5` 回帰合格（`Q-G4C-06` `未判定`） |
+| `T-G4-08` | Undo/Redo・`SSSE-DRAFT-2` 復旧・`rebuild_draft`（`AUD-135`/`139`〜`147`/`151`） | 思い出・ボイス・追加アイコンの 4 段階復旧往復・二重復元防止・未知属性保持 | `sheet-core` / `sheet-app` / `sheet-desktop` | `G4a`・`G4b` 正式合格（`aea1764`/`4151998`）。`G4c` `aud_151`×2 ローカル検証済み（`699cfd5`、再監査待ち） |
+| `T-G4-09` | 未反映保護・IME・閉窓 | `memory_uid` / タグ入力 / `subIcon` 未反映入力が他タブ切替・並替・削除・Undo で消失せず終了/切替をガード。削除確認中入力保護（`AUD-152`）・IME 変換中の入力欄維持・誤確定抑止 | `sheet-desktop`（実窓含む） | `G4b` Tab 5 分 **正式合格（`4151998`）**。`G4c` Tab 6 分: `g4c_07`/`aud_152`/`aud_153` ローカル実窓合格（`699cfd5`、再監査待ち。**通常 CI 実窓は `skipped_in_ci`、物理日本語 IME は `未判定`**） |
+| `T-G4-10` | キーボード・スクロール | マウスなし `Tab`/`Shift+Tab`、`Alt+Up`/`Down`、思い出/ボイス候補一覧のフラット `ScrollHandle` 実境界追従（`AUD-118` 準拠）、`Esc` 閉鎖、タブ/0 件復帰フォーカス | `sheet-desktop`（実窓含む） | `G4b` Tab 5 分 **正式合格（`4151998`）**。`G4c` Tab 6 分: `g4c_05`/`g4c_06`/`aud_153` ローカル実窓合格（`699cfd5`、再監査待ち。**実機 DPI 100/150/200%・3 テーマ目視・`<720px` は `未判定`**） |
+| `T-G4-11` | U05 非公開境界 | 公開ビルド/CI/Git 追跡対象に非公開ボイス CSV・実画像・音声・外部 API・個人パスが混入しないこと | CI / 検査スクリプト | `G4c` 範囲合成 100 件 CSV のみ使用確認（`G4d` 以降継続確認） |
+| `T-G4-12` | 横断統合・互換 | Tab 1〜6 連続編集・Windows 原生保存コア 対 portable メモリ経路一致（`AUD-130` 区分準拠、**GUI 保存 UI 接続は `R4-G5`**）・既存全必須回帰維持 | `sheet-desktop` / CI | `G4b`（Tab 1〜5）正式合格（`4151998`）。`G4c` Tab 6 クロス検証（`g4c_04`/`g4c_07`）ローカル合格。`G4d` 全統合は未承認・未着手 |
 
 ---
 
-## 7. 開発者決裁事項（2027-01-01 確定）
+## 7. 開発者決裁事項（2027-01-01 確定・2027-01-02 更新）
 
 | ID | 論点 | 確定決定 |
 |---|---|---|
-| `D-G4-1` | `R4-G4a` 着手承認 | **承認済み（2027-01-01）・正式合格（2027-01-02、`aea1764`）**。`R4-G4b` は **`ed3fbcf` 条件付き合格維持（`AUD-150` クローズ・`AUD-149` 実装合格・`AUD-148` 継続、`b56bb30` push 後 CI/GPT 独立再監査待ち）**（`R4-G4c+` 製品実装は引き続き個別承認が必要） |
-| `D-G4-2` | `SSSE-DRAFT-2` 復旧・`rebuild_draft` 契約（`AUD-135`/`139`〜`147`） | **完了・正式合格（2027-01-02、`aea1764`）**。`AUD-139`〜`145` 当初指摘（`2033859`）・`AUD-146`（`ad81c15`）・`AUD-147`（`aea1764` / コード `c92b567`）すべて正式クローズ。`AUD-135` の G4a 4 段階復旧契約は完了（関連指摘解消・正式合格） |
-| `D-G4-3` | Tab 6 画像追加・差替の時期 | **承認済み（2027-01-01）**。`ImageCropDialog`・新規 WebP 符号化は `R4-G5` へ分離維持 |
+| `D-G4-1` | `R4-G4a` / `R4-G4b` / `R4-G4c` 進行 | **`R4-G4a` 正式合格（`aea1764`）・`R4-G4b` 正式合格（`4151998`、`AUD-148`〜`150` クローズ）**。`R4-G4c` は `18dbda3` 条件付き合格・`699cfd5` で `AUD-151`〜`155` 是正再監査待ち（`R4-G4d+` / `R4-G5+` 製品実装は個別承認が必要） |
+| `D-G4-2` | `SSSE-DRAFT-2` 復旧・`rebuild_draft` 契約（`AUD-135`/`139`〜`147`） | **完了・正式合格（2027-01-02、`aea1764`）**。`AUD-139`〜`147` すべて正式クローズ、`AUD-135` G4a 4 段階復旧契約完了 |
+| `D-G4-3` | Tab 6 画像追加・差替の時期 | **承認済み（2027-01-01）**。`ImageCropDialog`・新規 WebP 符号化・GUI 保存/新規/Markdown ダイアログは `R4-G5` へ分離維持 |
 | `D-G4-4` | 非公開ボイス CSV（U05）の扱い | **承認済み（2027-01-01）**。開発/CI 中は合成 CSV のみ使用し、配布版の同梱有無・任意配置・権利確認は `R6` 前の個別承認 |

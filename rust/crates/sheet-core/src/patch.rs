@@ -340,20 +340,6 @@ pub fn patch_sub_icon_label_in_object(
     )
 }
 
-/// Encodes `data.subIcons` array as script-safe JSON matching v2.3.0 schema.
-pub fn encode_sub_icons_json(icons: &[SubIconInfo]) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.push(b'[');
-    for (idx, icon) in icons.iter().enumerate() {
-        if idx > 0 {
-            out.extend_from_slice(b", ");
-        }
-        out.extend_from_slice(&encode_single_sub_icon_json(icon));
-    }
-    out.push(b']');
-    out
-}
-
 /// Computes disjoint byte spans to delete one or more JSON object members and their exact
 /// required commas without overlapping or leaving trailing commas (AUD-74).
 pub fn json_member_removal_spans(

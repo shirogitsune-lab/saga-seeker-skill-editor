@@ -54,17 +54,19 @@ pub use crate::markdown::{
 pub use crate::models::{
     IconInfo, MemoryEntry, MemoryField, MemoryRecord, MemoryTagEncoding, PersonalityEntry,
     PersonalityKeywordRecord, SkillClassification, SkillEntry, SkillKind, StatusField, StatusRank,
-    SubIconInfo, VoiceState, classify_skill, next_unused_sk_id,
+    SubIconInfo, VoiceEmptyKind, VoiceState, classify_skill, next_unused_sk_id,
 };
 pub use crate::new_sheet::{
     DEFAULT_MINIMAL_WEBP_ICON, NEW_SHEET_CSP, NEW_SHEET_FORMAT_VERSION, NewSheetInputs,
     create_blank_sheet_html, create_blank_sheet_html_with_name_reading,
     create_sheet_html_from_markdown_plan,
 };
+pub use crate::patch::patch_sub_icon_label_in_object;
 pub use crate::sheet::{
     CharacterSheet, CharacterSheetDraft, DiagnosticBaseline, MAX_HTML_BYTES, MAX_MEMORIES,
     NameReadingState, OriginalBytes, ProfileField, RenderedSheet, SectionDiagnostic, SectionName,
     Severity, VerificationReport, load_character_sheet, render_and_verify,
+    validate_raw_sub_icon_object_json,
 };
 pub use crate::span::{ByteSpan, PatchOp, PatchPlan, PatchResult};
 

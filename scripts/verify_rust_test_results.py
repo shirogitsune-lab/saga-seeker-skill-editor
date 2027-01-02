@@ -215,6 +215,10 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "g4a_03_session_voice_and_sub_icons_commands_aud74_aud75_and_utf16",
         "g4a_04_aud135_ssse_draft2_recovery_compatibility_and_atomic_rejection",
         "g4a_05_aud135_post_save_undo_redo_multi_save_recovery_and_readonly_isolation",
+        "aud_139_recreated_memory_id_consistency_and_unknown_attr_isolation",
+        "aud_140_voice_null_empty_string_absent_and_set_roundtrip",
+        "aud_141_deleted_and_saved_sub_icons_preserve_unknown_outer_and_inner_attrs",
+        "aud_142_recovery_reference_integrity_and_semantic_output_parity",
     ),
 }
 
@@ -550,6 +554,10 @@ def run_self_test() -> int:
         ("g4a_03_session_voice_and_sub_icons_commands_aud74_aud75_and_utf16", "R4-G4A"),
         ("g4a_04_aud135_ssse_draft2_recovery_compatibility_and_atomic_rejection", "R4-G4A"),
         ("g4a_05_aud135_post_save_undo_redo_multi_save_recovery_and_readonly_isolation", "R4-G4A"),
+        ("aud_139_recreated_memory_id_consistency_and_unknown_attr_isolation", "R4-G4A"),
+        ("aud_140_voice_null_empty_string_absent_and_set_roundtrip", "R4-G4A"),
+        ("aud_141_deleted_and_saved_sub_icons_preserve_unknown_outer_and_inner_attrs", "R4-G4A"),
+        ("aud_142_recovery_reference_integrity_and_semantic_output_parity", "R4-G4A"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -558,7 +566,7 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (99/99 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (103/103 cases passed)")
     return 0
 
 

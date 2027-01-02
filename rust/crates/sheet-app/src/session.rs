@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex};
 use sheet_core::{
     CharacterSheet, CharacterSheetDraft, CoreError, DefaultSkillRecord, MemoryField, MemoryRecord,
     PersonalityKeywordRecord, ProfileField, SkillKind, StatusField, StatusRank, SubIconInfo,
-    VoiceState, load_character_sheet, render_and_verify,
+    VoiceEmptyKind, VoiceState, load_character_sheet, patch_sub_icon_label_in_object,
+    render_and_verify,
 };
 
 use crate::identity::{
@@ -20,7 +21,7 @@ use crate::identity::{
 use crate::ops::{SaveOps, SaveStage};
 use crate::session_g4a::{
     MemoryHistoryMeta, SubIconHistoryMeta, emit_memory_recovery_lines,
-    emit_voice_and_sub_icon_recovery_lines, parse_memory_recovery_lines,
+    emit_sub_icon_recovery_lines, emit_voice_recovery_lines, parse_memory_recovery_lines,
     parse_sub_icons_recovery_lines, parse_voice_recovery_lines, rebuild_memories_draft,
     rebuild_sub_icons_draft, replay_memories_into_draft, replay_sub_icons_into_draft,
     replay_voice_into_draft, snapshot_memory_meta, snapshot_sub_icon_meta,
@@ -361,6 +362,7 @@ struct SemanticState {
     personalities: Vec<PersonalityKeywordRecord>,
     memories: Vec<MemoryRecord>,
     voice: VoiceState,
+    voice_empty_kind: Option<VoiceEmptyKind>,
     sub_icons: Vec<SubIconInfo>,
     has_sub_icons_key: bool,
 }
@@ -402,6 +404,8 @@ pub struct Session {
     /// and `sub_icons()` (R4-G4a / AUD-135). Never serialized to HTML/JSON or `SSSE-DRAFT-2`.
     baseline_memory_uids: Vec<u64>,
     next_memory_uid: u64,
+    baseline_memory_origins: Vec<u64>,
+    next_memory_origin_uid: u64,
     baseline_sub_icon_uids: Vec<u64>,
     next_sub_icon_uid: u64,
 }
@@ -416,6 +420,12 @@ impl Session {
     fn alloc_memory_uid(&mut self) -> u64 {
         let uid = self.next_memory_uid;
         self.next_memory_uid = self.next_memory_uid.saturating_add(1);
+        uid
+    }
+
+    fn alloc_memory_origin_uid(&mut self) -> u64 {
+        let uid = self.next_memory_origin_uid;
+        self.next_memory_origin_uid = self.next_memory_origin_uid.saturating_add(1);
         uid
     }
 
@@ -441,12 +451,15 @@ impl Session {
         let next_skill_slot_uid = (sheet.skills().len() as u64) + 1;
         let baseline_memory_uids: Vec<u64> = (1..=(sheet.memories().len() as u64)).collect();
         let next_memory_uid = (sheet.memories().len() as u64) + 1;
+        let baseline_memory_origins: Vec<u64> = (1..=(sheet.memories().len() as u64)).collect();
+        let next_memory_origin_uid = (sheet.memories().len() as u64) + 1;
         let baseline_sub_icon_uids: Vec<u64> = (1..=(sheet.sub_icons().len() as u64)).collect();
         let next_sub_icon_uid = (sheet.sub_icons().len() as u64) + 1;
         let (semantic, skill_meta, memory_meta, sub_icon_meta) = snapshot_semantic_and_meta(
             &sheet,
             &baseline_slot_uids,
             &baseline_memory_uids,
+            &baseline_memory_origins,
             &baseline_sub_icon_uids,
         );
         let current = EditSnapshot {
@@ -480,6 +493,8 @@ impl Session {
             next_skill_slot_uid,
             baseline_memory_uids,
             next_memory_uid,
+            baseline_memory_origins,
+            next_memory_origin_uid,
             baseline_sub_icon_uids,
             next_sub_icon_uid,
         })
@@ -511,12 +526,15 @@ impl Session {
         let next_skill_slot_uid = (sheet.skills().len() as u64) + 1;
         let baseline_memory_uids: Vec<u64> = (1..=(sheet.memories().len() as u64)).collect();
         let next_memory_uid = (sheet.memories().len() as u64) + 1;
+        let baseline_memory_origins: Vec<u64> = (1..=(sheet.memories().len() as u64)).collect();
+        let next_memory_origin_uid = (sheet.memories().len() as u64) + 1;
         let baseline_sub_icon_uids: Vec<u64> = (1..=(sheet.sub_icons().len() as u64)).collect();
         let next_sub_icon_uid = (sheet.sub_icons().len() as u64) + 1;
         let (semantic, skill_meta, memory_meta, sub_icon_meta) = snapshot_semantic_and_meta(
             &sheet,
             &baseline_slot_uids,
             &baseline_memory_uids,
+            &baseline_memory_origins,
             &baseline_sub_icon_uids,
         );
         let current = EditSnapshot {
@@ -550,6 +568,8 @@ impl Session {
             next_skill_slot_uid,
             baseline_memory_uids,
             next_memory_uid,
+            baseline_memory_origins,
+            next_memory_origin_uid,
             baseline_sub_icon_uids,
             next_sub_icon_uid,
         })
@@ -718,6 +738,10 @@ impl Session {
         &self.current.semantic.voice
     }
 
+    pub fn voice_empty_kind(&self) -> Option<VoiceEmptyKind> {
+        self.current.semantic.voice_empty_kind
+    }
+
     pub fn sub_icons(&self) -> &[SubIconInfo] {
         &self.current.semantic.sub_icons
     }
@@ -832,10 +856,14 @@ impl Session {
             &self.current.semantic.memories,
             &self.current.memory_meta,
         );
-        emit_voice_and_sub_icon_recovery_lines(
+        emit_voice_recovery_lines(
             &mut lines,
             &self.current.semantic.voice,
+            self.current.semantic.voice_empty_kind,
             baseline.is_section_editable(sheet_core::SectionName::VoiceId),
+        );
+        emit_sub_icon_recovery_lines(
+            &mut lines,
             &self.current.semantic.sub_icons,
             self.current.semantic.has_sub_icons_key,
             baseline.is_section_editable(sheet_core::SectionName::SubIcons),
@@ -1019,7 +1047,7 @@ impl Session {
 
         let (parsed_memories, parsed_memory_sources) =
             parse_memory_recovery_lines(&mut kv, baseline)?;
-        let parsed_voice = parse_voice_recovery_lines(&mut kv)?;
+        let parsed_voice = parse_voice_recovery_lines(&mut kv, baseline)?;
         let parsed_sub_icons = parse_sub_icons_recovery_lines(&mut kv, baseline)?;
 
         if let Some((unknown_key, _)) = kv.into_iter().next() {
@@ -1035,6 +1063,7 @@ impl Session {
             baseline,
             &self.baseline_slot_uids,
             &self.baseline_memory_uids,
+            &self.baseline_memory_origins,
             &self.baseline_sub_icon_uids,
         );
 
@@ -1103,30 +1132,58 @@ impl Session {
         )?;
         staged_semantic.memories = parsed_memories;
 
-        if let Some(target_voice) = parsed_voice {
-            replay_voice_into_draft(baseline, &mut draft, &target_voice)?;
+        if let Some((target_voice, target_empty_kind)) = parsed_voice {
+            replay_voice_into_draft(baseline, &mut draft, &target_voice, target_empty_kind)?;
             staged_semantic.voice = target_voice;
+            staged_semantic.voice_empty_kind = target_empty_kind;
         }
 
-        let staged_sub_icon_sources: Option<Vec<Option<usize>>> =
-            if let Some(parsed) = parsed_sub_icons {
-                replay_sub_icons_into_draft(
-                    baseline,
-                    &mut draft,
-                    parsed.has_key,
-                    &parsed.icons,
-                    &parsed.sources,
-                )?;
-                staged_semantic.has_sub_icons_key = parsed.has_key;
-                staged_semantic.sub_icons = parsed.icons;
-                Some(parsed.sources)
-            } else {
-                None
-            };
+        let staged_sub_icon_info = if let Some(parsed) = parsed_sub_icons {
+            replay_sub_icons_into_draft(
+                baseline,
+                &mut draft,
+                parsed.has_key,
+                &parsed.icons,
+                &parsed.sources,
+                &parsed.raw_objects,
+            )?;
+            staged_semantic.has_sub_icons_key = parsed.has_key;
+            staged_semantic.sub_icons = parsed.icons;
+            Some((parsed.sources, parsed.raw_objects))
+        } else {
+            None
+        };
 
-        // Verify the staged draft renders cleanly before committing.
-        if draft != CharacterSheetDraft::new() {
-            let _ = render_and_verify(baseline, &draft)?;
+        // Verify the staged draft renders cleanly AND matches staged semantics before committing (`AUD-142`).
+        let rendered = if draft != CharacterSheetDraft::new() {
+            Some(render_and_verify(baseline, &draft)?)
+        } else {
+            None
+        };
+        let reloaded = rendered.as_ref().map_or(baseline, |r| r.reloaded());
+        let reloaded_memories: Vec<MemoryRecord> = reloaded
+            .memories()
+            .iter()
+            .map(|e| e.record.clone())
+            .collect();
+        if reloaded_memories != staged_semantic.memories {
+            return Err(AppError::Core(CoreError::PostRenderValidation(
+                "recovered memories do not match rendered output".to_owned(),
+            )));
+        }
+        if reloaded.voice_state() != &staged_semantic.voice
+            || reloaded.voice_empty_kind() != staged_semantic.voice_empty_kind
+        {
+            return Err(AppError::Core(CoreError::PostRenderValidation(
+                "recovered voiceId state does not match rendered output".to_owned(),
+            )));
+        }
+        if reloaded.has_sub_icons_key() != staged_semantic.has_sub_icons_key
+            || reloaded.sub_icons() != staged_semantic.sub_icons.as_slice()
+        {
+            return Err(AppError::Core(CoreError::PostRenderValidation(
+                "recovered subIcons state does not match rendered output".to_owned(),
+            )));
         }
 
         // Assign ephemeral session-internal slot_uids for the recovered skills (AUD-113 / AUD-114).
@@ -1158,11 +1215,17 @@ impl Session {
         }
         self.next_skill_slot_uid = next_uid;
 
-        // Assign ephemeral session-internal memory_uid / sub_icon_uid (R4-G4a / AUD-135).
+        // Assign ephemeral session-internal memory_uid / origin_uid / sub_icon_uid (AUD-135 / AUD-139 / AUD-141).
         let mut next_mem_uid = self.next_memory_uid;
         let mut alloc_mem_uid = || {
             let u = next_mem_uid;
             next_mem_uid = next_mem_uid.saturating_add(1);
+            u
+        };
+        let mut next_origin_uid = self.next_memory_origin_uid;
+        let mut alloc_origin_uid = || {
+            let u = next_origin_uid;
+            next_origin_uid = next_origin_uid.saturating_add(1);
             u
         };
         let staged_memory_meta: Vec<MemoryHistoryMeta> = parsed_memory_sources
@@ -1172,16 +1235,22 @@ impl Session {
                     Some(&u) => u,
                     None => alloc_mem_uid(),
                 };
+                let origin_uid = match src.and_then(|si| self.baseline_memory_origins.get(si)) {
+                    Some(&u) => u,
+                    None => alloc_origin_uid(),
+                };
                 MemoryHistoryMeta {
                     source_index: src,
                     memory_uid: uid,
+                    origin_uid,
                 }
             })
             .collect();
         self.next_memory_uid = next_mem_uid;
+        self.next_memory_origin_uid = next_origin_uid;
 
-        let staged_sub_icon_meta: Vec<SubIconHistoryMeta> = match staged_sub_icon_sources {
-            Some(sources) => {
+        let staged_sub_icon_meta: Vec<SubIconHistoryMeta> = match staged_sub_icon_info {
+            Some((sources, raw_objects)) => {
                 let mut next_icon_uid = self.next_sub_icon_uid;
                 let mut alloc_icon_uid = || {
                     let u = next_icon_uid;
@@ -1190,14 +1259,31 @@ impl Session {
                 };
                 let meta = sources
                     .into_iter()
-                    .map(|src| {
+                    .zip(raw_objects)
+                    .enumerate()
+                    .map(|(idx, (src, parsed_raw))| {
                         let uid = match src.and_then(|si| self.baseline_sub_icon_uids.get(si)) {
                             Some(&u) => u,
                             None => alloc_icon_uid(),
                         };
+                        let raw_object_json = if let Some(si) = src {
+                            baseline.sub_icon_raw_object_json(si).and_then(|b| {
+                                let target_lbl = &staged_semantic.sub_icons[idx].label;
+                                if target_lbl != &baseline.sub_icons()[si].label {
+                                    patch_sub_icon_label_in_object(b, target_lbl)
+                                        .ok()
+                                        .and_then(|p| String::from_utf8(p).ok())
+                                } else {
+                                    std::str::from_utf8(b).ok().map(str::to_owned)
+                                }
+                            })
+                        } else {
+                            parsed_raw
+                        };
                         SubIconHistoryMeta {
                             source_index: src,
                             sub_icon_uid: uid,
+                            raw_object_json,
                         }
                     })
                     .collect();
@@ -1260,6 +1346,7 @@ impl Session {
             &self.verified_baseline.sheet,
             &self.baseline_slot_uids,
             &self.baseline_memory_uids,
+            &self.baseline_memory_origins,
             &self.baseline_sub_icon_uids,
         );
         self.current = EditSnapshot {
@@ -1966,9 +2053,11 @@ impl Session {
             .add_normal_memory(self.verified_baseline.sheet(), id.clone())?;
         next.semantic.memories.push(MemoryRecord::new_normal(id));
         let memory_uid = self.alloc_memory_uid();
+        let origin_uid = self.alloc_memory_origin_uid();
         next.memory_meta.push(MemoryHistoryMeta {
             source_index: None,
             memory_uid,
+            origin_uid,
         });
         self.commit_edit(next);
         Ok(pos)
@@ -1988,9 +2077,11 @@ impl Session {
                 .memories
                 .push(MemoryRecord::empty_placeholder());
             let memory_uid = self.alloc_memory_uid();
+            let origin_uid = self.alloc_memory_origin_uid();
             next.memory_meta.push(MemoryHistoryMeta {
                 source_index: None,
                 memory_uid,
+                origin_uid,
             });
         }
         self.commit_edit(next);
@@ -2009,6 +2100,9 @@ impl Session {
     }
 
     /// Converts a placeholder memory at `pos` into a normal memory with `id`.
+    ///
+    /// Keeps `memory_uid` (UI slot identity) while resetting `source_index = None` and allocating
+    /// a fresh `origin_uid` so the recreated entry never inherits stale baseline unknown attrs (`AUD-139`).
     pub fn convert_placeholder_to_normal(
         &mut self,
         pos: usize,
@@ -2022,16 +2116,29 @@ impl Session {
             id.clone(),
         )?;
         next.semantic.memories[pos] = MemoryRecord::new_normal(id);
+        let new_origin_uid = self.alloc_memory_origin_uid();
+        if let Some(meta) = next.memory_meta.get_mut(pos) {
+            meta.source_index = None;
+            meta.origin_uid = new_origin_uid;
+        }
         self.commit_edit(next);
         Ok(())
     }
 
     /// Replaces a normal memory at `pos` with an empty placeholder slot.
+    ///
+    /// Keeps `memory_uid` (UI slot identity) while resetting `source_index = None` and allocating
+    /// a fresh `origin_uid` (`AUD-139`).
     pub fn replace_memory_with_placeholder(&mut self, pos: usize) -> Result<(), AppError> {
         let mut next = self.current.clone();
         next.draft
             .replace_memory_with_placeholder(self.verified_baseline.sheet(), pos)?;
         next.semantic.memories[pos] = MemoryRecord::empty_placeholder();
+        let new_origin_uid = self.alloc_memory_origin_uid();
+        if let Some(meta) = next.memory_meta.get_mut(pos) {
+            meta.source_index = None;
+            meta.origin_uid = new_origin_uid;
+        }
         self.commit_edit(next);
         Ok(())
     }
@@ -2046,6 +2153,7 @@ impl Session {
             return Ok(());
         }
         next.semantic.voice = VoiceState::Set(voice_id);
+        next.semantic.voice_empty_kind = None;
         self.commit_edit(next);
         Ok(())
     }
@@ -2058,6 +2166,7 @@ impl Session {
             return Ok(());
         }
         next.semantic.voice = VoiceState::Absent;
+        next.semantic.voice_empty_kind = None;
         self.commit_edit(next);
         Ok(())
     }
@@ -2070,24 +2179,47 @@ impl Session {
         if next.draft == self.current.draft {
             return Ok(());
         }
+        let baseline = self.verified_baseline.sheet();
+        let mut used_src = vec![false; baseline.sub_icons().len()];
+        let mut next_icon_uid = self.next_sub_icon_uid;
+        let mut alloc_icon_uid = || {
+            let u = next_icon_uid;
+            next_icon_uid = next_icon_uid.saturating_add(1);
+            u
+        };
         let mut next_meta = Vec::with_capacity(icons.len());
-        for (i, icon) in icons.iter().enumerate() {
-            if self
-                .current
-                .semantic
-                .sub_icons
-                .get(i)
-                .is_some_and(|old| old.data_uri == icon.data_uri)
+        for icon in &icons {
+            if let Some(src_idx) = baseline
+                .sub_icons()
+                .iter()
+                .enumerate()
+                .position(|(j, b)| !used_src[j] && b == icon)
             {
-                next_meta.push(self.current.sub_icon_meta[i].clone());
+                used_src[src_idx] = true;
+                let uid = self
+                    .baseline_sub_icon_uids
+                    .get(src_idx)
+                    .copied()
+                    .unwrap_or_else(&mut alloc_icon_uid);
+                let raw_object_json = baseline
+                    .sub_icon_raw_object_json(src_idx)
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                    .map(str::to_owned);
+                next_meta.push(SubIconHistoryMeta {
+                    source_index: Some(src_idx),
+                    sub_icon_uid: uid,
+                    raw_object_json,
+                });
             } else {
-                let uid = self.alloc_sub_icon_uid();
+                let uid = alloc_icon_uid();
                 next_meta.push(SubIconHistoryMeta {
                     source_index: None,
                     sub_icon_uid: uid,
+                    raw_object_json: None,
                 });
             }
         }
+        self.next_sub_icon_uid = next_icon_uid;
         next.semantic.has_sub_icons_key = !icons.is_empty();
         next.semantic.sub_icons = icons;
         next.sub_icon_meta = next_meta;
@@ -2107,6 +2239,7 @@ impl Session {
         next.sub_icon_meta.push(SubIconHistoryMeta {
             source_index: None,
             sub_icon_uid,
+            raw_object_json: None,
         });
         self.commit_edit(next);
         Ok(pos)
@@ -2126,7 +2259,14 @@ impl Session {
             return Ok(());
         }
         if let Some(icon) = next.semantic.sub_icons.get_mut(index) {
-            icon.label = label;
+            icon.label = label.clone();
+        }
+        if let Some(meta) = next.sub_icon_meta.get_mut(index)
+            && let Some(raw_obj) = meta.raw_object_json.as_deref()
+            && let Ok(patched) = patch_sub_icon_label_in_object(raw_obj.as_bytes(), &label)
+            && let Ok(patched_str) = String::from_utf8(patched)
+        {
+            meta.raw_object_json = Some(patched_str);
         }
         self.commit_edit(next);
         Ok(())
@@ -2179,7 +2319,7 @@ impl Session {
             self.verified_baseline.sheet(),
             self.verified_baseline.sha256,
             &self.baseline_slot_uids,
-            &self.baseline_memory_uids,
+            &self.baseline_memory_origins,
             &self.baseline_sub_icon_uids,
             prev,
         )?;
@@ -2209,7 +2349,7 @@ impl Session {
             self.verified_baseline.sheet(),
             self.verified_baseline.sha256,
             &self.baseline_slot_uids,
-            &self.baseline_memory_uids,
+            &self.baseline_memory_origins,
             &self.baseline_sub_icon_uids,
             next,
         )?;
@@ -2399,6 +2539,30 @@ impl Session {
             self.next_memory_uid = next_mem_uid;
             self.baseline_memory_uids = next_baseline_mem_uids;
 
+            let mut next_origin_uid = self.next_memory_origin_uid;
+            let mut next_baseline_mem_origins: Vec<u64> = self
+                .current
+                .memory_meta
+                .iter()
+                .map(|m| {
+                    if m.origin_uid != 0 {
+                        m.origin_uid
+                    } else {
+                        let u = next_origin_uid;
+                        next_origin_uid = next_origin_uid.saturating_add(1);
+                        u
+                    }
+                })
+                .collect();
+            while next_baseline_mem_origins.len() < reloaded_mem_len {
+                let u = next_origin_uid;
+                next_origin_uid = next_origin_uid.saturating_add(1);
+                next_baseline_mem_origins.push(u);
+            }
+            next_baseline_mem_origins.truncate(reloaded_mem_len);
+            self.next_memory_origin_uid = next_origin_uid;
+            self.baseline_memory_origins = next_baseline_mem_origins;
+
             let reloaded_icon_len = self.verified_baseline.sheet().sub_icons().len();
             let mut next_icon_uid = self.next_sub_icon_uid;
             let mut next_baseline_icon_uids: Vec<u64> = self
@@ -2428,6 +2592,7 @@ impl Session {
                 self.verified_baseline.sheet(),
                 &self.baseline_slot_uids,
                 &self.baseline_memory_uids,
+                &self.baseline_memory_origins,
                 &self.baseline_sub_icon_uids,
             );
             self.current = EditSnapshot {
@@ -3015,13 +3180,14 @@ fn snapshot_skill_history_summaries(snapshot: &EditSnapshot) -> Vec<SkillHistory
 }
 
 fn snapshot_semantic(sheet: &CharacterSheet) -> SemanticState {
-    snapshot_semantic_and_meta(sheet, &[], &[], &[]).0
+    snapshot_semantic_and_meta(sheet, &[], &[], &[], &[]).0
 }
 
 fn snapshot_semantic_and_meta(
     sheet: &CharacterSheet,
     baseline_slot_uids: &[u64],
     baseline_memory_uids: &[u64],
+    baseline_memory_origins: &[u64],
     baseline_sub_icon_uids: &[u64],
 ) -> (
     SemanticState,
@@ -3042,7 +3208,7 @@ fn snapshot_semantic_and_meta(
         }
     }
     let (skills, skill_meta) = snapshot_skills_from_baseline(sheet, baseline_slot_uids);
-    let memory_meta = snapshot_memory_meta(sheet, baseline_memory_uids);
+    let memory_meta = snapshot_memory_meta(sheet, baseline_memory_uids, baseline_memory_origins);
     let sub_icon_meta = snapshot_sub_icon_meta(sheet, baseline_sub_icon_uids);
     (
         SemanticState {
@@ -3058,6 +3224,7 @@ fn snapshot_semantic_and_meta(
                 .collect(),
             memories: sheet.memories().iter().map(|e| e.record.clone()).collect(),
             voice: sheet.voice_state().clone(),
+            voice_empty_kind: sheet.voice_empty_kind(),
             sub_icons: sheet.sub_icons().to_vec(),
             has_sub_icons_key: sheet.has_sub_icons_key(),
         },
@@ -3078,7 +3245,7 @@ fn rebuild_draft(
     baseline: &CharacterSheet,
     baseline_sha: Sha256Digest,
     baseline_slot_uids: &[u64],
-    baseline_memory_uids: &[u64],
+    baseline_memory_origins: &[u64],
     baseline_sub_icon_uids: &[u64],
     snapshot: &EditSnapshot,
 ) -> Result<RebuiltDraft, AppError> {
@@ -3131,15 +3298,20 @@ fn rebuild_draft(
         draft.set_personalities(baseline, snapshot.semantic.personalities.clone())?;
     }
 
-    // Reconstruct variable-length memories, voiceId, and subIcons against updated baseline (R4-G4a / AUD-135).
+    // Reconstruct variable-length memories, voiceId, and subIcons against updated baseline (R4-G4a / AUD-135 / AUD-139-141).
     let rebuilt_memory_meta = rebuild_memories_draft(
         baseline,
         &mut draft,
         &snapshot.semantic.memories,
         &snapshot.memory_meta,
-        baseline_memory_uids,
+        baseline_memory_origins,
     )?;
-    replay_voice_into_draft(baseline, &mut draft, &snapshot.semantic.voice)?;
+    replay_voice_into_draft(
+        baseline,
+        &mut draft,
+        &snapshot.semantic.voice,
+        snapshot.semantic.voice_empty_kind,
+    )?;
     let rebuilt_sub_icon_meta = rebuild_sub_icons_draft(
         baseline,
         &mut draft,

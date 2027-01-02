@@ -25,14 +25,14 @@ use crate::json::{JsonKind, JsonNode, JsonObject, parse_json};
 use crate::models::{
     IconInfo, MemoryEntry, MemoryField, MemoryRecord, MemoryTagEncoding, PersonalityEntry,
     PersonalityKeywordRecord, SkillEntry, SkillKind, StatusField, StatusRank, SubIconInfo,
-    VoiceState, classify_skill, duplicate_skill_ids, next_unused_sk_id,
+    VoiceEmptyKind, VoiceState, classify_skill, duplicate_skill_ids, next_unused_sk_id,
 };
 use crate::patch::{
     build_new_memory_li, build_new_skill_li, build_patched_memory_li, build_patched_skill_li,
     encode_memory_json, encode_original_skill_json, encode_personality_json,
-    encode_single_sub_icon_json, encode_skill_json, encode_sub_icons_json, is_attr_free_li,
-    json_member_insertion_patch, json_member_removal_spans, patch_memory_json_object,
-    patch_sub_icon_label_in_object, rebuild_object_array,
+    encode_single_sub_icon_json, encode_skill_json, is_attr_free_li, json_member_insertion_patch,
+    json_member_removal_spans, patch_memory_json_object, patch_sub_icon_label_in_object,
+    rebuild_object_array,
 };
 use crate::span::{ByteSpan, PatchPlan};
 
@@ -297,6 +297,7 @@ pub struct CharacterSheet {
     memories_array_span: Option<ByteSpan>,
     memory_li_spans: Vec<ByteSpan>,
     voice_state: VoiceState,
+    voice_empty_kind: Option<VoiceEmptyKind>,
     voice_member_span: Option<ByteSpan>,
     voice_value_span: Option<ByteSpan>,
     sub_icons: Vec<SubIconInfo>,
@@ -390,8 +391,19 @@ impl CharacterSheet {
         &self.voice_state
     }
 
+    pub fn voice_empty_kind(&self) -> Option<VoiceEmptyKind> {
+        self.voice_empty_kind
+    }
+
     pub fn sub_icons(&self) -> &[SubIconInfo] {
         &self.sub_icons
+    }
+
+    /// Returns the original raw JSON bytes for `subIcons[index]`, preserving unknown outer/inner keys (`AUD-141`).
+    pub fn sub_icon_raw_object_json(&self, index: usize) -> Option<&[u8]> {
+        self.sub_icon_object_spans
+            .get(index)
+            .and_then(|span| span.slice(self.raw.as_bytes()).ok())
     }
 
     pub fn has_sub_icons_key(&self) -> bool {
@@ -666,10 +678,21 @@ impl MemoryDraftItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+enum VoiceEdit {
+    Set(String),
+    Clear,
+    RestoreEmpty(VoiceEmptyKind),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum SubIconDraftItem {
     Existing {
         source_index: usize,
         label_edit: Option<String>,
+    },
+    PreservedRaw {
+        raw_object_json: Vec<u8>,
+        info: SubIconInfo,
     },
     New(SubIconInfo),
 }
@@ -685,7 +708,7 @@ pub struct CharacterSheetDraft {
     skill_items: Option<Vec<SkillDraftItem>>,
     personality_slots: Option<Vec<PersonalityKeywordRecord>>,
     memory_items: Option<Vec<MemoryDraftItem>>,
-    voice_edit: Option<Option<String>>,
+    voice_edit: Option<VoiceEdit>,
     sub_icons_items: Option<Vec<SubIconDraftItem>>,
 }
 
@@ -1988,7 +2011,7 @@ impl CharacterSheetDraft {
         if baseline.voice_state() == &VoiceState::Set(voice_id.clone()) {
             self.voice_edit = None;
         } else {
-            self.voice_edit = Some(Some(voice_id));
+            self.voice_edit = Some(VoiceEdit::Set(voice_id));
         }
         Ok(())
     }
@@ -2004,7 +2027,28 @@ impl CharacterSheetDraft {
         if baseline.voice_state() == &VoiceState::Absent {
             self.voice_edit = None;
         } else {
-            self.voice_edit = Some(None);
+            self.voice_edit = Some(VoiceEdit::Clear);
+        }
+        Ok(())
+    }
+
+    /// Restores an exact empty `data.voiceId` representation (`null` vs `""`) (`AUD-140`).
+    pub fn restore_empty_voice_id(
+        &mut self,
+        baseline: &CharacterSheet,
+        kind: VoiceEmptyKind,
+    ) -> Result<(), CoreError> {
+        if baseline.whole_sheet_read_only() {
+            return Err(CoreError::WholeSheetReadOnly);
+        }
+        if !baseline.is_section_editable(SectionName::VoiceId) {
+            return Err(CoreError::SectionReadOnly(SectionName::VoiceId));
+        }
+        if baseline.voice_state() == &VoiceState::Empty && baseline.voice_empty_kind() == Some(kind)
+        {
+            self.voice_edit = None;
+        } else {
+            self.voice_edit = Some(VoiceEdit::RestoreEmpty(kind));
         }
         Ok(())
     }
@@ -2126,7 +2170,51 @@ impl CharacterSheetDraft {
         Ok(items.len() - 1)
     }
 
-    /// Edits the label of one `subIcons` entry in-place while preserving all unknown keys (AUD-75).
+    /// Appends a validated `subIcons` object while preserving all unknown outer and inner JSON keys (`AUD-141`).
+    ///
+    /// Validates read-only state, capacity, script-safety, JSON structure, WebP URI, and optional
+    /// label override BEFORE allocating draft state (`AUD-112` invariance).
+    pub fn add_preserved_sub_icon(
+        &mut self,
+        baseline: &CharacterSheet,
+        raw_object_json: Vec<u8>,
+        label_override: Option<String>,
+    ) -> Result<usize, CoreError> {
+        if baseline.whole_sheet_read_only() {
+            return Err(CoreError::WholeSheetReadOnly);
+        }
+        if !baseline.is_section_editable(SectionName::SubIcons) {
+            return Err(CoreError::SectionReadOnly(SectionName::SubIcons));
+        }
+        let current_len = self
+            .sub_icons_items
+            .as_ref()
+            .map_or_else(|| baseline.sub_icons().len(), Vec::len);
+        if current_len >= MAX_ADDITIONAL_ICONS {
+            return Err(CoreError::InvalidEdit(format!(
+                "at most {MAX_ADDITIONAL_ICONS} additional icons are allowed"
+            )));
+        }
+        let mut info = validate_raw_sub_icon_object_json(&raw_object_json)?;
+        let raw_object_json = if let Some(lbl) = label_override
+            && lbl != info.label
+        {
+            validate_additional_icon_label(&lbl)?;
+            let patched = patch_sub_icon_label_in_object(&raw_object_json, &lbl)?;
+            info.label = lbl;
+            patched
+        } else {
+            raw_object_json
+        };
+        let items = self.ensure_sub_icon_items(baseline)?;
+        items.push(SubIconDraftItem::PreservedRaw {
+            raw_object_json,
+            info,
+        });
+        Ok(items.len() - 1)
+    }
+
+    /// Edits the label of one `subIcons` entry in-place while preserving all unknown keys (AUD-75 / AUD-141).
     pub fn edit_sub_icon_label(
         &mut self,
         baseline: &CharacterSheet,
@@ -2148,6 +2236,15 @@ impl CharacterSheetDraft {
                     *label_edit = None;
                 } else {
                     *label_edit = Some(new_label);
+                }
+            }
+            SubIconDraftItem::PreservedRaw {
+                raw_object_json,
+                info,
+            } => {
+                if info.label != new_label {
+                    *raw_object_json = patch_sub_icon_label_in_object(raw_object_json, &new_label)?;
+                    info.label = new_label;
                 }
             }
             SubIconDraftItem::New(info) => {
@@ -2566,7 +2663,7 @@ pub fn load_character_sheet(raw_vec: Vec<u8>) -> Result<CharacterSheet, CoreErro
     sections.push(memories_diag);
 
     // 8. voiceId
-    let (voice_diag, voice_state) =
+    let (voice_diag, voice_state, voice_empty_kind) =
         diagnose_voice_id(json_bytes, data_obj, whole_code, whole_reason);
     sections.push(voice_diag);
 
@@ -2650,6 +2747,7 @@ pub fn load_character_sheet(raw_vec: Vec<u8>) -> Result<CharacterSheet, CoreErro
         memories_array_span,
         memory_li_spans,
         voice_state,
+        voice_empty_kind,
         voice_member_span,
         voice_value_span,
         sub_icons,
@@ -3216,7 +3314,7 @@ pub fn render_and_verify(
             return Err(CoreError::SectionReadOnly(SectionName::VoiceId));
         }
         match voice_edit {
-            Some(new_id) => {
+            VoiceEdit::Set(new_id) => {
                 let encoded = encode_script_safe_json_string(new_id);
                 if let Some(val_span) = sheet.voice_value_span {
                     plan.push(val_span, encoded);
@@ -3225,7 +3323,19 @@ pub fn render_and_verify(
                     tail_insertions.push(("voiceId", encoded));
                 }
             }
-            None => {
+            VoiceEdit::RestoreEmpty(kind) => {
+                let encoded = match kind {
+                    VoiceEmptyKind::Null => b"null".to_vec(),
+                    VoiceEmptyKind::EmptyString => b"\"\"".to_vec(),
+                };
+                if let Some(val_span) = sheet.voice_value_span {
+                    plan.push(val_span, encoded);
+                    patch_count += 1;
+                } else {
+                    tail_insertions.push(("voiceId", encoded));
+                }
+            }
+            VoiceEdit::Clear => {
                 if let Some(mem_span) = sheet.voice_member_span {
                     member_removals.push(mem_span);
                 }
@@ -3261,6 +3371,13 @@ pub fn render_and_verify(
                             );
                         }
                     }
+                    SubIconDraftItem::PreservedRaw {
+                        raw_object_json, ..
+                    } => {
+                        let token = -((pos as isize) + 1);
+                        order.push(token);
+                        overrides.insert(token, raw_object_json.clone());
+                    }
                     SubIconDraftItem::New(info) => {
                         let token = -((pos as isize) + 1);
                         order.push(token);
@@ -3278,23 +3395,45 @@ pub fn render_and_verify(
             plan.push(val_span, rebuilt);
             patch_count += 1;
         } else {
-            let new_icons: Vec<SubIconInfo> = items
-                .iter()
-                .map(|it| match it {
-                    SubIconDraftItem::New(info) => info.clone(),
+            let mut array_bytes = Vec::new();
+            array_bytes.push(b'[');
+            for (idx, it) in items.iter().enumerate() {
+                if idx > 0 {
+                    array_bytes.extend_from_slice(b", ");
+                }
+                match it {
+                    SubIconDraftItem::PreservedRaw {
+                        raw_object_json, ..
+                    } => {
+                        array_bytes.extend_from_slice(raw_object_json);
+                    }
+                    SubIconDraftItem::New(info) => {
+                        array_bytes.extend_from_slice(&encode_single_sub_icon_json(info));
+                    }
                     SubIconDraftItem::Existing {
                         source_index,
                         label_edit,
                     } => {
-                        let mut info = sheet.sub_icons()[*source_index].clone();
-                        if let Some(lbl) = label_edit {
-                            info.label = lbl.clone();
+                        if let Some(obj_bytes) = sheet.sub_icon_raw_object_json(*source_index) {
+                            if let Some(lbl) = label_edit {
+                                array_bytes.extend_from_slice(&patch_sub_icon_label_in_object(
+                                    obj_bytes, lbl,
+                                )?);
+                            } else {
+                                array_bytes.extend_from_slice(obj_bytes);
+                            }
+                        } else {
+                            let mut info = sheet.sub_icons()[*source_index].clone();
+                            if let Some(lbl) = label_edit {
+                                info.label = lbl.clone();
+                            }
+                            array_bytes.extend_from_slice(&encode_single_sub_icon_json(&info));
                         }
-                        info
                     }
-                })
-                .collect();
-            tail_insertions.push(("subIcons", encode_sub_icons_json(&new_icons)));
+                }
+            }
+            array_bytes.push(b']');
+            tail_insertions.push(("subIcons", array_bytes));
         }
     }
     if !member_removals.is_empty() {
@@ -4876,25 +5015,25 @@ fn diagnose_voice_id(
     data_obj: &JsonObject,
     whole_code: Option<&str>,
     whole_reason: &str,
-) -> (SectionDiagnostic, VoiceState) {
+) -> (SectionDiagnostic, VoiceState, Option<VoiceEmptyKind>) {
     let members = data_obj.all_members("voiceId");
     let member_bytes = join_member_bytes(json_bytes, &members);
 
-    let state = match members.first() {
-        None => VoiceState::Absent,
+    let (state, empty_kind) = match members.first() {
+        None => (VoiceState::Absent, None),
         Some(m) => match &m.value.kind {
-            JsonKind::Null => VoiceState::Empty,
+            JsonKind::Null => (VoiceState::Empty, Some(VoiceEmptyKind::Null)),
             JsonKind::String {
                 value,
                 has_lone_surrogate: false,
             } => {
                 if value.is_empty() {
-                    VoiceState::Empty
+                    (VoiceState::Empty, Some(VoiceEmptyKind::EmptyString))
                 } else {
-                    VoiceState::Set(value.clone())
+                    (VoiceState::Set(value.clone()), None)
                 }
             }
-            _ => VoiceState::Absent,
+            _ => (VoiceState::Absent, None),
         },
     };
 
@@ -4912,6 +5051,7 @@ fn diagnose_voice_id(
                 None,
             ),
             state,
+            empty_kind,
         );
     }
 
@@ -4952,7 +5092,61 @@ fn diagnose_voice_id(
         } else {
             VoiceState::Absent
         },
+        if err_code.is_none() { empty_kind } else { None },
     )
+}
+
+/// Strictly validates a raw `subIcons[*]` JSON object fragment for recovery/Undo preservation (`AUD-141`).
+///
+/// Rejects raw `<`, `>`, `&` (script-element safety), duplicate JSON keys, non-object JSON,
+/// invalid `label`, invalid `icon.mime`, or invalid `icon.dataUri`.
+pub fn validate_raw_sub_icon_object_json(raw_object_json: &[u8]) -> Result<SubIconInfo, CoreError> {
+    if raw_object_json
+        .iter()
+        .any(|&b| matches!(b, b'<' | b'>' | b'&'))
+    {
+        return Err(CoreError::InvalidEdit(
+            "raw subIcon JSON must escape <, >, and & for script safety".to_owned(),
+        ));
+    }
+    let node = parse_json(raw_object_json)?;
+    if node.contains_duplicate_keys() {
+        return Err(CoreError::InvalidEdit(
+            "raw subIcon JSON contains duplicate keys".to_owned(),
+        ));
+    }
+    let obj = node.as_object().ok_or_else(|| {
+        CoreError::InvalidEdit("raw subIcon JSON must be a single JSON object".to_owned())
+    })?;
+    let label = obj
+        .get("label")
+        .filter(|lm| !lm.value.has_lone_surrogate())
+        .and_then(|lm| lm.value.as_str())
+        .filter(|s| s.chars().count() <= 20)
+        .ok_or_else(|| CoreError::InvalidEdit("raw subIcon JSON has invalid label".to_owned()))?;
+    let icon_obj = obj
+        .get("icon")
+        .and_then(|im| im.value.as_object())
+        .ok_or_else(|| {
+            CoreError::InvalidEdit("raw subIcon JSON is missing icon object".to_owned())
+        })?;
+    let mime_ok = icon_obj.get("mime").and_then(|m| m.value.as_str()) == Some("image/webp");
+    if !mime_ok {
+        return Err(CoreError::InvalidEdit(
+            "raw subIcon JSON icon.mime must be image/webp".to_owned(),
+        ));
+    }
+    let uri = icon_obj
+        .get("dataUri")
+        .and_then(|m| m.value.as_str())
+        .ok_or_else(|| {
+            CoreError::InvalidEdit("raw subIcon JSON is missing icon.dataUri".to_owned())
+        })?;
+    validate_webp_data_uri(uri)?;
+    Ok(SubIconInfo {
+        label: label.to_owned(),
+        data_uri: uri.to_owned(),
+    })
 }
 
 type SubIconsDiagOutput = (SectionDiagnostic, Vec<SubIconInfo>, bool, Vec<ByteSpan>);

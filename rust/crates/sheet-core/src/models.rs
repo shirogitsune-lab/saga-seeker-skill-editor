@@ -389,6 +389,13 @@ pub struct SubIconInfo {
     pub data_uri: String,
 }
 
+/// Distinguishes JSON `null` from `""` when [`VoiceState::Empty`] is loaded (`AUD-140`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoiceEmptyKind {
+    Null,
+    EmptyString,
+}
+
 /// Presence and value state of optional `data.voiceId`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VoiceState {

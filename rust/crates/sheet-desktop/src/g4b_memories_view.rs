@@ -1504,8 +1504,9 @@ impl MainWindow {
                                 if this.is_any_input_composing(cx) {
                                     return;
                                 }
-                                if let Some(ws) = &this.workspace {
-                                    let _ = this.memory_tab.remove_selected_tag(ws.read(cx));
+                                if let Some(ws) = &this.workspace
+                                    && this.memory_tab.remove_selected_tag(ws.read(cx)).is_ok()
+                                {
                                     if let Some(ix) = this.memory_tab.selected_tag_index() {
                                         this.memory_tag_scroll.scroll_to_item(ix);
                                     } else {
@@ -1636,10 +1637,18 @@ impl MainWindow {
                                                     pal,
                                                 )
                                                 .on_click(cx.listener(|this, _, window, cx| {
-                                                    if let Some(ws) = &this.workspace {
-                                                        let _ = this
+                                                    if let Some(ws) = &this.workspace
+                                                        && this
                                                             .memory_tab
-                                                            .remove_selected_tag(ws.read(cx));
+                                                            .remove_selected_tag(ws.read(cx))
+                                                            .is_ok()
+                                                    {
+                                                        if let Some(ix) =
+                                                            this.memory_tab.selected_tag_index()
+                                                        {
+                                                            this.memory_tag_scroll
+                                                                .scroll_to_item(ix);
+                                                        }
                                                         this.sync_memory_detail_inputs(window, cx);
                                                     }
                                                     cx.notify();
@@ -3082,6 +3091,266 @@ mod tests {
                 pump_frame(&main_win, cx).await;
                 maybe_capture_png("aud149_dark_1280_tags.png", cx).await;
 
+                // 2b. AUD-149 reinforced continuous zero-mouse, zero-window.focus() keyboard E2E flow
+                //     from fresh app launch state:
+                //     Alt+5 -> Tab to tag input -> Tab to tag list -> Up/Down -> Shift+Tab to tag input
+                //     -> edit -> Tab to 更新 button + Enter -> Tab to tag list -> Delete to 0 tags
+                //     (auto focus return to tag input) -> add tag via Enter -> Tab reaches tag list again.
+                let mut reached_input = false;
+                for _ in 0..45 {
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            send_key_no_simulated_ime(window, "tab", cx);
+                        })
+                        .unwrap();
+                    pump_frame(&main_win, cx).await;
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            let v = view.read(cx);
+                            reached_input = v
+                                .memory_tag_input
+                                .read(cx)
+                                .focus_handle(cx)
+                                .is_focused(window);
+                        })
+                        .unwrap();
+                    if reached_input {
+                        break;
+                    }
+                }
+                assert!(
+                    reached_input,
+                    "AUD-149 E2E: Tab must reach memory_tag_input without window.focus"
+                );
+
+                let mut reached_tags = false;
+                for _ in 0..15 {
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            send_key_no_simulated_ime(window, "tab", cx);
+                        })
+                        .unwrap();
+                    pump_frame(&main_win, cx).await;
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            reached_tags = view.read(cx).memory_tags_focus.is_focused(window);
+                        })
+                        .unwrap();
+                    if reached_tags {
+                        break;
+                    }
+                }
+                assert!(
+                    reached_tags,
+                    "AUD-149 E2E: Tab must reach memory_tags_focus without window.focus"
+                );
+
+                for (key, expected_ix, expected_text) in [
+                    ("down", Some(0), "既存タグ1"),
+                    ("down", Some(1), "既存タグ2"),
+                    ("up", Some(0), "既存タグ1"),
+                ] {
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            send_key_no_simulated_ime(window, key, cx);
+                        })
+                        .unwrap();
+                    pump_frame(&main_win, cx).await;
+                    main_win
+                        .update(cx, |_, _, cx| {
+                            let v = view.read(cx);
+                            assert_eq!(v.memory_tab.selected_tag_index(), expected_ix);
+                            assert_eq!(v.memory_tab.tag_input_draft(), expected_text);
+                        })
+                        .unwrap();
+                }
+
+                let mut back_to_input = false;
+                for _ in 0..15 {
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            send_key_no_simulated_ime(window, "shift-tab", cx);
+                        })
+                        .unwrap();
+                    pump_frame(&main_win, cx).await;
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            let v = view.read(cx);
+                            back_to_input = v
+                                .memory_tag_input
+                                .read(cx)
+                                .focus_handle(cx)
+                                .is_focused(window);
+                        })
+                        .unwrap();
+                    if back_to_input {
+                        break;
+                    }
+                }
+                assert!(
+                    back_to_input,
+                    "AUD-149 E2E: Shift+Tab must return to memory_tag_input without window.focus"
+                );
+
+                // Edit tag input -> Tab 3x to 更新 button (追加 -> 入力クリア -> 更新) -> Enter.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let input = view.read(cx).memory_tag_input.clone();
+                        input.update(cx, |inp, cx| {
+                            let len = inp.value().len();
+                            inp.replace_text_in_range(Some(0..len), "更新後タグ", window, cx);
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                for _ in 0..3 {
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            send_key_no_simulated_ime(window, "tab", cx);
+                        })
+                        .unwrap();
+                    pump_frame(&main_win, cx).await;
+                }
+                main_win
+                    .update(cx, |_, window, cx| {
+                        send_key_no_simulated_ime(window, "enter", cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, _, cx| {
+                        let v = view.read(cx);
+                        let w = v.workspace.as_ref().unwrap().read(cx);
+                        assert_eq!(
+                            v.memory_tab.detail_record(w, 0).unwrap().tags,
+                            vec!["更新後タグ", "既存タグ2", "既存タグ3"],
+                            "AUD-149 E2E: keyboard Enter on 更新 button must update tag"
+                        );
+                        assert!(!v.memory_tab.has_dirty_tag_input());
+                    })
+                    .unwrap();
+
+                let mut back_to_tags = false;
+                for _ in 0..15 {
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            send_key_no_simulated_ime(window, "tab", cx);
+                        })
+                        .unwrap();
+                    pump_frame(&main_win, cx).await;
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            back_to_tags = view.read(cx).memory_tags_focus.is_focused(window);
+                        })
+                        .unwrap();
+                    if back_to_tags {
+                        break;
+                    }
+                }
+                assert!(
+                    back_to_tags,
+                    "AUD-149 E2E: Tab must reach memory_tags_focus after update"
+                );
+                for remaining in [2usize, 1, 0] {
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            send_key_no_simulated_ime(window, "delete", cx);
+                        })
+                        .unwrap();
+                    pump_frame(&main_win, cx).await;
+                    main_win
+                        .update(cx, |_, _, cx| {
+                            let v = view.read(cx);
+                            let w = v.workspace.as_ref().unwrap().read(cx);
+                            assert_eq!(
+                                v.memory_tab.detail_record(w, 0).unwrap().tags.len(),
+                                remaining
+                            );
+                        })
+                        .unwrap();
+                }
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let v = view.read(cx);
+                        assert!(
+                            v.memory_tag_input
+                                .read(cx)
+                                .focus_handle(cx)
+                                .is_focused(window),
+                            "AUD-149 E2E: deleting down to 0 tags must return focus to memory_tag_input"
+                        );
+                    })
+                    .unwrap();
+
+                // Add a tag from 0 tags via text input + Enter (NO window.focus).
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let input = view.read(cx).memory_tag_input.clone();
+                        input.update(cx, |inp, cx| {
+                            let len = inp.value().len();
+                            inp.replace_text_in_range(Some(0..len), "ゼロから追加", window, cx);
+                        });
+                        send_key_no_simulated_ime(window, "enter", cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, _, cx| {
+                        let v = view.read(cx);
+                        let w = v.workspace.as_ref().unwrap().read(cx);
+                        assert_eq!(
+                            v.memory_tab.detail_record(w, 0).unwrap().tags,
+                            vec!["ゼロから追加"]
+                        );
+                    })
+                    .unwrap();
+
+                // After re-render, Tab reaches the newly non-empty memory_tags_focus again.
+                let mut re_reached_tags = false;
+                for _ in 0..15 {
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            send_key_no_simulated_ime(window, "tab", cx);
+                        })
+                        .unwrap();
+                    pump_frame(&main_win, cx).await;
+                    main_win
+                        .update(cx, |_, window, cx| {
+                            re_reached_tags = view.read(cx).memory_tags_focus.is_focused(window);
+                        })
+                        .unwrap();
+                    if re_reached_tags {
+                        break;
+                    }
+                }
+                assert!(
+                    re_reached_tags,
+                    "AUD-149 E2E: after adding tag from 0, Tab must reach memory_tags_focus again"
+                );
+
+                // Reset memory 0 back to its 3 initial tags cleanly for existing Steps 3..7.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        view.update(cx, |this, cx| {
+                            if let Some(ws) = &this.workspace {
+                                let uids: Vec<u64> = ws
+                                    .read(cx)
+                                    .memory_slot_summaries()
+                                    .iter()
+                                    .map(|s| s.memory_uid)
+                                    .collect();
+                                for uid in uids {
+                                    let _ = this.memory_tab.discard_uncommitted_by_uid(uid);
+                                }
+                                let _ = this.memory_tab.select_slot_by_index(0, ws.read(cx));
+                                this.sync_memory_detail_inputs(window, cx);
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+
                 // 3. Press real Tab repeatedly and track visited controls on Tab 5 (memory 0 has 3 tags).
                 let mut saw_list = false;
                 let mut saw_title = false;
@@ -3396,6 +3665,304 @@ mod tests {
         assert!(
             done.load(Ordering::SeqCst),
             "aud_149 real-window test did not finish"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[::core::prelude::v1::test]
+    fn aud_148_real_window_dirty_tag_delete_button_and_key_guard() {
+        if std::env::var_os("SAGA_SEEKER_RUN_REAL_GPUI_WINDOW").is_none() {
+            println!(
+                "[R4-G4B] CI_SKIPPED_REAL_WINDOW: aud_148 real GPUI window dirty-tag delete guard test not executed (SAGA_SEEKER_RUN_REAL_GPUI_WINDOW=1 unset; NOT counted as real-window pass)."
+            );
+            return;
+        }
+        use crate::g2_editor::SheetWorkspace;
+        use crate::shell::G1ShellState;
+        use crate::{MainWindow, bind_shell_keys};
+        use sheet_app::{AppSettings, BackgroundMode, ProcessSaveGate, SettingsStore, ThemeMode};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let make_html = || {
+            let mut ws = SheetWorkspace::open_bytes(
+                "seed.html",
+                make_blank_window_html("g4b-aud148-rw"),
+                ProcessSaveGate::new(),
+            )
+            .unwrap();
+            let pos = ws.session_mut().add_normal_memory("mem-0").unwrap();
+            ws.session_mut()
+                .commit_memory_edits(
+                    pos,
+                    "記憶A".to_owned(),
+                    "概要A".to_owned(),
+                    "場所A".to_owned(),
+                    "意図A".to_owned(),
+                    "結果A".to_owned(),
+                    vec!["冒険".to_owned(), "旅".to_owned()],
+                )
+                .unwrap();
+            ws.render_draft_bytes().unwrap()
+        };
+
+        let dir =
+            std::env::temp_dir().join(format!("saga-seeker-aud148-rw-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = SettingsStore::new(dir.join("settings.ini"));
+        let state = G1ShellState::from_settings(
+            AppSettings {
+                theme: ThemeMode::Dark,
+                basic_background: BackgroundMode::None,
+                ..AppSettings::default()
+            },
+            false,
+        );
+        let done = Arc::new(AtomicBool::new(false));
+        let done_flag = done.clone();
+        let opts = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                point(px(60.0), px(60.0)),
+                size(px(1280.0), px(800.0)),
+            ))),
+            titlebar: Some(TitlebarOptions {
+                title: Some(crate::V3_DESKTOP_WINDOW_TITLE.into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        gpui_kit::application().run(move |cx| {
+            gpui_kit::init(cx);
+            bind_shell_keys(cx);
+            let task = gpui_kit::open_window(opts, cx, move |window, cx| {
+                cx.new(|cx| {
+                    let mut mw = MainWindow::with_state(state, store, None, None, window, cx);
+                    mw.open_sheet_from_bytes("aud148.html".to_owned(), make_html(), window, cx)
+                        .expect("open aud148 sheet");
+                    mw
+                })
+            });
+            cx.spawn(async move |cx| {
+                let (main_win, view) = task.await.expect("open main window");
+                pump_frame(&main_win, cx).await;
+
+                // Switch to Tab 5 via Alt+5.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        send_key_no_simulated_ime(window, "alt-5", cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+
+                // Select tag 0 ("冒険") via MemoryTags Down key.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let tags_fh = view.read(cx).memory_tags_focus.clone();
+                        window.focus(&tags_fh, cx);
+                        send_key_no_simulated_ime(window, "down", cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, _, cx| {
+                        assert_eq!(view.read(cx).memory_tab.selected_tag_index(), Some(0));
+                        assert_eq!(view.read(cx).memory_tab.tag_input_draft(), "冒険");
+                    })
+                    .unwrap();
+
+                // Type uncommitted edit "冒険者ギルド探索" into memory_tag_input without clicking 更新.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let input = view.read(cx).memory_tag_input.clone();
+                        input.update(cx, |inp, cx| {
+                            let len = inp.value().len();
+                            inp.replace_text_in_range(Some(0..len), "冒険者ギルド探索", window, cx);
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, _, cx| {
+                        let v = view.read(cx);
+                        assert!(v.memory_tab.has_dirty_tag_input());
+                        assert_eq!(v.memory_tab.tag_input_draft(), "冒険者ギルド探索");
+                    })
+                    .unwrap();
+
+                // (a) Click memory-tag-delete button -> MUST reject with Japanese reason and keep input/tags.
+                let del_btn_bounds = main_win
+                    .update(cx, |_, _, cx| {
+                        view.read(cx)
+                            .test_memory_button_bounds
+                            .borrow()
+                            .get("memory-tag-delete")
+                            .copied()
+                    })
+                    .unwrap()
+                    .expect("memory-tag-delete button must be rendered");
+                main_win
+                    .update(cx, |_, window, cx| {
+                        click_bounds(window, del_btn_bounds, cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, _, cx| {
+                        let v = view.read(cx);
+                        let w = v.workspace.as_ref().unwrap().read(cx);
+                        let rec = v.memory_tab.detail_record(w, 0).unwrap();
+                        assert_eq!(
+                            rec.tags,
+                            vec!["冒険", "旅"],
+                            "AUD-148 residual: delete button must NOT remove tag while input is dirty"
+                        );
+                        assert_eq!(v.memory_tab.tag_input_draft(), "冒険者ギルド探索");
+                        assert_eq!(
+                            v.memory_tag_input.read(cx).value().to_string(),
+                            "冒険者ギルド探索"
+                        );
+                        assert!(v.memory_tab.has_dirty_tag_input());
+                        let (fb, is_err) = v.memory_tab.last_feedback().expect("feedback error expected");
+                        assert!(is_err);
+                        assert!(fb.contains("未確定") || fb.contains("入力クリア"));
+                    })
+                    .unwrap();
+
+                // (b) Focus MemoryTags and press real Delete key -> MUST reject and keep focus on MemoryTags.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let tags_fh = view.read(cx).memory_tags_focus.clone();
+                        window.focus(&tags_fh, cx);
+                        send_key_no_simulated_ime(window, "delete", cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let v = view.read(cx);
+                        let w = v.workspace.as_ref().unwrap().read(cx);
+                        let rec = v.memory_tab.detail_record(w, 0).unwrap();
+                        assert_eq!(
+                            rec.tags,
+                            vec!["冒険", "旅"],
+                            "AUD-148 residual: Delete key must NOT remove tag while input is dirty"
+                        );
+                        assert_eq!(v.memory_tab.tag_input_draft(), "冒険者ギルド探索");
+                        assert_eq!(
+                            v.memory_tag_input.read(cx).value().to_string(),
+                            "冒険者ギルド探索"
+                        );
+                        assert!(
+                            v.memory_tags_focus.is_focused(window),
+                            "rejected Delete key must keep focus on memory_tags_focus"
+                        );
+                        let (fb, is_err) = v.memory_tab.last_feedback().expect("feedback error expected");
+                        assert!(is_err);
+                        assert!(fb.contains("未確定") || fb.contains("入力クリア"));
+                    })
+                    .unwrap();
+
+                // (c) Click "入力クリア" -> re-select tag 0 -> Delete succeeds.
+                let clear_btn_bounds = main_win
+                    .update(cx, |_, _, cx| {
+                        view.read(cx)
+                            .test_memory_button_bounds
+                            .borrow()
+                            .get("memory-tag-clear")
+                            .copied()
+                    })
+                    .unwrap()
+                    .expect("memory-tag-clear button must be rendered");
+                main_win
+                    .update(cx, |_, window, cx| {
+                        click_bounds(window, clear_btn_bounds, cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let tags_fh = view.read(cx).memory_tags_focus.clone();
+                        window.focus(&tags_fh, cx);
+                        send_key_no_simulated_ime(window, "down", cx);
+                        send_key_no_simulated_ime(window, "delete", cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, _, cx| {
+                        let v = view.read(cx);
+                        let w = v.workspace.as_ref().unwrap().read(cx);
+                        assert_eq!(v.memory_tab.detail_record(w, 0).unwrap().tags, vec!["旅"]);
+                    })
+                    .unwrap();
+
+                // (d) Edit remaining tag "旅" -> "長旅" -> click "更新" -> Delete succeeds & returns focus to input.
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let input = view.read(cx).memory_tag_input.clone();
+                        input.update(cx, |inp, cx| {
+                            let len = inp.value().len();
+                            inp.replace_text_in_range(Some(0..len), "長旅", window, cx);
+                        });
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                let update_btn_bounds = main_win
+                    .update(cx, |_, _, cx| {
+                        view.read(cx)
+                            .test_memory_button_bounds
+                            .borrow()
+                            .get("memory-tag-update")
+                            .copied()
+                    })
+                    .unwrap()
+                    .expect("memory-tag-update button must be rendered");
+                main_win
+                    .update(cx, |_, window, cx| {
+                        click_bounds(window, update_btn_bounds, cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let v = view.read(cx);
+                        assert!(!v.memory_tab.has_dirty_tag_input());
+                        let w = v.workspace.as_ref().unwrap().read(cx);
+                        assert_eq!(v.memory_tab.detail_record(w, 0).unwrap().tags, vec!["長旅"]);
+                        let tags_fh = v.memory_tags_focus.clone();
+                        window.focus(&tags_fh, cx);
+                        send_key_no_simulated_ime(window, "delete", cx);
+                    })
+                    .unwrap();
+                pump_frame(&main_win, cx).await;
+                main_win
+                    .update(cx, |_, window, cx| {
+                        let v = view.read(cx);
+                        let w = v.workspace.as_ref().unwrap().read(cx);
+                        assert!(v.memory_tab.detail_record(w, 0).unwrap().tags.is_empty());
+                        assert!(
+                            v.memory_tag_input
+                                .read(cx)
+                                .focus_handle(cx)
+                                .is_focused(window),
+                            "deleting last clean tag must return focus to memory_tag_input"
+                        );
+                    })
+                    .unwrap();
+
+                done_flag.store(true, Ordering::SeqCst);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        assert!(
+            done.load(Ordering::SeqCst),
+            "aud_148 real-window test did not finish"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

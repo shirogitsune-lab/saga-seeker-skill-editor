@@ -1217,6 +1217,11 @@ impl MemoryTabState {
         if ws.is_ime_composing() {
             return Err(self.set_err("日本語 IME 変換中はタグを削除できません。"));
         }
+        if self.has_dirty_tag_input() {
+            return Err(self.set_err(
+                "タグ入力欄に未確定の入力があるため削除できません。先に「更新」または「入力クリア」を行ってください。",
+            ));
+        }
         let Some(tag_idx) = self.selected_tag_index() else {
             return Err(self.set_err("削除するタグを選択してください。"));
         };
@@ -3020,5 +3025,200 @@ mod tests {
         assert!(state.confirm_active_flow(&mut ws).is_err());
         assert_eq!(ws.memories().len(), 2);
         assert_eq!(state.uncommitted_draft(uid0).unwrap().summary, "変更後入力");
+    }
+
+    #[test]
+    fn aud_148_dirty_tag_input_blocks_delete_button_and_key_without_loss() {
+        let mut ws = workspace_from_bytes(blank_html("aud148-residual"));
+        let mut state = MemoryTabState::new();
+        state.add_normal_memory(&mut ws).unwrap();
+        state.add_normal_memory(&mut ws).unwrap();
+        let uid0 = ws.memory_slot_summary(0).unwrap().memory_uid;
+        ws.commit_memory_edits(
+            0,
+            "記憶A".to_owned(),
+            "概要A".to_owned(),
+            "場所A".to_owned(),
+            "意図A".to_owned(),
+            "結果A".to_owned(),
+            vec!["冒険".to_owned(), "旅".to_owned()],
+        )
+        .unwrap();
+        ws.commit_memory_edits(
+            1,
+            "記憶B".to_owned(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            vec!["別タグ".to_owned()],
+        )
+        .unwrap();
+        state.reconcile_with_workspace(&ws);
+        assert!(state.select_slot_by_index(0, &ws));
+        state.select_tag(Some(0), &ws).unwrap();
+        assert_eq!(state.tag_input_draft(), "冒険");
+
+        // 1. Dirty edit "冒険" -> "冒険者ギルド探索" WITHOUT update: delete MUST be rejected.
+        state
+            .set_tag_input_draft(&ws, "冒険者ギルド探索".to_owned())
+            .unwrap();
+        assert!(state.has_dirty_tag_input());
+        let gen_before = ws.session().generation();
+        let dirty_before = ws.dirty();
+        let err = state
+            .remove_selected_tag(&ws)
+            .expect_err("AUD-148 residual: dirty tag input must block delete");
+        assert!(err.contains("未確定") || err.contains("更新") || err.contains("入力クリア"));
+        assert_eq!(
+            state.detail_record(&ws, 0).unwrap().tags,
+            vec!["冒険", "旅"]
+        );
+        assert_eq!(state.tag_input_draft(), "冒険者ギルド探索");
+        assert!(state.has_dirty_tag_input());
+        assert_eq!(state.selected_tag_index(), Some(0));
+        assert_eq!(ws.session().generation(), gen_before);
+        assert_eq!(ws.dirty(), dirty_before);
+        assert_eq!(ws.memories()[0].tags, vec!["冒険", "旅"]);
+
+        // 2. Existing tag edited to empty string "" (still dirty) MUST block delete.
+        state.set_tag_input_draft(&ws, String::new()).unwrap();
+        assert!(state.has_dirty_tag_input());
+        assert!(state.remove_selected_tag(&ws).is_err());
+        assert_eq!(
+            state.detail_record(&ws, 0).unwrap().tags,
+            vec!["冒険", "旅"]
+        );
+        assert_eq!(state.tag_input_draft(), "");
+        assert!(state.has_dirty_tag_input());
+
+        // Restore dirty text for downstream checks.
+        state
+            .set_tag_input_draft(&ws, "冒険者ギルド探索".to_owned())
+            .unwrap();
+
+        // 3. Tag move down/up while dirty swaps tag order WITHOUT losing dirty input.
+        state.move_selected_tag_down(&ws).unwrap();
+        assert_eq!(
+            state.detail_record(&ws, 0).unwrap().tags,
+            vec!["旅", "冒険"]
+        );
+        assert_eq!(state.selected_tag_index(), Some(1));
+        assert_eq!(state.tag_input_draft(), "冒険者ギルド探索");
+        assert!(state.has_dirty_tag_input());
+        state.move_selected_tag_up(&ws).unwrap();
+        assert_eq!(
+            state.detail_record(&ws, 0).unwrap().tags,
+            vec!["冒険", "旅"]
+        );
+        assert_eq!(state.selected_tag_index(), Some(0));
+        assert_eq!(state.tag_input_draft(), "冒険者ギルド探索");
+        assert!(state.has_dirty_tag_input());
+
+        // 4. Selecting another tag while dirty is rejected (both next from 0 and prev from 1).
+        assert!(state.select_tag(Some(1), &ws).is_err());
+        assert!(state.select_next_tag(&ws).is_err());
+        state.move_selected_tag_down(&ws).unwrap();
+        assert_eq!(state.selected_tag_index(), Some(1));
+        assert!(state.select_prev_tag(&ws).is_err());
+        state.move_selected_tag_up(&ws).unwrap();
+        assert_eq!(state.selected_tag_index(), Some(0));
+        assert_eq!(state.tag_input_draft(), "冒険者ギルド探索");
+
+        // 5. Memory switch A -> B -> A preserves A's dirty tag input and isolates B.
+        assert!(state.select_slot_by_index(1, &ws));
+        assert!(!state.has_dirty_tag_input());
+        assert_eq!(state.tag_input_draft(), "");
+        assert!(state.select_slot_by_index(0, &ws));
+        assert!(state.has_dirty_tag_input());
+        assert_eq!(state.selected_tag_index(), Some(0));
+        assert_eq!(state.tag_input_draft(), "冒険者ギルド探索");
+
+        // 6. Body apply is blocked while dirty tag input exists; unrelated Undo preserves A's dirty input,
+        //    while Undo affecting A itself is blocked by check_undo_for_uncommitted.
+        assert!(state.apply_selected_memory(&mut ws).is_err());
+        assert!(state.check_undo_for_uncommitted(&ws).is_ok()); // latest undo targets memory B (slot 1)
+        ws.undo().unwrap();
+        state.reconcile_with_workspace(&ws);
+        assert_eq!(state.tag_input_draft(), "冒険者ギルド探索");
+        assert!(state.has_dirty_tag_input());
+        // Now latest undo targets memory A (slot 0) itself -> check_undo_for_uncommitted MUST reject!
+        assert!(state.check_undo_for_uncommitted(&ws).is_err());
+        // Redo restores memory B cleanly without losing A's dirty tag input.
+        ws.redo().unwrap();
+        state.reconcile_with_workspace(&ws);
+        assert_eq!(state.tag_input_draft(), "冒険者ギルド探索");
+
+        // 7. IME composing & post-commit guard preserve dirty input and reject delete.
+        ws.begin_ime_composition("変換中");
+        assert!(state.remove_selected_tag(&ws).is_err());
+        assert_eq!(state.tag_input_draft(), "冒険者ギルド探索");
+        ws.cancel_ime_composition();
+        state.mark_ime_commit_enter_guard();
+        assert!(state.consume_ime_commit_enter_guard());
+        assert!(!state.consume_ime_commit_enter_guard());
+        assert_eq!(state.tag_input_draft(), "冒険者ギルド探索");
+
+        // 8. Explicit clear_tag_input_draft clears dirty state so delete succeeds.
+        state.clear_tag_input_draft(&ws).unwrap();
+        assert!(!state.has_dirty_tag_input());
+        state.select_tag(Some(0), &ws).unwrap();
+        state.remove_selected_tag(&ws).unwrap();
+        assert_eq!(state.detail_record(&ws, 0).unwrap().tags, vec!["旅"]);
+
+        // 9. Single last tag edited -> delete rejected; after clear -> delete empties tags.
+        state.select_tag(Some(0), &ws).unwrap();
+        state
+            .set_tag_input_draft(&ws, "最後の編集".to_owned())
+            .unwrap();
+        assert!(state.remove_selected_tag(&ws).is_err());
+        assert_eq!(state.detail_record(&ws, 0).unwrap().tags, vec!["旅"]);
+        assert_eq!(state.tag_input_draft(), "最後の編集");
+        state.clear_tag_input_draft(&ws).unwrap();
+        state.select_tag(Some(0), &ws).unwrap();
+        state.remove_selected_tag(&ws).unwrap();
+        assert!(state.detail_record(&ws, 0).unwrap().tags.is_empty());
+
+        // 10. Duplicate tags edited -> delete rejected; after update -> deletes only selected index.
+        state.set_tag_input_draft(&ws, "重複".to_owned()).unwrap();
+        state.add_tag(&ws).unwrap();
+        state.set_tag_input_draft(&ws, "重複".to_owned()).unwrap();
+        state.add_tag(&ws).unwrap();
+        state.select_tag(Some(0), &ws).unwrap();
+        state
+            .set_tag_input_draft(&ws, "重複更新".to_owned())
+            .unwrap();
+        assert!(state.remove_selected_tag(&ws).is_err());
+        assert_eq!(
+            state.detail_record(&ws, 0).unwrap().tags,
+            vec!["重複", "重複"]
+        );
+        state.update_selected_tag(&ws).unwrap();
+        assert_eq!(
+            state.detail_record(&ws, 0).unwrap().tags,
+            vec!["重複更新", "重複"]
+        );
+        state.remove_selected_tag(&ws).unwrap();
+        assert_eq!(state.detail_record(&ws, 0).unwrap().tags, vec!["重複"]);
+
+        // 11. Empty tag "" edited -> delete rejected; clean "" tag deletes normally.
+        state.select_tag(None, &ws).unwrap();
+        state.set_tag_input_draft(&ws, String::new()).unwrap();
+        state.add_tag(&ws).unwrap();
+        assert_eq!(state.detail_record(&ws, 0).unwrap().tags, vec!["重複", ""]);
+        state.select_tag(Some(1), &ws).unwrap();
+        state
+            .set_tag_input_draft(&ws, "空から編集".to_owned())
+            .unwrap();
+        assert!(state.remove_selected_tag(&ws).is_err());
+        assert_eq!(state.detail_record(&ws, 0).unwrap().tags, vec!["重複", ""]);
+        state.clear_tag_input_draft(&ws).unwrap();
+        state.select_tag(Some(1), &ws).unwrap();
+        state.remove_selected_tag(&ws).unwrap();
+        assert_eq!(state.detail_record(&ws, 0).unwrap().tags, vec!["重複"]);
+
+        // 12. Discard cleans up cleanly and leaves Session untouched.
+        state.discard_uncommitted_by_uid(uid0);
+        assert_eq!(ws.memories()[0].tags, vec!["冒険", "旅"]);
     }
 }

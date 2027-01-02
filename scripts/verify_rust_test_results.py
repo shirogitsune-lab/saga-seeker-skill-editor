@@ -237,6 +237,8 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "g4b_memories_view::tests::g4b_06_real_window_tab5_gui_event_flow_and_scroll_bounds",
         "g4b_memories_view::tests::g4b_07_real_window_tab5_ime_uncommitted_conflicts_and_aud147_controls",
         "g4b_memories::tests::aud_148_tag_input_draft_preserved_per_memory_and_guarded",
+        "g4b_memories::tests::aud_148_dirty_tag_input_blocks_delete_button_and_key_without_loss",
+        "g4b_memories_view::tests::aud_148_real_window_dirty_tag_delete_button_and_key_guard",
         "g4b_memories_view::tests::aud_149_real_window_mouse_free_tab_order_and_tag_keyboard_flow",
         "g4b_memories::tests::aud_150_confirm_flow_guards_post_request_edits_and_state_changes",
     ),
@@ -256,6 +258,7 @@ REAL_WINDOW_GATED_TESTS = (
     "g3d_integration::tests::g3d_03_real_window_cross_tab_compare_window_and_focus_integration",
     "g4b_memories_view::tests::g4b_06_real_window_tab5_gui_event_flow_and_scroll_bounds",
     "g4b_memories_view::tests::g4b_07_real_window_tab5_ime_uncommitted_conflicts_and_aud147_controls",
+    "g4b_memories_view::tests::aud_148_real_window_dirty_tag_delete_button_and_key_guard",
     "g4b_memories_view::tests::aud_149_real_window_mouse_free_tab_order_and_tag_keyboard_flow",
     "tests::r4_g1_gpui_action_dispatch_and_focus_traversal",
     "tests::aud_91_92_93_normal_startup_two_window_and_ime_integration",
@@ -643,6 +646,8 @@ def run_self_test() -> int:
         ("g4b_06_real_window_tab5_gui_event_flow_and_scroll_bounds", "R4-G4B"),
         ("g4b_07_real_window_tab5_ime_uncommitted_conflicts_and_aud147_controls", "R4-G4B"),
         ("aud_148_tag_input_draft_preserved_per_memory_and_guarded", "R4-G4B"),
+        ("aud_148_dirty_tag_input_blocks_delete_button_and_key_without_loss", "R4-G4B"),
+        ("aud_148_real_window_dirty_tag_delete_button_and_key_guard", "R4-G4B"),
         ("aud_149_real_window_mouse_free_tab_order_and_tag_keyboard_flow", "R4-G4B"),
         ("aud_150_confirm_flow_guards_post_request_edits_and_state_changes", "R4-G4B"),
     ):
@@ -659,8 +664,8 @@ def run_self_test() -> int:
         rw_skip_errs
         or rw_skip_sum["real_window_mode"] != "skipped_in_ci"
         or rw_skip_sum["real_window_ui_executed"] is not False
-        or rw_skip_sum["real_window_gated_total"] != 18
-        or rw_skip_sum["real_window_gated_passed_in_log"] != 18
+        or rw_skip_sum["real_window_gated_total"] != 19
+        or rw_skip_sum["real_window_gated_passed_in_log"] != 19
     ):
         print(f"SELF_TEST_FAILED(real_window skipped_in_ci): {rw_skip_sum}", file=sys.stderr)
         return 1
@@ -670,13 +675,13 @@ def run_self_test() -> int:
         rw_exec_errs
         or rw_exec_sum["real_window_mode"] != "executed"
         or rw_exec_sum["real_window_ui_executed"] is not True
-        or rw_exec_sum["real_window_gated_total"] != 18
-        or rw_exec_sum["real_window_gated_passed_in_log"] != 18
+        or rw_exec_sum["real_window_gated_total"] != 19
+        or rw_exec_sum["real_window_gated_passed_in_log"] != 19
     ):
         print(f"SELF_TEST_FAILED(real_window executed): {rw_exec_sum}", file=sys.stderr)
         return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (123/123 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (125/125 cases passed)")
     return 0
 
 

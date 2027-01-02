@@ -2,7 +2,7 @@
 
 作成日: 2027-01-01（基点 `3b935787185ee220eb1dcf5b44648a86e60af5d1`、互換性基準 Python v2.3.0 `27b38bf9e85b216e183fd66ac2367c9b1ce6e4cd`）。
 
-> **承認境界（2027-01-02 更新）**: **`R4-G3` は正式合格維持（基点 `ba44a58` / 実機確認 `e92a792`）。監査基点 `f7bb7b4` の独立再監査（[push #81 `53230310228`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/53230310228) / [PR #82 `53230314772`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/53230314772) / [Python #131 `53230314719`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/53230314719)）で全 CI 成功・`AUD-139`〜`142` 当初指摘は是正合格（通常 CI では Windows Release PE 検査は未実行）。** **`AUD-137` 手動検査経路および `AUD-138` G3 実績同期は受入済み、`UI-STATUS-03` は開発者実機結果受領まで未判定・保留維持。** **`R4-G4a`（非 GUI 編集基盤＋`AUD-135`＋`AUD-139`〜`142` 合格済み＋`AUD-143`〜`145` 是正 `90edc02`）はローカル実装・検証済み（push 後 CI・GPT 独立再監査待ち、正式合格保留維持）。`R4-G4b`（Tab 5 GUI）・`R4-G4c`（Tab 6 GUI）・`R4-G4d`（統合）・`R4-G5`（画像切抜/新規 WebP/保存・新規・Markdown ダイアログ）・Web 本格実装・公開方針（案 A / 案 B）・非公開素材同梱（`U05`）は未承認・未着手・保留維持。**
+> **承認境界（2027-01-02 更新）**: **`R4-G3` は正式合格維持（基点 `ba44a58` / 実機確認 `e92a792`）。監査基点 `2033859`（[push #83 `53233873933`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/53233873933) / [PR #84 `53233877976`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/53233877976) / [Python #132 `53233878003`](https://github.com/shirogitsune-lab/saga-seeker-skill-editor/actions/runs/53233878003)）で全 CI 成功・`AUD-143`〜`145` 当初指摘は是正合格（通常 CI では Windows Release PE 検査は未実行）。** **`AUD-137` 手動検査経路および `AUD-138` G3 実績同期は受入済み、`UI-STATUS-03` は開発者実機結果受領まで未判定・保留維持。** **`R4-G4a` は条件付き合格（`AUD-146`・`AUD-147` を修正前再現のうえ `bb11883` でローカル是正・検証済み、push 後 CI・GPT 独立再監査待ち、自己正式合格判定なし）。** **`R4-G4b`（Tab 5 GUI）は詳細設計・試験設計補強のみ完了（製品実装は未承認・未着手）。`R4-G4c`（Tab 6 GUI）・`R4-G4d`（統合）・`R4-G5`（画像切抜/新規 WebP/保存・新規・Markdown ダイアログ）・Web 本格実装・公開方針（案 A / 案 B）・非公開素材同梱（`U05`）は未承認・未着手・保留維持。**
 
 ---
 
@@ -30,26 +30,97 @@
 
 | 層 | 実装済み（再利用対象） | 不足機能（`R4-G4a`〜`G4b` で追加予定） |
 |---|---|---|
-| `sheet-core` | `CharacterSheet::memories()`、`MAX_MEMORIES`、`MemoryRecord`、`MemoryField`、`CharacterSheetDraft::{set_memory_field, set_memory_tags, move_memory, add_normal_memory, remove_memory, convert_placeholder_to_normal, replace_memory_with_placeholder, memory_count, memory_record}`、`patch_memory_json_object`、`build_patched_memory_li`、`build_new_memory_li`、`encode_memory_json` | `fill_placeholder_memories(&mut self, baseline)`（15 件まで空白保持枠を一括補充し、追加件数を返す薄い補助関数） |
-| `sheet-app` | `Session::{memories, edit_memory_field, move_memory}`、`SSSE-DRAFT-2` の基本思い出往復（既存 `memories` 分の範囲を確認済み） | `Session::{set_memory_tags, add_normal_memory, fill_placeholder_memories, remove_memory, convert_placeholder_to_normal, replace_memory_with_placeholder}` のコマンド追加、可変長思い出の `EditSnapshot`・`rebuild_draft`・`SSSE-DRAFT-2` 復旧往復の完全検証、一意な `memory_id` 生成シーム（テスト決定性確保） |
-| `sheet-desktop` | `TabId::Memories` 骨格、`ime_safe_textarea`、終了・切替未反映ガードの設計基盤（`AUD-119`〜`128`） | `g4b_memories.rs` / `g4b_memories_view.rs`: 非永続 `memory_uid` キー付き未反映バッファ（HTML/JSON/復旧形式無変更）、一覧＋5 項目フォーム＋タグ編集、6 枠境界バッジ（`[1〜6 表示枠]` / `[7〜15 JSONのみ]`）・プレースホルダー識別、`Alt+Up`/`Alt+Down`・`Delete`・IME 変換ロック・削除確認 |
+| `sheet-core` | `CharacterSheet::memories()`、`MAX_MEMORIES`、`MemoryRecord`、`MemoryField`、`MemoryPreservationReport`、`MemoryPreservationIssue`、`CharacterSheet::{memory_preservation_report, memory_html_preservation_issues, memory_html_preservation, memory_raw_object_json}`、`CharacterSheetDraft::{set_memory_field, set_memory_tags, move_memory, add_normal_memory, fill_placeholder_memories, remove_memory, convert_placeholder_to_normal, replace_memory_with_placeholder, memory_count, memory_record}`、`patch_memory_json_object`、`build_patched_memory_li`、`build_preserved_memory_li`、`encode_memory_json` | `R4-G4a` で非 GUI 基盤・`AUD-147` 保持制限検出/破壊的編集・6↔7 移動ガードを実装済み（`R4-G4b` の GUI 連携のみ未着手） |
+| `sheet-app` | `Session::{memories, memory_preservation_report, edit_memory_field, move_memory, set_memory_tags, add_normal_memory, fill_placeholder_memories, remove_memory, convert_placeholder_to_normal, replace_memory_with_placeholder}`、`SSSE-DRAFT-2` 4 段階復旧往復・`rebuild_draft`（`session_g4a.rs`） | `R4-G4a` 実装済み（push 後 CI・GPT 独立再監査待ち）。`R4-G4b` GUI 未反映バッファ・表示連携のみ未着手 |
+| `sheet-desktop` | `TabId::Memories` 骨格、`ime_safe_textarea`、終了・切替未反映ガードの設計基盤（`AUD-119`〜`128`） | `g4b_memories.rs` / `g4b_memories_view.rs`（**§2.4〜§2.6 設計済み・実装未承認/未着手**） |
 
 ---
 
-## 2.3 `SSSE-DRAFT-2` 復旧・`rebuild_draft` 4 段階契約（`AUD-135` 設計補強）
+## 2.3 `SSSE-DRAFT-2` 復旧・`rebuild_draft` 4 段階契約（`AUD-135` / `AUD-139`〜`147`）
 
-> **履歴メモ（`R4-G4a` 着手前の制約確認）**: `R4-G4a` 着手前の `session.rs` は `memories.count` 固定長制約と `voice`/`sub_icons` 未出力だった。以下の 4 段階契約および `AUD-139`〜`142` 是正は `R4-G4a` として `sheet-core`・`sheet-app`（`session_g4a.rs`＋`session.rs`）へ実装済み（**push 後 CI・GPT 独立再監査待ち**）。
+> **状態メモ**: 以下の 4 段階契約および `AUD-139`〜`147` 是正は `R4-G4a` として `sheet-core`・`sheet-app`（`session_g4a.rs`＋`session.rs`）へ実装済み。`AUD-139`〜`145` 当初指摘は是正合格済み（`2033859` 時点）。`AUD-146`・`AUD-147` は `bb11883` でローカル実装・検証済み（**push 後 CI・GPT 独立再監査待ち**）。
 
 | 段階 | 思い出（`memories`、0..=15 件） | ボイス（`voiceId`）・追加アイコン（`subIcons`、0..=8 件） |
 |---|---|---|
-| **1. 読取（export / parse）** | `memories.count=0..=15` および `memory.{idx}.{source_index,placeholder,id,title,summary,location,intent,outcome,tags.count,tag.*}` を厳格読取。`tags.count`・各 `tag.{t_idx}` は JSON 文字列符号化（`|`・空文字・順序・重複を損なわず保持）。<br>**`source_index` 規則（`AUD-142`）**: 新形式では全件に基準位置または明示的 `null`（新規・置換・再作成）を出力。**全件一括省略の旧形式のみ互換受理**（通常 ID または未使用 placeholder で決定論的推定）し、**一部省略は拒否**。UI スロット識別子（`memory_uid`）と項目出自（`origin_uid`）を分離し、placeholder 変換・再作成時は `source_index = null`・新規 `origin_uid` を割り当てて旧項目の未知属性誤転用を防止（`AUD-139`）。<br>**思い出未知属性・HTML 属性保持（`AUD-143`）**: `source_index=null` の削除/置換復元対象は script-safe 再符号化済み `memory.{idx}.raw_object_json` を保持し（上限 `256 KiB`）、`src_idx=null` または基準が `html_li_span=None`（6↔7 境界横断後）の通常思い出は `memory.{idx}.tag_encoding=pipe\|json`・`extra_attrs.count`（上限 `32`）・`extra_attr.{k}.{name,value}` を出力（生 HTML は絶対に保存・挿入せず、再出力時は全属性値を HTML 属性エスケープ）。履歴内は `Arc` 共有で重複コピーを抑制 | 任意セクションとして `voice.state=absent\|empty\|present`（`empty` 時は **`voice.empty_kind=null\|empty_string`** を出力し `null` と `""` とキー欠落を区別［`AUD-140`］、`present` 時のみ `voice.id=<json_str>`）。<br>追加アイコンは `sub_icons.present=true\|false`＋`sub_icons.count=0..=8`＋`sub_icon.{idx}.{source_index,label,data_uri}`（実装キー名は `data_uri`）。**`sub_icons.present=true`＋`sub_icons.count=0` で既存空配列 `"subIcons": []` を、`sub_icons.present=false`＋`count=0` でキー欠落（明示全削除含む）を厳密に区別（`AUD-145`）**。`sub_icons.present=true`（`count > 0`）では全件に明示的な `source_index`（基準位置または明示的 `null`）を必須とし、**省略は一部・全部とも拒否**（`AUD-142`）。`source_index=null` かつ削除済み/保存済み元の未知属性を保持する項目では script-safe 再符号化済み **`sub_icon.{idx}.raw_object_json=<json_str>`** を出力（`AUD-141`/`144`、非永続 `sub_icon_uid`・`memory_uid`・`origin_uid` は HTML/JSON/`SSSE-DRAFT-2` へ出さない） |
-| **2. 検証（validate・割当前上限検査・参照整合性）** | 既存 `AUD-86` の割当前検査を維持し、`memories.count <= 15` かつ `<= kv.len()`、`tags.count <= kv.len()`、`extra_attrs.count <= 32` かつ `<= kv.len()`、欠落・重複・不正値・範囲外・未知キー・非空 placeholder を全件原子的に拒否（検査の単純削除は禁止）。<br>**参照整合性・安全検証（`AUD-142`/`143`）**: `source_index` が基準位置を指す場合、`(is_placeholder, id)` 一致必須・`raw_object_json` 併載拒否・基準に `html_li_span` がある場合の `tag_encoding`/`extra_attrs` 併載拒否。`source_index=null` の `raw_object_json` は `256 KiB` 上限・`<`/`>`/`&` 生文字拒否・重複 JSON キー拒否・非オブジェクト拒否・`MemoryRecord` 一致必須。`extra_attrs` は属性名 `[A-Za-z][A-Za-z0-9_:-]*`（`<= 128` B）・`on*`/`srcdoc`/`href`/`src`/`action`/`formaction`/`xlink:href`/既知 `data-memory-*`/重複名拒否・値 `<= 8 KiB` | `sub_icons.count <= 8` かつ `<= kv.len()`、重複キー・不正値・`voice.state` と `voice.id`/`voice.empty_kind` 矛盾・未知キーを原子的に拒否。旧形式（`voice.*`/`sub_icons.*` 一括省略＝基準継承）と明示的な空/全削除（`memories.count=0`、`voice.state=absent`、`voice.state=empty`、`sub_icons.present=false`、`sub_icons.present=true`＋`count=0`）を明確に区別。旧 `voice.state=empty` で `voice.empty_kind` が省略された場合は基準自体が `Empty` のときのみ受理。<br>**既存復元と新規入力の区別（`AUD-144`）**: 新規・編集入力の `20 UTF-16`・空白拒否は維持。読込受理済みの既存データおよび `raw_object_json` 付き変更なし復元（`chars().count() <= 20`・script-safe・重複キーなし・有効 `mime`/`dataUri`・`label`/`data_uri` 一致検証通過）は空白ラベルや絵文字 11 文字も欠落させず復元し、`<`/`>`/`&` を含む既存値は `sanitize_json_object_for_script` で `\u003c`/`\u003e`/`\u0026` へ安全に再符号化 |
-| **3. 適用（apply・部分適用禁止・出力意味一致検査）** | 一時 `CharacterSheetDraft` 上で追加・削除・空白保持枠変換・6↔7 横断並替・5 項目・タグ（ADR 0012 パイプ区切り／JSON 配列両対応）・`add_preserved_memory` / `set_memory_html_preservation` を再構成。`AUD-142` として、**`draft` 変更有無にかかわらず `render_and_verify()` 後の再読込結果（未変更時は基準）が `staged_semantic`（`memories`・`voice_state`・`voice_empty_kind`・`has_sub_icons_key`・`sub_icons`）と完全一致することを確定前に検証**し、失敗時は既存状態不変 | 一時 `CharacterSheetDraft` 上で `voice_id`（`restore_empty_voice_id` で `null`/`""` 厳密復元）と `sub_icons`（`SubIconsEdit::{RemoveKey, EmptyArray, Items}` でキー欠落・空配列 `[]`・要素ありを厳密区別［`AUD-145`］、`source_index=null`＋`raw_object_json` は `add_preserved_sub_icon` で外側・内側未知属性を保持）を適用し、`AUD-74` 同時削除整合と読取専用隔離を検証した上で確定 |
-| **4. 保存後 `rebuild_draft`** | `EditSnapshot` の可変長 `memories` と新 `VerifiedBaseline` を **`origin_uid`（UI 用 `memory_uid` ではない）かつ `(is_placeholder, id)` 一致** で照合（`AUD-139`）し、削除/置換後 Undo・`6↔7` 往復・通常→空白→別 ID 再作成（旧未知属性非混入・Undo 時元未知属性復元）を `Arc` 共有メタデータで再構築（`AUD-143`） | `EditSnapshot` の `voice`（`voice_empty_kind` 含む）・`sub_icons`（`has_sub_icons_key` による `[]` 対欠落の厳密保持、script-safe `raw_object_json` とラベル同期）と一時識別子（`sub_icon_uid`）を新 `VerifiedBaseline` に整合させて再構築（`AUD-140`/`141`/`144`/`145`） |
+| **1. 読取（export / parse）** | `memories.count=0..=15` および `memory.{idx}.{source_index,placeholder,id,title,summary,location,intent,outcome,tags.count,tag.*}` を厳格読取。`tags.count`・各 `tag.{t_idx}` は JSON 文字列符号化（`|`・空文字・順序・重複を損なわず保持）。<br>**`source_index` 規則（`AUD-142`）**: 新形式では全件に基準位置または明示的 `null`（新規・置換・再作成）を出力。**全件一括省略の旧形式のみ互換受理**（通常 ID または未使用 placeholder で決定論的推定）し、**一部省略は拒否**。UI スロット識別子（`memory_uid`）と項目出自（`origin_uid`）を分離し、placeholder 変換・再作成時は `source_index = null`・新規 `origin_uid` を割り当てて旧項目の未知属性誤転用を防止（`AUD-139`）。<br>**思い出未知属性・HTML 属性保持（`AUD-143`/`147`）**: `source_index=null` の削除/置換復元対象は script-safe 再符号化済み `memory.{idx}.raw_object_json` を保持し（上限 `256 KiB`、超過時は保持せず `RawJsonSizeExceeded`）、`src_idx=null` または基準が `html_li_span=None`（6↔7 境界横断後）の通常思い出は `memory.{idx}.tag_encoding=pipe\|json`・`extra_attrs.count`（上限 `32`）・`extra_attr.{k}.{name,value}` を出力（生 HTML は絶対に保存・挿入せず、再出力時は全属性値を HTML 属性エスケープ）。履歴内は `Arc` 共有で重複コピーを抑制 | 任意セクションとして `voice.state=absent\|empty\|present`（`empty` 時は **`voice.empty_kind=null\|empty_string`** を出力し `null` と `""` とキー欠落を区別［`AUD-140`］、`present` 時のみ `voice.id=<json_str>`）。<br>追加アイコンは `sub_icons.present=true\|false`＋`sub_icons.count=0..=8`＋`sub_icon.{idx}.{source_index,label,data_uri}`（実装キー名は `data_uri`）。**`sub_icons.present=true`＋`sub_icons.count=0` で既存空配列 `"subIcons": []` を、`sub_icons.present=false`＋`count=0` でキー欠落（明示全削除含む）を厳密に区別（`AUD-145`）**。`sub_icons.present=true`（`count > 0`）では全件に明示的な `source_index`（基準位置または明示的 `null`）を必須とし、**省略は一部・全部とも拒否**（`AUD-142`）。`source_index=null` かつ削除済み/保存済み元の未知属性を保持する項目では script-safe 再符号化済み **`sub_icon.{idx}.raw_object_json=<json_str>`** を出力（`AUD-141`/`144`）。**既存項目（`source_index=Some`）が読込受理済みの旧仕様ラベル（空白・絵文字 11 文字等、`chars().count() <= 20`）へ履歴復元される場合のみ `sub_icon.{idx}.legacy_label_restore=true` を出力（`AUD-146`、非永続 `sub_icon_uid`・`restorable_legacy_label`・`memory_uid`・`origin_uid` は HTML/JSON/`SSSE-DRAFT-2` へ出さない）** |
+| **2. 検証（validate・割当前上限検査・参照整合性）** | 既存 `AUD-86` の割当前検査を維持し、`memories.count <= 15` かつ `<= kv.len()`、`tags.count <= kv.len()`、`extra_attrs.count <= 32` かつ `<= kv.len()`、欠落・重複・不正値・範囲外・未知キー・非空 placeholder を全件原子的に拒否（検査の単純削除は禁止）。<br>**参照整合性・安全検証（`AUD-142`/`143`/`147`）**: `source_index` が基準位置を指す場合、`(is_placeholder, id)` 一致必須・`raw_object_json` 併載拒否・基準に `html_li_span` がある場合の `tag_encoding`/`extra_attrs` 併載拒否。`source_index=null` の `raw_object_json` は `256 KiB` 上限・`<`/`>`/`&` 生文字拒否・重複 JSON キー拒否・非オブジェクト拒否・`MemoryRecord` 一致必須。`extra_attrs` は属性名 `[A-Za-z][A-Za-z0-9_:-]*`（`<= 128` B）・`on*`/`srcdoc`/`href`/`src`/`action`/`formaction`/`xlink:href`/既知 `data-memory-*`/重複名拒否・値 `<= 8 KiB`。**`memory_preservation_report` が `Unpreservable`（33 件超・値 8193 B 超・名 129 B 超・危険/予約/重複 HTML 属性・JSON `262,145 B` 超・不正 JSON）と判定した基準項目は、`memory_html_preservation` が `None` を返し（黙示的切捨てなし）、`remove_memory`・`replace_memory_with_placeholder`・HTML→JSON 境界移動（間接押し出し含む）を変異前に拒否する（`AUD-147`）** | `sub_icons.count <= 8` かつ `<= kv.len()`、重複キー・不正値・`voice.state` と `voice.id`/`voice.empty_kind` 矛盾・未知キーを原子的に拒否。旧形式（`voice.*`/`sub_icons.*` 一括省略＝基準継承）と明示的な空/全削除（`memories.count=0`、`voice.state=absent`、`voice.state=empty`、`sub_icons.present=false`、`sub_icons.present=true`＋`count=0`）を明確に区別。旧 `voice.state=empty` で `voice.empty_kind` が省略された場合は基準自体が `Empty` のときのみ受理。<br>**既存復元と新規入力の区別（`AUD-144`/`146`）**: 新規・編集入力の `20 UTF-16`・空白拒否は維持。読込受理済みの既存データおよび `raw_object_json` 付き変更なし復元（`chars().count() <= 20`・script-safe・重複キーなし・有効 `mime`/`dataUri`・`label`/`data_uri` 一致検証通過）に加え、`source_index=Some`＋`legacy_label_restore=true`（`false`/不正値・`source_index=null`・21 文字以上は拒否）のみ `validate_loadable_sub_icon_label` で旧仕様ラベルを復元する（`<`/`>`/`&` を含む既存値は `sanitize_json_object_for_script` で `\u003c`/`\u003e`/`\u0026` へ安全に再符号化） |
+| **3. 適用（apply・部分適用禁止・出力意味一致検査）** | 一時 `CharacterSheetDraft` 上で追加・削除・空白保持枠変換・6↔7 横断並替・5 項目・タグ（ADR 0012 パイプ区切り／JSON 配列両対応）・`add_preserved_memory` / `set_memory_html_preservation` を再構成。`AUD-147` の保持制限項目を削除しようとする不正復旧 payload は `draft.remove_memory` により適用前に拒否される。`AUD-142` として、**`draft` 変更有無にかかわらず `render_and_verify()` 後の再読込結果（未変更時は基準）が `staged_semantic`（`memories`・`voice_state`・`voice_empty_kind`・`has_sub_icons_key`・`sub_icons`）と完全一致することを確定前に検証**し、失敗時は既存状態不変 | 一時 `CharacterSheetDraft` 上で `voice_id`（`restore_empty_voice_id` で `null`/`""` 厳密復元）と `sub_icons`（`SubIconsEdit::{RemoveKey, EmptyArray, Items}` でキー欠落・空配列 `[]`・要素ありを厳密区別［`AUD-145`］、`source_index=null`＋`raw_object_json` は `add_preserved_sub_icon`、`legacy_label_restore=true` は `restore_sub_icon_label` で外側・内側未知属性と `sub_icon_uid` を保持）を適用し、`AUD-74` 同時削除整合と読取専用隔離を検証した上で確定 |
+| **4. 保存後 `rebuild_draft`** | `EditSnapshot` の可変長 `memories` と新 `VerifiedBaseline` を **`origin_uid`（UI 用 `memory_uid` ではない）かつ `(is_placeholder, id)` 一致** で照合（`AUD-139`）し、削除/置換後 Undo・`6↔7` 往復・通常→空白→別 ID 再作成（旧未知属性非混入・Undo 時元未知属性復元）を `Arc` 共有メタデータで再構築（`AUD-143`） | `EditSnapshot` の `voice`（`voice_empty_kind` 含む）・`sub_icons`（`has_sub_icons_key` による `[]` 対欠落の厳密保持、script-safe `raw_object_json`・ラベル同期、`restorable_legacy_label` 維持［`AUD-146`］）と一時識別子（`sub_icon_uid`）を新 `VerifiedBaseline` に整合させて再構築（`AUD-140`/`141`/`144`〜`146`） |
 
-**前後方互換契約（`R4-G4a` 実装済み・`AUD-139`〜`142` 独立再監査待ち）**:
-- **新実装が旧 `SSSE-DRAFT-2` を読む場合**: `voice.*` / `sub_icons.*` キーが一括省略なら **基準（`VerifiedBaseline`）の値を継承**し、明示的な空・全削除とは混同しない。`memory.*.source_index` が全件一括省略された旧 payload は通常 ID／未使用 placeholder で決定論的に照合する（一部省略は拒否）。`voice.state=empty` で `voice.empty_kind` が省略された旧 payload は基準自体が `Empty` のときのみ受理する。
-- **旧実装が新 `SSSE-DRAFT-2` を読む場合**: `memories.count` の基準件数不一致、または未知キー（`voice.*` / `sub_icons.*` / `memory.*.source_index`）の検出により **部分適用せず安全に拒否**（fail-closed）される。
+**前後方互換契約（`R4-G4a` 実装済み・`AUD-146`/`147` 独立再監査待ち）**:
+- **新実装が旧 `SSSE-DRAFT-2` を読む場合**: `voice.*` / `sub_icons.*` キーが一括省略なら **基準（`VerifiedBaseline`）の値を継承**し、明示的な空・全削除とは混同しない。`memory.*.source_index` が全件一括省略された旧 payload は通常 ID／未使用 placeholder で決定論的に照合する（一部省略は拒否）。`voice.state=empty` で `voice.empty_kind` が省略された旧 payload は基準自体が `Empty` のときのみ受理する。`sub_icon.{idx}.legacy_label_restore` が省略された旧 payload は新規入力検証を適用し、無断で空白/20 UTF-16 超ラベルを受理しない。
+- **旧実装が新 `SSSE-DRAFT-2` を読む場合**: `memories.count` の基準件数不一致、または未知キー（`voice.*` / `sub_icons.*` / `memory.*.source_index` / `sub_icon.*.legacy_label_restore`）の検出により **部分適用せず安全に拒否**（fail-closed）される。
+
+---
+
+### 2.4 `R4-G4b`（Tab 5 思い出編集 GUI）詳細設計 — 画面構成・視認性・操作配置
+
+> **設計のみ（製品コード実装は未承認・未着手）**: 本節および §2.5・§2.6 は、`R4-G4b` 着手承認後すぐに実装へ移れる詳細設計である。
+
+#### 旧 Python v2.3.0（`memory_editor_widget.py`）の課題と GPUI Kit v3 改善方針
+
+| 観点 | 旧 Python v2.3.0 の課題 | GPUI Kit v3 設計（`gpui-kit-design-guides` 準拠） |
+|---|---|---|
+| 一覧ボタン密度 | 左ペイン下部に 7 ボタン（追加・補充・上へ・下へ／変換・置換・削除）を 2 行横並びで詰めており、狭幅で文字切れしやすい | 主操作行（`通常思い出を追加`・`空白枠を補充`）と順序・種別操作行（`上へ`・`下へ`・`通常へ変換`・`空白枠へ置換`）および破壊的操作（`一覧から削除`、danger variant）を明確に分離し、余白・ボタンラベル幅を確保 |
+| 件数・境界の視認性 | 現在件数／上限 15 件や「1〜6 番目が HTML 表示・7〜15 番目が JSON のみ」が画面上で見えない | 左ペイン上部に件数表示（`現在 N / 15 件`）と補足（`1〜6: HTML表示 / 7〜15: JSONのみ`）を配置し、各行に `[表示枠]`・`[JSONのみ]` バッジを付与 |
+| 保持制限の可視化 | 未知 HTML/JSON 上限超過の可視化なし | `Session::memory_preservation_report(pos)` が `Unpreservable` の行に `[復元制限]` バッジを付与し、詳細上部に日本語理由と制限範囲（削除・置換・6→7 移動のみ制限）を表示 |
+| タグ編集 UX | 追加・編集ごとにモーダル `QInputDialog` を開き、連続編集・順序確認が分断される | タグ一覧（直接子フラット行＋空文字 `（空文字）` 表示）＋インライン `Input`＋`タグ追加`・`更新`・`削除`・`上へ`・`下へ` ボタンで構成し、モーダルを排除 |
+| 色・余白・操作子 | Qt スタイルシート依存 | `cx.theme()` セマンティックトークン・rem ベース余白のみ使用（生 hex/`rgb` 禁止）。コマンドは全て `Button`、矢印カーソル、Light/Dark/HC の 3 テーマ対応 |
+
+#### 画面構成案（2 ペイン マスター・ディテール）
+
+```text
++--------------------------------------------------------------------------------+
+| [Tab 5: 思い出]  現在 N / 15 件（1〜6: HTML表示 / 7〜15: JSONのみ）  [未反映あり] |
++---------------------------------+----------------------------------------------+
+| 左ペイン（min 280px, max 360px） | 右ペイン（flex-1, min 420px, 独立スクロール） |
+| ┌─────────────────────────────┐ | [読取専用理由 / 復元制限 / 空白枠案内バナー] |
+| │ 1. 記憶A   [表示枠][未反映] │ |                                              |
+| │ 2. 記憶B   [表示枠][復元制限]│ | タイトル   [Input (単一行)        ] 12/1000 |
+| │ ...                         │ | 概要       [Textarea (focus_safe) ] 40/1000 |
+| │ 6. ［空白保持枠］ [表示枠]  │ | 場所       [Textarea (focus_safe) ]  6/1000 |
+| │ 7. 記憶G   [JSONのみ]       │ | 意図       [Textarea (focus_safe) ] 10/1000 |
+| └─────────────────────────────┘ | 結果       [Textarea (focus_safe) ] 18/1000 |
+|  (ScrollHandle 直下フラット行)  |                                              |
+|                                 | タグ（順序・重複・空文字を保持）             |
+| [通常思い出を追加] [空白枠補充] | [タグ入力 Input     ] [追加] [更新] [削除]   |
+| [上へ] [下へ] [変換] [空白置換] | ┌──────────────────────────────────────────┐ |
+| [一覧から削除] (確認ダイアログ) | │ 1. t1   2. （空文字）   3. t1            │ |
+|                                 | └──────────────────────────────────────────┘ |
+|                                 | [タグを上へ] [タグを下へ]                    |
+|                                 |                      [未反映を破棄] [反映]   |
++---------------------------------+----------------------------------------------+
+```
+
+- **スクロール領域（`AUD-118` 準拠）**: 左一覧（`memory_list_scroll`）、右詳細フォーム、タグ一覧（`memory_tag_scroll`）を独立させ、各 `track_scroll()` 直下に `.flex_shrink_0()` の行を直接配置する。`ElementId` は一覧インデックスではなく非永続 `memory_uid` を用いる。
+- **狭幅・長文・フォーカス**: 幅 `<720px` では縦積みフォールバックとし、`タイトル`（`Input`）・`概要/場所/意図/結果`（`focus_safe_textarea`）に等幅数字カウンタ（`0 / 1000`、超過時は警告色表示のみで入力や保存を黙って削らない）を付ける。`Tab`/`Shift+Tab` は「一覧 → 一覧操作 → 5 項目 → タグ入力/操作/一覧 → 反映/破棄」の順に巡回する。
+- **削除・置換確認コピー**: オブジェクトと動詞を明示する（例: `「{title}」を一覧から削除しますか？` / ボタン `削除`・`キャンセル`）。`Esc` で最前面ダイアログを閉じ、トリガーボタンへフォーカスを戻す。
+
+### 2.5 `R4-G4b` 状態管理設計（`g4b_memories.rs` / `g4b_memories_view.rs`）
+
+- **`memory_uid` キー付き未反映バッファと `origin_uid` 分離**: GUI 側 `MemoryTabState` は `uncommitted_drafts: BTreeMap<u64, MemoryDetailDraft>`（5 項目＋タグ配列の未反映値）を非永続 **`memory_uid`** で保持し、`Session` 内部の `origin_uid`（未知属性の出自追跡・`AUD-139`）と責務分離する。どちらの識別子も HTML・JSON・`SSSE-DRAFT-2` へ絶対に出力しない。
+- **選択変更・並替・削除・他タブ編集・比較別窓同期での入力保持（`AUD-119` 踏襲）**: `SessionGeneration` 変化のみで全バッファを消去しない。反映時は対象 `memory_uid` のみ削除し、他思い出の未反映入力を保持する。未反映入力がある思い出の削除・空白枠置換・変換は明示的に確認／保留する。
+- **IME 変換保護（`AUD-123` 踏襲）**: `Input`/`Textarea` のマウント可否は構造的編集可否のみで決定し、変換中の再描画で入力欄を絶対に外さない。`is_composing()` 中はタブ切替・ファイル切替・終了・削除・並替・Undo/Redo・変換確定 `Enter` による誤反映を抑止する。
+- **Undo/Redo 後の選択位置とフォーカス**: Undo/Redo 前後の `memory_uid` を照合し、同じ思い出が残存していれば選択を維持する。削除等で消えた場合は `min(old_row, new_len - 1)`（0 件時は `None`）へ丸め、フォーカスを一覧コンテナへ戻す（IME 変換中の強制フォーカス移動は行わない）。
+- **終了・切替・出力ガード（`AUD-120` 踏襲）**: `has_uncommitted_gui_drafts()` を `Tab 5` 未反映バッファにも拡張し、`Session::dirty()` と明確に区別して未反映時の終了・別シート読込・タブ離脱・保存（または確認）を保護する。
+- **`AUD-147` 復元制限項目の扱い**: `Session::memory_preservation_report(pos)` が `Unpreservable { issues }` を返す思い出では、`一覧から削除`・`空白保持枠へ置換`・HTML 枠（1〜6）から JSON のみ枠（7〜15）へ押し出す移動（直接・間接とも）を無効化し、理由（`issues` 要約）を日本語ツールチップおよび詳細バナーへ常時表示する。無関係な思い出や他タブ、および同一 `0..6` 内の並替は制限しない。重複予約属性（`data-memory-title` 同値重複等）で保存時にレンダリング失敗した場合は未保存編集を保持したまま失敗理由を表示する。
+- **`AUD-146` / `AUD-147` の影響範囲**: `AUD-146` は主に `R4-G4c`（Tab 6 追加アイコン GUI）の既存旧仕様ラベル表示・Undo/復旧に影響し（編集開始時の新規入力検証は 20 UTF-16・非空白を維持）、`AUD-147` は `R4-G4b`（Tab 5 思い出 GUI）の行バッジ・ボタン制御・理由表示へ直接影響する。
+
+### 2.6 `R4-G4b` 試験設計（自動試験・ローカル実窓試験・開発者実機試験の責務分離）
+
+| 検証項目 | CI 自動試験（headless / `sheet-core`・`sheet-app`・状態モデル） | ローカル Windows 実窓試験（`--ignored`） | 開発者実機確認（手動 QA） | 合格基準 |
+|---|---|---|---|---|
+| 件数境界（0 / 1 / 6 / 7 / 15 件・16 件目拒否） | 状態モデル・`Session` で全境界・拒否時不変性を検証 | 0→15 件スクロール・16 件目ボタン無効化とツールチップ確認 | 一覧視認性・件数表示確認 | 全境界一致・拒否時 `generation`/`dirty` 不変 |
+| 空白保持枠の変換・置換・追加・削除・並替 | `memory_uid` 追従・確認フロー・`Alt+Up`/`Down`・6↔7 境界検証 | 実ボタン・実キー（`Alt+Up`/`Down`・`Delete`・`Esc`）操作確認 | 確認ダイアログの誤操作防止確認 | 意図しない破棄 0 件・原本バイト保持 |
+| 同一位置再作成（`origin_uid` 分離） | `AUD-139` 回帰＋未反映バッファの非混入検証 | 再作成後の詳細表示・Undo/Redo 同期確認 | — | 旧未知属性混入 0 件・表示一致 |
+| タグ（順序・重複・空文字・特殊文字 `<>&"|`） | 追加・更新・削除・上下並替・ADR 0012 パイプ保持検証 | インライン入力の連続操作・空文字 `（空文字）` 表示確認 | 特殊文字の見え方確認 | 順序/重複/空文字完全保持・生 HTML 混入 0 |
+| 長文入力（1,000 文字超・複数行・スクロール） | カウンタ値・未切り捨て保存往復検証 | 詳細ペインと一覧の独立スクロール追従確認 | 折り返し・カーソル視認性確認 | 入力欠落 0・スクロール競合なし |
+| IME 変換保護 | `is_composing()` 中の操作抑止・状態不変検証 | 入力欄アンマウントなし（`AUD-123` 準拠）・誤確定抑止 | **物理日本語 IME（変換/確定/取消）** | 変換中消失・誤反映 0 |
+| キーボードのみ操作 | キー割当・フォーカススコープ登録検査 | `Tab`/`Shift+Tab`/`Up`/`Down`/`Alt+Up`/`Alt+Down`/`Esc` 通貫 | 操作迷い・フォーカス枠視認性 | マウスなしで主要操作完了 |
+| DPI（100% / 150% / 200%）・テーマ（Light / Dark / HC） | 3 テーマのトークン適用・生 hex 未使用検査 | 規定サイズ・狭幅描画の境界・クリップ確認 | **実機 100/150/200%・3 テーマ目視** | 文字切れ・コントラスト不足 0 |
+| 未保存・未反映入力保護 | `has_uncommitted_gui_drafts()`・終了/切替/出力ガード | `×`/`Alt+F4`・ファイル切替・他タブ切替のキャンセル保持 | — | 暗黙破棄 0 件 |
+| 読取専用・`AUD-147` 制限項目 | 読取専用隔離＋制限 6 種（33 件/8193 B/129 B/256 KiB 超/危険/重複）のボタン制御モデル | `[復元制限]` 表示・無効理由・無関係操作可能の確認 | 案内文言の分かりやすさ | 黙示欠落 0・他区画操作阻害 0 |
+| 既存タブとの連続操作 | Tab 1〜5 連続編集・保存・再読込・`SSSE-DRAFT-2` 往復 | タブ切替時の未反映保持・フォーカス復帰確認 | 実運用通し手順 | 既存全必須回帰維持 |
 
 ---
 
@@ -98,11 +169,11 @@
 
 `R4-G3` で実証済みの 4 分割・TDD・必須試験登録方式を継承する。
 
-1. **`R4-G4a`（ローカル実装・検証済み、`7de1fa7`＋`b03b124`＋`AUD-139`〜`142` 合格済み `b1e6834`＋`AUD-143`〜`145` 是正 `90edc02`、CI・GPT 独立再監査待ち・正式合格保留維持）**: 非 GUI 編集基盤のみ
-   - `sheet-core`: `add_placeholder_memory` / `fill_placeholder_memories` / `add_preserved_memory` / `set_memory_html_preservation` / `add_sub_icon` / `add_preserved_sub_icon` / `restore_empty_voice_id` / `restore_empty_sub_icons_array` / `VoiceEmptyKind` / `MemoryHtmlPreservation` / `sanitize_json_object_for_script` / `validate_raw_memory_object_json` / `validate_memory_html_preservation` / `validate_raw_sub_icon_object_json`（`AUD-112` 不変性維持、未使用 `encode_sub_icons_json`/`build_new_memory_li` 除去）と単体試験 `g4a_01`。
-   - `sheet-app`: `session_g4a.rs`＋`session.rs` 配線（思い出/ボイス/追加アイコン全コマンド、非永続 `memory_uid`/`origin_uid`/`sub_icon_uid`、`Arc` 共有メタデータ、4 段階 `SSSE-DRAFT-2`、`rebuild_draft`、`AUD-74`/`75` 同時削除・未知キー保持・読取専用隔離）、必須試験 `R4-G4A` **12 件**（`g4a_01`〜`05`＋`aud_139`〜`145`）登録・自己試験 **106/106**。
+1. **`R4-G4a`（条件付き合格・`AUD-146`/`147` ローカル是正・検証済み、CI・GPT 独立再監査待ち・自己正式合格判定なし）**: 非 GUI 編集基盤のみ
+   - `sheet-core`: `add_placeholder_memory` / `fill_placeholder_memories` / `add_preserved_memory` / `set_memory_html_preservation` / `add_sub_icon` / `add_preserved_sub_icon` / `restore_empty_voice_id` / `restore_empty_sub_icons_array` / `restore_sub_icon_label` / `validate_loadable_sub_icon_label` / `VoiceEmptyKind` / `MemoryHtmlPreservation` / `MemoryPreservationReport` / `MemoryPreservationIssue` / `sanitize_json_object_for_script` / `validate_raw_memory_object_json` / `validate_memory_html_preservation` / `validate_raw_sub_icon_object_json`（`AUD-112` 不変性維持、破壊的編集・6↔7 境界移動の保持制限ガード［`AUD-147`］）と単体試験 `g4a_01`。
+   - `sheet-app`: `session_g4a.rs`＋`session.rs` 配線（思い出/ボイス/追加アイコン全コマンド、`memory_preservation_report`、非永続 `memory_uid`/`origin_uid`/`sub_icon_uid`/`restorable_legacy_label`、`Arc` 共有メタデータ、4 段階 `SSSE-DRAFT-2`、`rebuild_draft`、`AUD-74`/`75` 同時削除・未知キー保持・読取専用隔離）、必須試験 `R4-G4A` **14 件**（`g4a_01`〜`05`＋`aud_139`〜`147`）登録・自己試験 **108/108**。
    - 完了条件: push 後 CI・GPT 独立再監査合格・開発者承認（現時点で未クローズ・保留維持）。
-2. **`R4-G4b`**: Tab 5（思い出）GUI 接続・`memory_uid` 未反映保護・実窓試験。
+2. **`R4-G4b`（詳細設計・試験設計補強済み［§2.4〜§2.6］、製品実装未承認・未着手）**: Tab 5（思い出）GUI 接続・`memory_uid` 未反映保護・`AUD-147` 制限 UI・実窓試験。
 3. **`R4-G4c`**: Tab 6（ボイス・追加アイコン）GUI 接続・合成ボイス検索ダイアログ・サムネイル/用途検証・IME 保護・実窓試験。
 4. **`R4-G4d`**: Tab 1〜6 横断統合・Windows 原生保存 対 portable メモリ経路パリティ・実窓回帰・手動試験チェックリスト整備。
 
@@ -119,7 +190,7 @@
 | `T-G4-05` | 追加アイコン 正常/上限 | 0..=8 件表示・ラベル編集・並替・削除・未保存復元、9 件目拒否、20 UTF-16 境界（絵文字 2 単位）、空白のみ拒否、未知外側/内側キー保持（`AUD-75`/`AUD-141`） | `sheet-core` / `sheet-app` / `sheet-desktop` | `G4a` 非 GUI 分ローカル合格（`g4a_01`/`g4a_03`/`aud_141`、`set_sub_icons(vec![])` 含む、CI/独立再監査待ち）。サムネイル GUI（`G4c`）未着手 |
 | `T-G4-06` | 同時削除整合（`AUD-74`） | `Session` 経由で `voiceId` と最後の `subIcons` を同時削除・Undo/Redo・保存後再読込・未編集バイト一致 | `sheet-app` | `G4a` ローカル合格（`g4a_03`/`g4a_05`、CI/独立再監査待ち） |
 | `T-G4-07` | 読取専用隔離 | 思い出のみ／ボイスのみ／追加アイコンのみ読取専用時に他区画編集・復旧を妨げない | `sheet-app` / `sheet-desktop` | `G4a` 非 GUI 分ローカル合格（`g4a_01`/`g4a_05`、CI/独立再監査待ち）。GUI 分未着手 |
-| `T-G4-08` | Undo/Redo・`SSSE-DRAFT-2` 復旧・`rebuild_draft`（`AUD-135`/`139`〜`145`） | **思い出**: `0→15→0`、`6↔7` 横断、16 件拒否、空白保持枠、通常→空白→別 ID 再作成の `origin_uid` 識別と旧未知属性隔離（`AUD-139`・`f7bb7b4` 合格）、削除/置換/6↔7 横断/元ファイル欠落後の未知 JSON 属性・未知 HTML 属性・ADR 0012 パイプタグ符号化復元とセキュリティ拒否（`AUD-143`）、先頭 6 件 HTML＋JSON／7 件目以降 JSON、タグ内 `|`・空文字・順序・重複、未編集バイト保持。<br>**ボイス・追加アイコン**: `null`/`""`/キー欠落/有効 ID の区別往復（`AUD-140`・`f7bb7b4` 合格）、0〜8 件と 9 件拒否、外側/内側未知属性保持・ラベル同期（`AUD-141`・`f7bb7b4` 合格）、`&`/`<`/`>` 含む既存値・JSON エスケープ・空白/11 絵文字既存ラベルの script-safe 復元と新規入力厳格維持（`AUD-144`）、キー欠落 対 空配列 `[]` 対 1 件以上の区別往復と明示全削除分離（`AUD-145`）、同時削除（`AUD-74`）、読取専用隔離。<br>**互換/参照整合性/異常系**: 新→旧継承、旧→新安全拒否、参照整合性・不正生 JSON 原子拒否・出力意味一致検査（`AUD-142`・`f7bb7b4` 合格） | `sheet-core` / `sheet-app` | `G4a` 非 GUI 自動試験ローカル合格（`g4a_04`/`g4a_05`/`aud_139`〜`145`、`R4-G4A` **12 件**、`AUD-139`〜`142` は `f7bb7b4` 合格済み、`AUD-143`〜`145` は `90edc02` で CI/GPT 独立再監査待ち・`R4-G4a` 保留維持）。GUI 連携・実機確認は未実施 |
+| `T-G4-08` | Undo/Redo・`SSSE-DRAFT-2` 復旧・`rebuild_draft`（`AUD-135`/`139`〜`147`） | **思い出**: `0→15→0`、`6↔7` 横断、16 件拒否、空白保持枠、通常→空白→別 ID 再作成の `origin_uid` 識別と旧未知属性隔離（`AUD-139`・`f7bb7b4` 合格）、削除/置換/6↔7 横断/元ファイル欠落後の未知 JSON 属性・未知 HTML 属性・ADR 0012 パイプタグ符号化復元とセキュリティ拒否（`AUD-143`・`2033859` 合格）、31/32/33 属性・8191/8192/8193 B 値・127/128/129 B 名・`262,143/262,144/262,145 B` JSON・危険/重複属性の境界検出と破壊的編集・6↔7 移動（間接押し出し含む）の拒否（`AUD-147`）。<br>**ボイス・追加アイコン**: `null`/`""`/キー欠落/有効 ID の区別往復（`AUD-140`・`f7bb7b4` 合格）、0〜8 件と 9 件拒否、外側/内側未知属性保持・ラベル同期（`AUD-141`・`f7bb7b4` 合格）、`&`/`<`/`>` 含む既存値・JSON エスケープ・空白/11 絵文字既存ラベルの script-safe 復元と新規入力厳格維持（`AUD-144`・`2033859` 合格）、キー欠落 対 空配列 `[]` 対 1 件以上の区別往復と明示全削除分離（`AUD-145`・`2033859` 合格）、**既存旧仕様ラベル（空/空白/11 絵文字/`emoji10+a`/`喜び&驚き`/通常）のラベル変更→保存→Undo→復旧→再保存→Redo・同名同画像並替組合せ・`legacy_label_restore=true` 改ざん拒否（`AUD-146`）**、同時削除（`AUD-74`）、読取専用隔離。<br>**互換/参照整合性/異常系**: 新→旧継承、旧→新安全拒否、参照整合性・不正生 JSON 原子拒否・出力意味一致検査（`AUD-142`・`f7bb7b4` 合格） | `sheet-core` / `sheet-app` | `G4a` 非 GUI 自動試験ローカル合格（`g4a_04`/`g4a_05`/`aud_139`〜`147`、`R4-G4A` **14 件**、`AUD-139`〜`145` は当初指摘合格済み、`AUD-146`・`147` は CI/GPT 独立再監査待ち・`R4-G4a` 条件付き合格維持）。GUI 連携・実機確認は未実施 |
 | `T-G4-09` | 未反映保護・IME・閉窓 | `memory_uid` / `subIcon` 未反映入力が他タブ切替・並替・Undo で消失せず終了/切替をガード。IME 変換中の入力欄維持・誤確定抑止 | `sheet-desktop`（実窓含む） | 未実施（`G4b`/`G4c` 未承認） |
 | `T-G4-10` | キーボード・スクロール | `Alt+Up`/`Down`、ボイス候補一覧のフラット `ScrollHandle` 実境界追従（`AUD-118` 準拠）、`Esc` 閉鎖、タブ復帰フォーカス | `sheet-desktop`（実窓含む） | 未実施（`G4b`/`G4c` 未承認） |
 | `T-G4-11` | U05 非公開境界 | 公開ビルド/CI/Git 追跡対象に非公開ボイス CSV・実画像・個人パスが混入しないこと | CI / 検査スクリプト | 未実施（`G4c`/`G4d` 以降継続確認） |
@@ -132,6 +203,6 @@
 | ID | 論点 | 確定決定 |
 |---|---|---|
 | `D-G4-1` | `R4-G4a` 着手承認 | **承認済み（2027-01-01）**。`R4-G4a` 非 GUI 基盤をローカル実装・検証済み（`R4-G4b+` は引き続き個別承認が必要） |
-| `D-G4-2` | `SSSE-DRAFT-2` 復旧・`rebuild_draft` 契約（`AUD-135`/`139`〜`145`） | **承認済み・実装中（2027-01-02 更新）**。`AUD-139`〜`142` は `f7bb7b4` で是正合格済み。`AUD-143`〜`145`（思い出未知 JSON/HTML/タグ符号化・`Arc` 共有、`subIcons` 文字互換・script-safe 再符号化、`subIcons: []` 対欠落）を `90edc02` で実装・検証済み（push 後 CI・GPT 独立再監査待ち） |
+| `D-G4-2` | `SSSE-DRAFT-2` 復旧・`rebuild_draft` 契約（`AUD-135`/`139`〜`147`） | **承認済み・是正検証中（2027-01-02 更新）**。`AUD-139`〜`145` 当初指摘は是正合格済み（`2033859`）。`AUD-146`（既存旧仕様 `subIcons` ラベル変更後 Undo/復旧の `legacy_label_restore=true`）・`AUD-147`（思い出 HTML/JSON 保持上限超過・危険/重複属性の `MemoryPreservationReport` 検出と破壊的編集・6↔7 移動ガード）を `bb11883` でローカル実装・検証済み（push 後 CI・GPT 独立再監査待ち） |
 | `D-G4-3` | Tab 6 画像追加・差替の時期 | **承認済み（2027-01-01）**。`ImageCropDialog`・新規 WebP 符号化は `R4-G5` へ分離維持 |
 | `D-G4-4` | 非公開ボイス CSV（U05）の扱い | **承認済み（2027-01-01）**。開発/CI 中は合成 CSV のみ使用し、配布版の同梱有無・任意配置・権利確認は `R6` 前の個別承認 |

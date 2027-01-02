@@ -9,10 +9,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use sheet_core::{
-    CharacterSheet, CharacterSheetDraft, CoreError, DefaultSkillRecord, MemoryField, MemoryRecord,
-    PersonalityKeywordRecord, ProfileField, SkillKind, StatusField, StatusRank, SubIconInfo,
-    VoiceEmptyKind, VoiceState, load_character_sheet, patch_sub_icon_label_in_object,
-    render_and_verify,
+    CharacterSheet, CharacterSheetDraft, CoreError, DefaultSkillRecord, MemoryField,
+    MemoryPreservationReport, MemoryRecord, PersonalityKeywordRecord, ProfileField, SkillKind,
+    StatusField, StatusRank, SubIconInfo, VoiceEmptyKind, VoiceState, load_character_sheet,
+    patch_sub_icon_label_in_object, render_and_verify, validate_additional_icon_label,
 };
 
 use crate::identity::{
@@ -20,13 +20,13 @@ use crate::identity::{
 };
 use crate::ops::{SaveOps, SaveStage};
 use crate::session_g4a::{
-    MemoryHistoryMeta, MemoryReplayTarget, SubIconHistoryMeta, emit_memory_recovery_lines,
-    emit_sub_icon_recovery_lines, emit_voice_recovery_lines, parse_memory_recovery_lines,
-    parse_sub_icons_recovery_lines, parse_voice_recovery_lines, patch_memory_raw_json_field,
-    patch_memory_raw_json_tags, patch_memory_raw_json_to_match, rebuild_memories_draft,
-    rebuild_sub_icons_draft, replay_memories_into_draft, replay_sub_icons_into_draft,
-    replay_voice_into_draft, sanitize_raw_object_to_arc_str, snapshot_memory_meta,
-    snapshot_sub_icon_meta,
+    MemoryHistoryMeta, MemoryReplayTarget, SubIconHistoryMeta, SubIconReplayTarget,
+    emit_memory_recovery_lines, emit_sub_icon_recovery_lines, emit_voice_recovery_lines,
+    parse_memory_recovery_lines, parse_sub_icons_recovery_lines, parse_voice_recovery_lines,
+    patch_memory_raw_json_field, patch_memory_raw_json_tags, patch_memory_raw_json_to_match,
+    rebuild_memories_draft, rebuild_sub_icons_draft, replay_memories_into_draft,
+    replay_sub_icons_into_draft, replay_voice_into_draft, sanitize_raw_object_to_arc_str,
+    snapshot_memory_meta, snapshot_sub_icon_meta,
 };
 use crate::session_skills::{
     PendingSkillBackup, SkillHistoryMeta, SkillOpKind, emit_skill_recovery_lines,
@@ -736,6 +736,29 @@ impl Session {
         &self.current.semantic.memories
     }
 
+    /// Reports whether the memory at `pos` can be losslessly preserved across destructive edits,
+    /// 6↔7 boundary moves, and recovery/Undo (`AUD-147`). Returns `None` if `pos` is out of range.
+    pub fn memory_preservation_report(&self, pos: usize) -> Option<MemoryPreservationReport> {
+        let meta = self.current.memory_meta.get(pos)?;
+        let baseline = self.verified_baseline.sheet();
+        if let Some(si) = meta.source_index {
+            Some(baseline.memory_preservation_report(si))
+        } else if let Some(raw_obj) = meta.raw_object_json.as_deref()
+            && raw_obj.len() > sheet_core::MAX_RAW_MEMORY_OBJECT_JSON_BYTES
+        {
+            Some(MemoryPreservationReport::Unpreservable {
+                issues: vec![sheet_core::MemoryPreservationIssue::RawJsonSizeExceeded {
+                    bytes: raw_obj.len(),
+                    max: sheet_core::MAX_RAW_MEMORY_OBJECT_JSON_BYTES,
+                }],
+            })
+        } else {
+            Some(MemoryPreservationReport::Preservable(
+                meta.html_preservation.as_deref().cloned(),
+            ))
+        }
+    }
+
     pub fn voice_state(&self) -> &VoiceState {
         &self.current.semantic.voice
     }
@@ -1148,14 +1171,21 @@ impl Session {
             replay_sub_icons_into_draft(
                 baseline,
                 &mut draft,
-                parsed.has_key,
-                &parsed.icons,
-                &parsed.sources,
-                &parsed.raw_objects,
+                &SubIconReplayTarget {
+                    has_key: parsed.has_key,
+                    icons: &parsed.icons,
+                    sources: &parsed.sources,
+                    raw_objects: &parsed.raw_objects,
+                    legacy_label_restores: &parsed.legacy_label_restores,
+                },
             )?;
             staged_semantic.has_sub_icons_key = parsed.has_key;
             staged_semantic.sub_icons = parsed.icons;
-            Some((parsed.sources, parsed.raw_objects))
+            Some((
+                parsed.sources,
+                parsed.raw_objects,
+                parsed.legacy_label_restores,
+            ))
         } else {
             None
         };
@@ -1278,7 +1308,7 @@ impl Session {
         self.next_memory_origin_uid = next_origin_uid;
 
         let staged_sub_icon_meta: Vec<SubIconHistoryMeta> = match staged_sub_icon_info {
-            Some((sources, raw_objects)) => {
+            Some((sources, raw_objects, legacy_restores)) => {
                 let mut next_icon_uid = self.next_sub_icon_uid;
                 let mut alloc_icon_uid = || {
                     let u = next_icon_uid;
@@ -1288,8 +1318,9 @@ impl Session {
                 let meta = sources
                     .into_iter()
                     .zip(raw_objects)
+                    .zip(legacy_restores)
                     .enumerate()
-                    .map(|(idx, (src, parsed_raw))| {
+                    .map(|(idx, ((src, parsed_raw), legacy_restore))| {
                         let uid = match src.and_then(|si| self.baseline_sub_icon_uids.get(si)) {
                             Some(&u) => u,
                             None => alloc_icon_uid(),
@@ -1312,10 +1343,21 @@ impl Session {
                         } else {
                             parsed_raw
                         };
+                        let restorable_legacy_label = if legacy_restore {
+                            Some(Arc::from(staged_semantic.sub_icons[idx].label.as_str()))
+                        } else {
+                            src.and_then(|si| baseline.sub_icons().get(si))
+                                .and_then(|icon| {
+                                    validate_additional_icon_label(&icon.label)
+                                        .is_err()
+                                        .then(|| Arc::from(icon.label.as_str()))
+                                })
+                        };
                         SubIconHistoryMeta {
                             source_index: src,
                             sub_icon_uid: uid,
                             raw_object_json,
+                            restorable_legacy_label,
                         }
                     })
                     .collect();
@@ -2256,10 +2298,14 @@ impl Session {
                 let raw_object_json = baseline
                     .sub_icon_raw_object_json(src_idx)
                     .and_then(sanitize_raw_object_to_arc_str);
+                let restorable_legacy_label = validate_additional_icon_label(&icon.label)
+                    .is_err()
+                    .then(|| Arc::from(icon.label.as_str()));
                 next_meta.push(SubIconHistoryMeta {
                     source_index: Some(src_idx),
                     sub_icon_uid: uid,
                     raw_object_json,
+                    restorable_legacy_label,
                 });
             } else {
                 let uid = alloc_icon_uid();
@@ -2267,6 +2313,7 @@ impl Session {
                     source_index: None,
                     sub_icon_uid: uid,
                     raw_object_json: None,
+                    restorable_legacy_label: None,
                 });
             }
         }
@@ -2291,6 +2338,7 @@ impl Session {
             source_index: None,
             sub_icon_uid,
             raw_object_json: None,
+            restorable_legacy_label: None,
         });
         self.commit_edit(next);
         Ok(pos)

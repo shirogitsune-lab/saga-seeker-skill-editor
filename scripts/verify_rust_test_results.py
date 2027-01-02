@@ -222,6 +222,8 @@ REQUIRED_TESTS: dict[str, tuple[str, ...]] = {
         "aud_143_deleted_and_saved_memory_preserves_unknown_json_html_and_tag_encoding",
         "aud_144_sub_icon_character_compatibility_and_script_safe_preservation",
         "aud_145_empty_sub_icons_array_vs_absent_key_roundtrip",
+        "aud_146_sub_icon_legacy_label_edit_save_undo_recovery_and_parity",
+        "aud_147_memory_html_and_json_preservation_bounds_and_loss_prevention",
     ),
 }
 
@@ -564,6 +566,8 @@ def run_self_test() -> int:
         ("aud_143_deleted_and_saved_memory_preserves_unknown_json_html_and_tag_encoding", "R4-G4A"),
         ("aud_144_sub_icon_character_compatibility_and_script_safe_preservation", "R4-G4A"),
         ("aud_145_empty_sub_icons_array_vs_absent_key_roundtrip", "R4-G4A"),
+        ("aud_146_sub_icon_legacy_label_edit_save_undo_recovery_and_parity", "R4-G4A"),
+        ("aud_147_memory_html_and_json_preservation_bounds_and_loss_prevention", "R4-G4A"),
     ):
         missing_case = [f"test {n} ... ok" for n in required_all if needle not in n] + doctest_lines
         missing_case.append(f"test result: ok. {len(missing_case)} passed; 0 failed; 0 ignored;")
@@ -572,7 +576,7 @@ def run_self_test() -> int:
             print(f"SELF_TEST_FAILED(missing {needle} not detected): {errs_c}", file=sys.stderr)
             return 1
 
-    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (106/106 cases passed)")
+    print("VERIFY_RUST_TEST_RESULTS_SELFTEST_OK (108/108 cases passed)")
     return 0
 
 

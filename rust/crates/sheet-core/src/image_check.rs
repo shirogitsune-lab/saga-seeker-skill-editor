@@ -461,6 +461,20 @@ pub fn validate_additional_icon_label(label: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
+/// Validates an existing loadable additional icon label during lossless history/recovery
+/// restoration (`AUD-146`), matching `diagnose_sub_icons` (`chars().count() <= 20`).
+///
+/// New or edited user inputs must continue to use [`validate_additional_icon_label`].
+pub fn validate_loadable_sub_icon_label(label: &str) -> Result<(), CoreError> {
+    let char_count = label.chars().count();
+    if char_count > 20 {
+        return Err(CoreError::InvalidEdit(format!(
+            "loadable additional icon label exceeds 20 Unicode scalar values ({char_count})"
+        )));
+    }
+    Ok(())
+}
+
 /// Computes the centered maximum square crop for oriented image dimensions.
 pub fn center_square_crop(
     oriented_width: u32,

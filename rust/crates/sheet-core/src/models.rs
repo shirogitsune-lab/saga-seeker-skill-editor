@@ -381,6 +381,76 @@ pub struct MemoryHtmlPreservation {
     pub extra_attrs: Vec<(String, String)>,
 }
 
+/// Specific reason a memory entry cannot be losslessly preserved across destructive edits or
+/// recovery/Undo (`AUD-147`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MemoryPreservationIssue {
+    ExtraAttrCountExceeded { count: usize, max: usize },
+    ExtraAttrNameTooLong { name_len: usize, max: usize },
+    ExtraAttrValueTooLong { value_len: usize, max: usize },
+    UnsafeOrDisallowedHtmlAttr { name: String },
+    DuplicateHtmlAttr { name: String },
+    RawJsonSizeExceeded { bytes: usize, max: usize },
+    InvalidRawJson { reason: String },
+}
+
+impl std::fmt::Display for MemoryPreservationIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ExtraAttrCountExceeded { count, max } => {
+                write!(f, "unknown HTML attribute count ({count}) exceeds {max}")
+            }
+            Self::ExtraAttrNameTooLong { name_len, max } => {
+                write!(
+                    f,
+                    "unknown HTML attribute name length ({name_len} B) exceeds {max} B"
+                )
+            }
+            Self::ExtraAttrValueTooLong { value_len, max } => {
+                write!(
+                    f,
+                    "unknown HTML attribute value length ({value_len} B) exceeds {max} B"
+                )
+            }
+            Self::UnsafeOrDisallowedHtmlAttr { name } => {
+                write!(f, "unsafe or disallowed HTML attribute '{name}'")
+            }
+            Self::DuplicateHtmlAttr { name } => {
+                write!(f, "duplicate HTML attribute '{name}'")
+            }
+            Self::RawJsonSizeExceeded { bytes, max } => {
+                write!(f, "memory JSON object size ({bytes} B) exceeds {max} B")
+            }
+            Self::InvalidRawJson { reason } => {
+                write!(f, "invalid memory JSON object: {reason}")
+            }
+        }
+    }
+}
+
+/// Outcome of checking whether a memory entry's HTML attributes and JSON object can be losslessly
+/// preserved across delete/placeholder replacement/6↔7 moves and recovery/Undo (`AUD-147`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MemoryPreservationReport {
+    Preservable(Option<MemoryHtmlPreservation>),
+    Unpreservable {
+        issues: Vec<MemoryPreservationIssue>,
+    },
+}
+
+impl MemoryPreservationReport {
+    pub fn is_preservable(&self) -> bool {
+        matches!(self, Self::Preservable(_))
+    }
+
+    pub fn issues(&self) -> &[MemoryPreservationIssue] {
+        match self {
+            Self::Preservable(_) => &[],
+            Self::Unpreservable { issues } => issues.as_slice(),
+        }
+    }
+}
+
 /// Parsed memory entry (indices 0..6 have `html_li_span: Some(...)`; 6+ are JSON-only).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoryEntry {

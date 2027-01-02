@@ -36,8 +36,8 @@ pub use crate::image_check::{
     MAX_IMAGE_ENCODED_BYTES, MAX_IMAGE_ESTIMATED_PEAK_BYTES, MAX_IMAGE_PIXELS,
     PipelineMemoryEstimate, SquareCropRect, WEBP_OUTPUT_RESERVE_BYTES, center_square_crop,
     check_image_bounds, estimate_pipeline_peak_bytes, reject_external_url_or_svg,
-    validate_additional_icon_label, validate_image_before_decode, validate_square_crop,
-    validate_webp_data_uri,
+    validate_additional_icon_label, validate_image_before_decode, validate_loadable_sub_icon_label,
+    validate_square_crop, validate_webp_data_uri,
 };
 pub use crate::image_pipeline::{
     ConvertedWebpIcon, ICON_WEBP_QUALITY, LibwebpEncoder, WebpEncoder, convert_image_to_512_webp,
@@ -54,9 +54,10 @@ pub use crate::markdown::{
 pub use crate::models::{
     IconInfo, MAX_MEMORY_EXTRA_ATTR_NAME_BYTES, MAX_MEMORY_EXTRA_ATTR_VALUE_BYTES,
     MAX_MEMORY_EXTRA_ATTRS, MAX_RAW_MEMORY_OBJECT_JSON_BYTES, MemoryEntry, MemoryField,
-    MemoryHtmlPreservation, MemoryRecord, MemoryTagEncoding, PersonalityEntry,
-    PersonalityKeywordRecord, SkillClassification, SkillEntry, SkillKind, StatusField, StatusRank,
-    SubIconInfo, VoiceEmptyKind, VoiceState, classify_skill, next_unused_sk_id,
+    MemoryHtmlPreservation, MemoryPreservationIssue, MemoryPreservationReport, MemoryRecord,
+    MemoryTagEncoding, PersonalityEntry, PersonalityKeywordRecord, SkillClassification, SkillEntry,
+    SkillKind, StatusField, StatusRank, SubIconInfo, VoiceEmptyKind, VoiceState, classify_skill,
+    next_unused_sk_id,
 };
 pub use crate::new_sheet::{
     DEFAULT_MINIMAL_WEBP_ICON, NEW_SHEET_CSP, NEW_SHEET_FORMAT_VERSION, NewSheetInputs,

@@ -13,11 +13,12 @@ use std::sync::Arc;
 
 use sheet_core::{
     CharacterSheet, CharacterSheetDraft, CoreError, MAX_ADDITIONAL_ICONS, MAX_MEMORIES,
-    MAX_MEMORY_EXTRA_ATTRS, MemoryField, MemoryHtmlPreservation, MemoryRecord, MemoryTagEncoding,
-    SubIconInfo, VoiceEmptyKind, VoiceState, patch_memory_json_object,
-    patch_sub_icon_label_in_object, sanitize_json_object_for_script,
-    validate_additional_icon_label, validate_memory_html_preservation,
-    validate_raw_memory_object_json, validate_raw_sub_icon_object_json, validate_webp_data_uri,
+    MAX_MEMORY_EXTRA_ATTRS, MAX_RAW_MEMORY_OBJECT_JSON_BYTES, MemoryField, MemoryHtmlPreservation,
+    MemoryRecord, MemoryTagEncoding, SubIconInfo, VoiceEmptyKind, VoiceState,
+    patch_memory_json_object, patch_sub_icon_label_in_object, sanitize_json_object_for_script,
+    validate_additional_icon_label, validate_loadable_sub_icon_label,
+    validate_memory_html_preservation, validate_raw_memory_object_json,
+    validate_raw_sub_icon_object_json, validate_webp_data_uri,
 };
 
 use crate::AppError;
@@ -49,11 +50,15 @@ pub(crate) struct MemoryHistoryMeta {
 ///
 /// `raw_object_json` preserves script-safe unknown outer/inner JSON attributes across deletion,
 /// save, Undo, and recovery without requiring the original file to remain on disk (`AUD-141` / `AUD-144`).
+/// `restorable_legacy_label` remembers a loadable legacy label (blank or >20 UTF-16, `chars <= 20`)
+/// loaded from disk so post-save Undo and verified recovery can restore it without relaxing
+/// new-input validation (`AUD-146`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SubIconHistoryMeta {
     pub(crate) source_index: Option<usize>,
     pub(crate) sub_icon_uid: u64,
     pub(crate) raw_object_json: Option<Arc<str>>,
+    pub(crate) restorable_legacy_label: Option<Arc<str>>,
 }
 
 pub(crate) fn sanitize_raw_object_to_arc_str(bytes: &[u8]) -> Option<Arc<str>> {
@@ -111,7 +116,8 @@ pub(crate) fn snapshot_memory_meta(
         .map(|i| {
             let raw_object_json = sheet
                 .memory_raw_object_json(i)
-                .and_then(sanitize_raw_object_to_arc_str);
+                .and_then(sanitize_raw_object_to_arc_str)
+                .filter(|s| s.len() <= MAX_RAW_MEMORY_OBJECT_JSON_BYTES);
             let html_preservation = sheet.memory_html_preservation(i).map(Arc::new);
             MemoryHistoryMeta {
                 source_index: Some(i),
@@ -133,10 +139,16 @@ pub(crate) fn snapshot_sub_icon_meta(
             let raw_object_json = sheet
                 .sub_icon_raw_object_json(i)
                 .and_then(sanitize_raw_object_to_arc_str);
+            let restorable_legacy_label = sheet.sub_icons().get(i).and_then(|icon| {
+                validate_additional_icon_label(&icon.label)
+                    .is_err()
+                    .then(|| Arc::from(icon.label.as_str()))
+            });
             SubIconHistoryMeta {
                 source_index: Some(i),
                 sub_icon_uid: baseline_uids.get(i).copied().unwrap_or(0),
                 raw_object_json,
+                restorable_legacy_label,
             }
         })
         .collect()
@@ -285,6 +297,12 @@ pub(crate) fn emit_sub_icon_recovery_lines(
                         "sub_icon.{idx}.raw_object_json={}",
                         encode_recovery_str(raw_obj)
                     ));
+                } else if src_idx.is_some()
+                    && validate_additional_icon_label(&icon.label).is_err()
+                    && meta.and_then(|m| m.restorable_legacy_label.as_deref())
+                        == Some(icon.label.as_str())
+                {
+                    lines.push(format!("sub_icon.{idx}.legacy_label_restore=true"));
                 }
             }
         }
@@ -646,6 +664,7 @@ pub(crate) struct ParsedSubIcons {
     pub(crate) icons: Vec<SubIconInfo>,
     pub(crate) sources: Vec<Option<usize>>,
     pub(crate) raw_objects: Vec<Option<Arc<str>>>,
+    pub(crate) legacy_label_restores: Vec<bool>,
 }
 
 /// Returns `Ok(None)` when legacy payload omits `sub_icons.*` (meaning: inherit baseline).
@@ -677,6 +696,7 @@ pub(crate) fn parse_sub_icons_recovery_lines(
             icons: Vec::new(),
             sources: Vec::new(),
             raw_objects: Vec::new(),
+            legacy_label_restores: Vec::new(),
         }));
     }
     if count > MAX_ADDITIONAL_ICONS || count > kv.len() {
@@ -689,6 +709,7 @@ pub(crate) fn parse_sub_icons_recovery_lines(
     let mut icons = Vec::with_capacity(count);
     let mut sources: Vec<Option<usize>> = Vec::with_capacity(count);
     let mut raw_objects: Vec<Option<Arc<str>>> = Vec::with_capacity(count);
+    let mut legacy_label_restores: Vec<bool> = Vec::with_capacity(count);
     let mut seen_sources = HashSet::new();
 
     for idx in 0..count {
@@ -707,6 +728,24 @@ pub(crate) fn parse_sub_icons_recovery_lines(
             } else {
                 None
             };
+        let legacy_key = format!("sub_icon.{idx}.legacy_label_restore");
+        let legacy_label_restore = match kv.remove(legacy_key.as_str()) {
+            Some("true") => true,
+            Some(other) => {
+                return Err(AppError::Io(format!(
+                    "invalid recovery sub_icon.{idx}.legacy_label_restore '{other}' (only 'true' is allowed)"
+                )));
+            }
+            None => false,
+        };
+        if legacy_label_restore {
+            if src_idx.is_none() {
+                return Err(AppError::Io(format!(
+                    "recovery sub_icon.{idx}.legacy_label_restore is invalid when source_index is null"
+                )));
+            }
+            validate_loadable_sub_icon_label(&label)?;
+        }
         let mut preserved_unchanged = false;
         if let Some(si) = src_idx {
             // AUD-142: Existing reference MUST match baseline `data_uri` and MUST NOT carry `raw_object_json`.
@@ -736,12 +775,13 @@ pub(crate) fn parse_sub_icons_recovery_lines(
         let untouched_existing = src_idx.is_some_and(|si| {
             baseline.sub_icons()[si].label == label && baseline.sub_icons()[si].data_uri == data_uri
         });
-        if !untouched_existing && !preserved_unchanged {
+        if !untouched_existing && !preserved_unchanged && !legacy_label_restore {
             validate_additional_icon_label(&label)?;
         }
         icons.push(SubIconInfo { label, data_uri });
         sources.push(src_idx);
         raw_objects.push(raw_object_json);
+        legacy_label_restores.push(legacy_label_restore);
     }
 
     Ok(Some(ParsedSubIcons {
@@ -749,6 +789,7 @@ pub(crate) fn parse_sub_icons_recovery_lines(
         icons,
         sources,
         raw_objects,
+        legacy_label_restores,
     }))
 }
 
@@ -993,17 +1034,22 @@ pub(crate) fn replay_voice_into_draft(
     Ok(())
 }
 
+pub(crate) struct SubIconReplayTarget<'a> {
+    pub(crate) has_key: bool,
+    pub(crate) icons: &'a [SubIconInfo],
+    pub(crate) sources: &'a [Option<usize>],
+    pub(crate) raw_objects: &'a [Option<Arc<str>>],
+    pub(crate) legacy_label_restores: &'a [bool],
+}
+
 pub(crate) fn replay_sub_icons_into_draft(
     baseline: &CharacterSheet,
     draft: &mut CharacterSheetDraft,
-    target_has_key: bool,
-    target_icons: &[SubIconInfo],
-    target_sources: &[Option<usize>],
-    target_raw_objects: &[Option<Arc<str>>],
+    target: &SubIconReplayTarget<'_>,
 ) -> Result<(), AppError> {
     let base_icons = baseline.sub_icons();
-    for (pos, icon) in target_icons.iter().enumerate() {
-        if let Some(src_bi) = target_sources.get(pos).copied().flatten()
+    for (pos, icon) in target.icons.iter().enumerate() {
+        if let Some(src_bi) = target.sources.get(pos).copied().flatten()
             && base_icons
                 .get(src_bi)
                 .is_none_or(|b| b.data_uri != icon.data_uri)
@@ -1013,17 +1059,17 @@ pub(crate) fn replay_sub_icons_into_draft(
             ))));
         }
     }
-    let unchanged = target_has_key == baseline.has_sub_icons_key()
-        && target_icons.len() == base_icons.len()
-        && target_icons.iter().enumerate().all(|(i, icon)| {
-            target_sources.get(i).copied().flatten() == Some(i) && base_icons[i] == *icon
+    let unchanged = target.has_key == baseline.has_sub_icons_key()
+        && target.icons.len() == base_icons.len()
+        && target.icons.iter().enumerate().all(|(i, icon)| {
+            target.sources.get(i).copied().flatten() == Some(i) && base_icons[i] == *icon
         });
     if unchanged {
         // Short-circuit so a read-only subIcons section NEVER blocks recovery/Undo of other sections.
         return Ok(());
     }
 
-    if !target_has_key {
+    if !target.has_key {
         if base_icons.is_empty() {
             if baseline.has_sub_icons_key() {
                 draft.set_sub_icons(baseline, Vec::new())?;
@@ -1037,13 +1083,13 @@ pub(crate) fn replay_sub_icons_into_draft(
     }
 
     // AUD-145: Preserve explicit empty `"subIcons": []` distinct from key omission.
-    if target_icons.is_empty() {
+    if target.icons.is_empty() {
         draft.restore_empty_sub_icons_array(baseline)?;
         return Ok(());
     }
 
     // 1. Remove unreferenced baseline entries (descending) to keep unknown JSON attrs on survivors.
-    let keep: HashSet<usize> = target_sources.iter().copied().flatten().collect();
+    let keep: HashSet<usize> = target.sources.iter().copied().flatten().collect();
     let mut working: Vec<Option<usize>> = (0..base_icons.len()).map(Some).collect();
     for bi in (0..base_icons.len()).rev() {
         if !keep.contains(&bi) {
@@ -1052,8 +1098,8 @@ pub(crate) fn replay_sub_icons_into_draft(
         }
     }
 
-    // 2. Reorder kept baseline items to their relative order in `target_sources`.
-    let kept_target_order: Vec<usize> = target_sources.iter().copied().flatten().collect();
+    // 2. Reorder kept baseline items to their relative order in `target.sources`.
+    let kept_target_order: Vec<usize> = target.sources.iter().copied().flatten().collect();
     if working.len() == kept_target_order.len() && !kept_target_order.is_empty() {
         let perm: Vec<usize> = kept_target_order
             .iter()
@@ -1072,25 +1118,34 @@ pub(crate) fn replay_sub_icons_into_draft(
     }
 
     // 3. Patch labels of kept baseline items in-place (preserves all unknown JSON keys).
-    for (pos, icon) in target_icons.iter().enumerate() {
-        if let Some(src_bi) = target_sources.get(pos).copied().flatten()
+    for (pos, icon) in target.icons.iter().enumerate() {
+        if let Some(src_bi) = target.sources.get(pos).copied().flatten()
             && let Some(w_idx) = working.iter().position(|w| *w == Some(src_bi))
             && base_icons[src_bi].label != icon.label
         {
-            draft.edit_sub_icon_label(baseline, w_idx, icon.label.clone())?;
+            if target
+                .legacy_label_restores
+                .get(pos)
+                .copied()
+                .unwrap_or(false)
+            {
+                draft.restore_sub_icon_label(baseline, w_idx, icon.label.clone())?;
+            } else {
+                draft.edit_sub_icon_label(baseline, w_idx, icon.label.clone())?;
+            }
         }
     }
 
     // 4. Append new / preserved-raw entries and reorder into exact final positions.
-    let mut slot_pos: Vec<usize> = Vec::with_capacity(target_icons.len());
-    for (pos, icon) in target_icons.iter().enumerate() {
-        if let Some(src_bi) = target_sources.get(pos).copied().flatten() {
+    let mut slot_pos: Vec<usize> = Vec::with_capacity(target.icons.len());
+    for (pos, icon) in target.icons.iter().enumerate() {
+        if let Some(src_bi) = target.sources.get(pos).copied().flatten() {
             let w_idx = working
                 .iter()
                 .position(|w| *w == Some(src_bi))
                 .expect("kept icon present");
             slot_pos.push(w_idx);
-        } else if let Some(raw_obj) = target_raw_objects.get(pos).and_then(|o| o.as_deref()) {
+        } else if let Some(raw_obj) = target.raw_objects.get(pos).and_then(|o| o.as_deref()) {
             let appended = draft.add_preserved_sub_icon(
                 baseline,
                 raw_obj.as_bytes().to_vec(),
@@ -1122,6 +1177,7 @@ pub(crate) fn rebuild_sub_icons_draft(
 ) -> Result<Vec<SubIconHistoryMeta>, AppError> {
     let mut mapped_sources: Vec<Option<usize>> = Vec::with_capacity(target_icons.len());
     let mut raw_objects: Vec<Option<Arc<str>>> = Vec::with_capacity(target_icons.len());
+    let mut legacy_label_restores: Vec<bool> = Vec::with_capacity(target_icons.len());
     let mut used = HashSet::new();
     for (idx, meta) in target_meta.iter().enumerate() {
         let by_uid = if meta.sub_icon_uid != 0 {
@@ -1140,15 +1196,22 @@ pub(crate) fn rebuild_sub_icons_draft(
         }
         mapped_sources.push(by_uid);
         raw_objects.push(meta.raw_object_json.clone());
+        let is_legacy_restore = by_uid.is_some()
+            && validate_additional_icon_label(&target_icons[idx].label).is_err()
+            && meta.restorable_legacy_label.as_deref() == Some(target_icons[idx].label.as_str());
+        legacy_label_restores.push(is_legacy_restore);
     }
 
     replay_sub_icons_into_draft(
         baseline,
         draft,
-        target_has_key,
-        target_icons,
-        &mapped_sources,
-        &raw_objects,
+        &SubIconReplayTarget {
+            has_key: target_has_key,
+            icons: target_icons,
+            sources: &mapped_sources,
+            raw_objects: &raw_objects,
+            legacy_label_restores: &legacy_label_restores,
+        },
     )?;
 
     Ok(target_meta
@@ -1175,10 +1238,19 @@ pub(crate) fn rebuild_sub_icons_draft(
             } else {
                 m.raw_object_json.clone()
             };
+            let restorable_legacy_label = m.restorable_legacy_label.clone().or_else(|| {
+                si.and_then(|s| baseline.sub_icons().get(s))
+                    .and_then(|icon| {
+                        validate_additional_icon_label(&icon.label)
+                            .is_err()
+                            .then(|| Arc::from(icon.label.as_str()))
+                    })
+            });
             SubIconHistoryMeta {
                 source_index: si,
                 sub_icon_uid: m.sub_icon_uid,
                 raw_object_json,
+                restorable_legacy_label,
             }
         })
         .collect())

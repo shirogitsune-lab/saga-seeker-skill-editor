@@ -9,8 +9,9 @@ use std::path::PathBuf;
 
 use sheet_app::{ProcessSaveGate, RecoveryStore, Session, WindowsSaveOps, execute_save};
 use sheet_core::{
-    DEFAULT_MINIMAL_WEBP_ICON, MAX_ADDITIONAL_ICONS, MAX_MEMORIES, MemoryField, NewSheetInputs,
-    ProfileField, SubIconInfo, VoiceEmptyKind, VoiceState, load_character_sheet,
+    DEFAULT_MINIMAL_WEBP_ICON, MAX_ADDITIONAL_ICONS, MAX_MEMORIES, MemoryField,
+    MemoryPreservationIssue, MemoryPreservationReport, NewSheetInputs, ProfileField, SubIconInfo,
+    VoiceEmptyKind, VoiceState, load_character_sheet,
 };
 
 const SAMPLE_WEBP_URI: &str =
@@ -1912,6 +1913,689 @@ fn aud_145_empty_sub_icons_array_vs_absent_key_roundtrip() {
             );
             assert!(r2.sub_icons().is_empty());
         }
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn aud_146_sub_icon_legacy_label_edit_save_undo_recovery_and_parity() {
+    let dir = unique_temp_dir("aud-146");
+    let emoji10 = "😀".repeat(10); // 10 chars, 20 UTF-16
+    let emoji11 = "😀".repeat(11); // 11 chars, 22 UTF-16 (loadable by chars().count()<=20)
+    let emoji10_plus_a = format!("{emoji10}a"); // 11 chars, 21 UTF-16 (loadable)
+
+    let cases: [(&str, String, &str); 6] = [
+        (
+            "empty",
+            format!(
+                r#""subIcons": [{{"label":"","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_URI}"}},"meta":"M_ORIG"}}]"#
+            ),
+            "",
+        ),
+        (
+            "whitespace",
+            format!(
+                r#""subIcons": [{{"label":"   ","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_URI}"}},"meta":"M_ORIG"}}]"#
+            ),
+            "   ",
+        ),
+        (
+            "emoji11",
+            format!(
+                r#""subIcons": [{{"label":"{emoji11}","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_URI}"}},"meta":"M_ORIG"}}]"#
+            ),
+            &emoji11,
+        ),
+        (
+            "emoji10-plus-a",
+            format!(
+                r#""subIcons": [{{"label":"{emoji10_plus_a}","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_URI}"}},"meta":"M_ORIG"}}]"#
+            ),
+            &emoji10_plus_a,
+        ),
+        (
+            "amp-label",
+            format!(
+                r#""subIcons": [{{"label":"喜び&驚き","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_URI}"}},"meta":"M_ORIG"}}]"#
+            ),
+            "喜び&驚き",
+        ),
+        (
+            "normal-jp",
+            format!(
+                r#""subIcons": [{{"label":"通常ラベル","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_URI}"}},"meta":"M_ORIG"}}]"#
+            ),
+            "通常ラベル",
+        ),
+    ];
+
+    for (name, frag, expected_label) in cases {
+        let raw = sheet_with_sub_icon_fragment(Some(&frag));
+        let base_path = dir.join(format!("base-{name}.html"));
+        std::fs::write(&base_path, &raw).unwrap();
+
+        // 1. Load original sheet
+        let mut sess =
+            Session::open_file(&base_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        assert_eq!(sess.sub_icons()[0].label, expected_label, "{name}: load");
+
+        // 2. Edit label to a valid new label
+        sess.edit_sub_icon_label(0, "編集後ラベル")
+            .unwrap_or_else(|e| panic!("{name}: edit_sub_icon_label failed: {e}"));
+        assert_eq!(sess.sub_icons()[0].label, "編集後ラベル");
+
+        // 3. Save (save1)
+        let save1 = dir.join(format!("save1-{name}.html"));
+        let b1 = save_to(&mut sess, &save1);
+        assert_eq!(
+            load_character_sheet(b1.clone()).unwrap().sub_icons()[0].label,
+            "編集後ラベル"
+        );
+
+        // 4. Undo to restore original label
+        let undo_res = sess.undo();
+        assert!(
+            matches!(undo_res, Ok(true)),
+            "{name}: undo after label edit must restore original label (got {undo_res:?})"
+        );
+        assert_eq!(
+            sess.sub_icons()[0].label,
+            expected_label,
+            "{name}: restored label after undo"
+        );
+        assert_eq!(
+            sess.sub_icons()[0].data_uri,
+            SAMPLE_WEBP_URI,
+            "{name}: restored data_uri after undo"
+        );
+
+        // 5. Export recovery checkpoint
+        let cp = sess.export_recovery_payload();
+
+        // 6. Recover onto save1 fresh
+        let mut rec =
+            Session::open_bytes(format!("save1-{name}.html"), b1, ProcessSaveGate::new()).unwrap();
+        rec.apply_recovery_payload(&cp)
+            .unwrap_or_else(|e| panic!("{name}: recovery onto save1 failed: {e}"));
+        assert_eq!(
+            rec.sub_icons()[0].label,
+            expected_label,
+            "{name}: recovered label"
+        );
+        assert_eq!(rec.sub_icons()[0].data_uri, SAMPLE_WEBP_URI);
+
+        // 7. Re-save & reload (both original session and recovered session)
+        let b2 = save_to(&mut sess, &dir.join(format!("save2-{name}.html")));
+        let r2 = load_character_sheet(b2.clone()).unwrap();
+        assert_eq!(
+            r2.sub_icons()[0].label,
+            expected_label,
+            "{name}: save2 label"
+        );
+        assert_eq!(r2.sub_icons()[0].data_uri, SAMPLE_WEBP_URI);
+        let txt2 = String::from_utf8(b2).unwrap();
+        assert!(
+            txt2.contains(r#""meta":"M_ORIG""#),
+            "{name}: save2 must preserve unknown meta M_ORIG"
+        );
+        let s_start = txt2.find("<script id=\"character-sheet-data\"").unwrap();
+        let s_end = txt2[s_start..].find("</script>").unwrap() + s_start;
+        assert!(
+            !txt2[s_start..s_end].contains("喜び&驚き"),
+            "{name}: script JSON must escape raw &"
+        );
+
+        let b_rec = rec.render_draft_bytes().unwrap();
+        let r_rec = load_character_sheet(b_rec.clone()).unwrap();
+        assert_eq!(
+            r_rec.sub_icons()[0].label,
+            expected_label,
+            "{name}: recovery rendered label"
+        );
+        assert!(
+            String::from_utf8(b_rec)
+                .unwrap()
+                .contains(r#""meta":"M_ORIG""#),
+            "{name}: recovery rendered output must preserve M_ORIG"
+        );
+
+        // 8. Redo back to edited label
+        assert!(sess.redo().unwrap(), "{name}: redo to edited label");
+        assert_eq!(sess.sub_icons()[0].label, "編集後ラベル");
+        let b3 = save_to(&mut sess, &dir.join(format!("save3-{name}.html")));
+        assert_eq!(
+            load_character_sheet(b3).unwrap().sub_icons()[0].label,
+            "編集後ラベル"
+        );
+    }
+
+    // Combined: same-name + same-image + reorder + label edit + save + Undo + recovery + Redo
+    {
+        let frag = format!(
+            r#""subIcons": [{{"label":"{emoji11}","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_URI}"}},"meta":"ALPHA"}},{{"label":"{emoji11}","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_URI}"}},"meta":"BETA"}}]"#
+        );
+        let raw = sheet_with_sub_icon_fragment(Some(&frag));
+        let base_path = dir.join("base-combo.html");
+        std::fs::write(&base_path, &raw).unwrap();
+        let mut sess =
+            Session::open_file(&base_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        sess.reorder_sub_icons(vec![1, 0]).unwrap();
+        sess.edit_sub_icon_label(0, "編集後").unwrap();
+        let b1 = save_to(&mut sess, &dir.join("save1-combo.html"));
+        let t1 = String::from_utf8(b1.clone()).unwrap();
+        assert!(
+            t1.find("BETA").unwrap() < t1.find("ALPHA").unwrap(),
+            "combo/save1 order must be BETA then ALPHA"
+        );
+        assert!(sess.undo().unwrap(), "combo: undo label edit");
+        let cp = sess.export_recovery_payload();
+        let mut rec = Session::open_bytes("save1-combo.html", b1, ProcessSaveGate::new()).unwrap();
+        rec.apply_recovery_payload(&cp)
+            .expect("combo: recovery must restore legacy label after reorder");
+        assert_eq!(rec.sub_icons()[0].label, emoji11);
+        assert_eq!(rec.sub_icons()[1].label, emoji11);
+        let trec = String::from_utf8(rec.render_draft_bytes().unwrap()).unwrap();
+        assert!(
+            trec.find("BETA").unwrap() < trec.find("ALPHA").unwrap(),
+            "combo/rec must preserve BETA before ALPHA"
+        );
+        assert!(sess.undo().unwrap(), "combo: undo reorder");
+        let b2 = save_to(&mut sess, &dir.join("save2-combo.html"));
+        let t2 = String::from_utf8(b2).unwrap();
+        assert!(
+            t2.find("ALPHA").unwrap() < t2.find("BETA").unwrap(),
+            "combo/save2 must restore ALPHA before BETA"
+        );
+        assert!(sess.redo().unwrap(), "combo: redo reorder");
+        assert!(sess.redo().unwrap(), "combo: redo label edit");
+        assert_eq!(sess.sub_icons()[0].label, "編集後");
+        assert_eq!(sess.sub_icons()[1].label, emoji11);
+    }
+
+    // New-input strictness MUST remain unchanged.
+    {
+        let mut sess =
+            Session::open_bytes("strict.html", blank_html(), ProcessSaveGate::new()).unwrap();
+        sess.add_sub_icon(SubIconInfo {
+            label: "有効".to_owned(),
+            data_uri: SAMPLE_WEBP_URI.to_owned(),
+        })
+        .unwrap();
+        let g0 = sess.generation();
+        for bad in ["", "   ", emoji11.as_str(), emoji10_plus_a.as_str()] {
+            assert!(
+                sess.add_sub_icon(SubIconInfo {
+                    label: bad.to_owned(),
+                    data_uri: SAMPLE_WEBP_URI.to_owned(),
+                })
+                .is_err(),
+                "add_sub_icon must reject {bad:?}"
+            );
+            assert!(
+                sess.edit_sub_icon_label(0, bad).is_err(),
+                "edit_sub_icon_label must reject {bad:?}"
+            );
+            assert!(
+                sess.set_sub_icons(vec![SubIconInfo {
+                    label: bad.to_owned(),
+                    data_uri: SAMPLE_WEBP_URI.to_owned(),
+                }])
+                .is_err(),
+                "set_sub_icons must reject {bad:?}"
+            );
+        }
+        assert_eq!(sess.generation(), g0);
+    }
+
+    // Negative recovery tests (AUD-146): never weaken validation for untrusted payloads.
+    {
+        let frag = format!(
+            r#""subIcons": [{{"label":"{emoji11}","icon":{{"mime":"image/webp","dataUri":"{SAMPLE_WEBP_URI}"}},"meta":"M_ORIG"}}]"#
+        );
+        let raw = sheet_with_sub_icon_fragment(Some(&frag));
+        let base_path = dir.join("base-neg146.html");
+        std::fs::write(&base_path, &raw).unwrap();
+        let mut sess =
+            Session::open_file(&base_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        sess.edit_sub_icon_label(0, "編集後ラベル").unwrap();
+        let b1 = save_to(&mut sess, &dir.join("save1-neg146.html"));
+        assert!(sess.undo().unwrap());
+        let valid_cp = sess.export_recovery_payload();
+        assert!(
+            valid_cp.contains("sub_icon.0.legacy_label_restore=true"),
+            "checkpoint must emit legacy_label_restore=true for legacy Undo restoration"
+        );
+
+        let mut guard =
+            Session::open_bytes("save1-neg146.html", b1, ProcessSaveGate::new()).unwrap();
+        guard.edit_name("保護146").unwrap();
+        let g0 = guard.generation();
+        let d0 = guard.dirty();
+
+        let without_flag = valid_cp
+            .lines()
+            .filter(|l| *l != "sub_icon.0.legacy_label_restore=true")
+            .collect::<Vec<_>>()
+            .join("\n");
+        let flag_false = valid_cp.replace(
+            "sub_icon.0.legacy_label_restore=true",
+            "sub_icon.0.legacy_label_restore=false",
+        );
+        let flag_invalid = valid_cp.replace(
+            "sub_icon.0.legacy_label_restore=true",
+            "sub_icon.0.legacy_label_restore=maybe",
+        );
+        let flag_on_new =
+            valid_cp.replace("sub_icon.0.source_index=0", "sub_icon.0.source_index=null");
+        let char21 = "😀".repeat(21);
+        let flag_with_21_chars = valid_cp.replace(
+            &format!("sub_icon.0.label={}", json_quote(&emoji11)),
+            &format!("sub_icon.0.label={}", json_quote(&char21)),
+        );
+        for (lbl, bad_cp) in [
+            ("missing_flag_for_emoji11", without_flag),
+            ("flag_false", flag_false),
+            ("flag_invalid", flag_invalid),
+            ("flag_on_null_source", flag_on_new),
+            ("flag_with_21_chars", flag_with_21_chars),
+        ] {
+            assert!(
+                guard.apply_recovery_payload(&bad_cp).is_err(),
+                "aud_146/{lbl}: tampered recovery MUST be rejected"
+            );
+            assert_eq!(guard.generation(), g0, "aud_146/{lbl}: gen mutated");
+            assert_eq!(guard.dirty(), d0, "aud_146/{lbl}: dirty mutated");
+            assert_eq!(guard.name_value(), Some("保護146"));
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn sheet_with_custom_mem0(mem0_json: &str, mem0_extra_html_attrs: &str) -> Vec<u8> {
+    let mut s = String::from_utf8(blank_html()).unwrap();
+    let mut mems = vec![mem0_json.to_owned()];
+    for i in 1..8 {
+        mems.push(format!(
+            r#"{{"id":"mem-{i}","title":"記憶{i}","summary":"s{i}","location":"l{i}","intent":"i{i}","outcome":"o{i}","tags":[],"isPlaceholder":false}}"#
+        ));
+    }
+    s = s.replace(
+        "\"memories\": []",
+        &format!("\"memories\": [{}]", mems.join(",\n      ")),
+    );
+    let mut lis = vec![format!(
+        r#"<li data-memory-id="mem-A" data-memory-title="旧タイトル" data-memory-summary="旧要約" data-memory-location="旧場所" data-memory-intent="旧意図" data-memory-outcome="旧結果" data-memory-tags="t1|t2"{mem0_extra_html_attrs}>旧タイトル</li>"#
+    )];
+    for i in 1..6 {
+        lis.push(format!(
+            r#"<li data-memory-id="mem-{i}" data-memory-title="記憶{i}" data-memory-summary="s{i}" data-memory-location="l{i}" data-memory-intent="i{i}" data-memory-outcome="o{i}" data-memory-tags="">記憶{i}</li>"#
+        ));
+    }
+    let ul_start = s.find("<ul id=\"memories-value\"").unwrap();
+    let ul_end = s[ul_start..].find("</ul>").unwrap() + ul_start + 5;
+    s.replace_range(
+        ul_start..ul_end,
+        &format!(
+            "<ul id=\"memories-value\" class=\"item-list grid\">{}</ul>",
+            lis.join("")
+        ),
+    );
+    s.into_bytes()
+}
+
+fn normal_mem0_json() -> String {
+    r#"{"id":"mem-A","title":"旧タイトル","summary":"旧要約","location":"旧場所","intent":"旧意図","outcome":"旧結果","tags":["t1","t2"],"isPlaceholder":false,"customKeep":"KEEP_A"}"#.to_owned()
+}
+
+fn mem0_json_with_exact_bytes(target_bytes: usize) -> String {
+    let prefix = r#"{"id":"mem-A","title":"旧タイトル","summary":"旧要約","location":"旧場所","intent":"旧意図","outcome":"旧結果","tags":["t1","t2"],"isPlaceholder":false,"pad":""#;
+    let suffix = r#""}"#;
+    let pad_len = target_bytes
+        .checked_sub(prefix.len() + suffix.len())
+        .expect("target too small");
+    let out = format!("{prefix}{}{suffix}", "x".repeat(pad_len));
+    assert_eq!(out.len(), target_bytes);
+    out
+}
+
+#[test]
+fn aud_147_memory_html_and_json_preservation_bounds_and_loss_prevention() {
+    let dir = unique_temp_dir("aud-147");
+    let base_mem0 = normal_mem0_json();
+
+    // 1. Safe unknown HTML attrs: 31 and 32 MUST preserve all attrs across delete/save/undo/recovery.
+    for count in [31usize, 32usize] {
+        let extra = (0..count)
+            .map(|i| format!(r#" data-x{i}="V{i}""#))
+            .collect::<String>();
+        let raw = sheet_with_custom_mem0(&base_mem0, &extra);
+        let sheet = load_character_sheet(raw.clone()).unwrap();
+        let pres = sheet
+            .memory_html_preservation(0)
+            .unwrap_or_else(|| panic!("count={count}: must be preservable"));
+        assert_eq!(pres.extra_attrs.len(), count);
+        let base_path = dir.join(format!("cnt-{count}.html"));
+        std::fs::write(&base_path, &raw).unwrap();
+        let mut sess =
+            Session::open_file(&base_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        sess.remove_memory(0).unwrap();
+        let b1 = save_to(&mut sess, &dir.join(format!("cnt-{count}-s1.html")));
+        assert!(sess.undo().unwrap());
+        let cp = sess.export_recovery_payload();
+        let b2 = save_to(&mut sess, &dir.join(format!("cnt-{count}-s2.html")));
+        let txt2 = String::from_utf8(b2).unwrap();
+        assert!(
+            txt2.contains(&format!(r#"data-x{}="V{}""#, count - 1, count - 1)),
+            "count={count}: last attr must survive"
+        );
+        let mut rec = Session::open_bytes("s1.html", b1, ProcessSaveGate::new()).unwrap();
+        rec.apply_recovery_payload(&cp).unwrap();
+        let trec = String::from_utf8(rec.render_draft_bytes().unwrap()).unwrap();
+        assert!(trec.contains(&format!(r#"data-x{}="V{}""#, count - 1, count - 1)));
+    }
+
+    // 2. Attr value bytes: 8191, 8192 preservable; attr name bytes: 127, 128 preservable.
+    for vlen in [8191usize, 8192usize] {
+        let extra = format!(r#" data-big="{}""#, "v".repeat(vlen));
+        let raw = sheet_with_custom_mem0(&base_mem0, &extra);
+        let sheet = load_character_sheet(raw).unwrap();
+        let pres = sheet
+            .memory_html_preservation(0)
+            .unwrap_or_else(|| panic!("vlen={vlen}: must be preservable"));
+        assert_eq!(pres.extra_attrs[0].1.len(), vlen);
+    }
+    for nlen in [127usize, 128usize] {
+        let aname = format!("d{}", "n".repeat(nlen - 1));
+        let extra = format!(r#" {aname}="OK""#);
+        let raw = sheet_with_custom_mem0(&base_mem0, &extra);
+        let sheet = load_character_sheet(raw).unwrap();
+        let pres = sheet
+            .memory_html_preservation(0)
+            .unwrap_or_else(|| panic!("nlen={nlen}: must be preservable"));
+        assert_eq!(pres.extra_attrs[0].0, aname);
+    }
+
+    // 3. Memory JSON size around 256 KiB (262,144 B): 262,143 and 262,144 preservable.
+    for jlen in [262_143usize, 262_144usize] {
+        let mem0 = mem0_json_with_exact_bytes(jlen);
+        let raw = sheet_with_custom_mem0(&mem0, r#" data-extra="OK""#);
+        let base_path = dir.join(format!("jlen-{jlen}.html"));
+        std::fs::write(&base_path, &raw).unwrap();
+        let mut sess =
+            Session::open_file(&base_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        sess.remove_memory(0).unwrap();
+        let b1 = save_to(&mut sess, &dir.join(format!("jlen-{jlen}-s1.html")));
+        assert!(sess.undo().unwrap());
+        let cp = sess.export_recovery_payload();
+        let mut rec = Session::open_bytes("s1.html", b1, ProcessSaveGate::new()).unwrap();
+        rec.apply_recovery_payload(&cp)
+            .unwrap_or_else(|e| panic!("jlen={jlen}: recovery failed: {e}"));
+        assert_eq!(rec.memories()[0].id, "mem-A");
+    }
+
+    // 4. HTML special chars in unknown attr value: preservable, decoded, and escaped safely.
+    {
+        let extra = r#" data-special="&quot;&lt;script&gt;&amp;&#x27;""#;
+        let raw = sheet_with_custom_mem0(&base_mem0, extra);
+        let sheet = load_character_sheet(raw.clone()).unwrap();
+        let pres = sheet
+            .memory_html_preservation(0)
+            .expect("special chars attr must be preservable");
+        assert_eq!(pres.extra_attrs[0].1, "\"<script>&'");
+        let base_path = dir.join("special-147.html");
+        std::fs::write(&base_path, &raw).unwrap();
+        let mut sess =
+            Session::open_file(&base_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        sess.move_memory(0, 7).unwrap();
+        let b_moved = save_to(&mut sess, &dir.join("special-moved.html"));
+        assert!(sess.undo().unwrap());
+        let cp = sess.export_recovery_payload();
+        let b_back = save_to(&mut sess, &dir.join("special-back.html"));
+        let t_back = String::from_utf8(b_back).unwrap();
+        assert!(t_back.contains("data-special=\"&quot;&lt;script&gt;&amp;&#x27;\""));
+        let mut rec =
+            Session::open_bytes("special-moved.html", b_moved, ProcessSaveGate::new()).unwrap();
+        rec.apply_recovery_payload(&cp).unwrap();
+        let trec = String::from_utf8(rec.render_draft_bytes().unwrap()).unwrap();
+        assert!(trec.contains("data-special=\"&quot;&lt;script&gt;&amp;&#x27;\""));
+        assert!(!trec.contains("data-special=\"\"<script>"));
+    }
+
+    // 5. Unpreservable boundary cases MUST NOT silently drop attributes on destructive edit!
+    let attr33 = (0..33)
+        .map(|i| format!(r#" data-x{i}="V{i}""#))
+        .collect::<String>();
+    let val8193 = format!(r#" data-big="{}""#, "v".repeat(8193));
+    let name129 = format!(r#" d{}="OK""#, "n".repeat(128));
+    let json262145 = mem0_json_with_exact_bytes(262_145);
+    let unpreservable_cases: [(&str, String, String, bool, &str); 8] = [
+        ("33-attrs", base_mem0.clone(), attr33, true, "count"),
+        ("8193-val", base_mem0.clone(), val8193, true, "val_len"),
+        ("129-name", base_mem0.clone(), name129, true, "name_len"),
+        (
+            "262145-json",
+            json262145,
+            r#" data-extra="OK""#.to_owned(),
+            false,
+            "raw_json",
+        ),
+        (
+            "dangerous-onclick",
+            base_mem0.clone(),
+            r#" onclick="alert(1)""#.to_owned(),
+            true,
+            "unsafe",
+        ),
+        (
+            "dangerous-href",
+            base_mem0.clone(),
+            r#" href="javascript:void(0)""#.to_owned(),
+            true,
+            "unsafe",
+        ),
+        (
+            "duplicate-attr",
+            base_mem0.clone(),
+            r#" data-dup="1" data-dup="2""#.to_owned(),
+            true,
+            "dup",
+        ),
+        (
+            "duplicate-reserved-attr-same-val",
+            base_mem0.clone(),
+            r#" data-memory-title="旧タイトル""#.to_owned(),
+            true,
+            "dup",
+        ),
+    ];
+
+    for (label, mem0, extra, is_html_unpreservable, expected_issue_kind) in unpreservable_cases {
+        let raw = sheet_with_custom_mem0(&mem0, &extra);
+        let sheet = load_character_sheet(raw.clone()).unwrap();
+        let report = sheet.memory_preservation_report(0);
+        assert!(
+            matches!(report, MemoryPreservationReport::Unpreservable { .. }),
+            "{label}: expected Unpreservable report, got {report:?}"
+        );
+        let issues = report.issues();
+        let matched = match expected_issue_kind {
+            "count" => issues.iter().any(|i| {
+                matches!(
+                    i,
+                    MemoryPreservationIssue::ExtraAttrCountExceeded { count: 33, max: 32 }
+                )
+            }),
+            "val_len" => issues.iter().any(|i| {
+                matches!(
+                    i,
+                    MemoryPreservationIssue::ExtraAttrValueTooLong {
+                        value_len: 8193,
+                        max: 8192
+                    }
+                )
+            }),
+            "name_len" => issues.iter().any(|i| {
+                matches!(
+                    i,
+                    MemoryPreservationIssue::ExtraAttrNameTooLong {
+                        name_len: 129,
+                        max: 128
+                    }
+                )
+            }),
+            "raw_json" => issues
+                .iter()
+                .any(|i| matches!(i, MemoryPreservationIssue::RawJsonSizeExceeded { .. })),
+            "unsafe" => issues.iter().any(|i| {
+                matches!(
+                    i,
+                    MemoryPreservationIssue::UnsafeOrDisallowedHtmlAttr { .. }
+                )
+            }),
+            "dup" => issues
+                .iter()
+                .any(|i| matches!(i, MemoryPreservationIssue::DuplicateHtmlAttr { .. })),
+            _ => false,
+        };
+        assert!(matched, "{label}: unexpected issues {issues:?}");
+        assert!(
+            sheet.memory_html_preservation(0).is_none(),
+            "{label}: unpreservable memory must not return silently truncated preservation"
+        );
+        let base_path = dir.join(format!("unp-{label}.html"));
+        std::fs::write(&base_path, &raw).unwrap();
+        let mut sess =
+            Session::open_file(&base_path, ProcessSaveGate::new(), &WindowsSaveOps).unwrap();
+        assert!(matches!(
+            sess.memory_preservation_report(0),
+            Some(MemoryPreservationReport::Unpreservable { .. })
+        ));
+        let g0 = sess.generation();
+        let d0 = sess.dirty();
+
+        // Destructive edits on unpreservable memory MUST be refused without mutating Session.
+        assert!(
+            sess.remove_memory(0).is_err(),
+            "{label}: remove_memory(0) must be rejected to prevent silent data loss"
+        );
+        assert_eq!(sess.generation(), g0, "{label}: gen mutated on remove");
+        assert_eq!(sess.dirty(), d0, "{label}: dirty mutated on remove");
+        assert!(
+            sess.replace_memory_with_placeholder(0).is_err(),
+            "{label}: replace_memory_with_placeholder(0) must be rejected"
+        );
+        assert_eq!(sess.generation(), g0, "{label}: gen mutated on replace");
+        assert_eq!(sess.dirty(), d0, "{label}: dirty mutated on replace");
+
+        if is_html_unpreservable {
+            // Crossing 6 <-> 7 boundary (moving out of HTML slots 0..6) MUST be rejected.
+            assert!(
+                sess.move_memory(0, 6).is_err(),
+                "{label}: move_memory(0, 6) must be rejected to prevent HTML attr loss"
+            );
+            assert_eq!(sess.generation(), g0, "{label}: gen mutated on move(0,6)");
+
+            // Moving WITHIN HTML slots 0..6 keeps original <li> attrs verbatim.
+            sess.move_memory(0, 1).unwrap();
+            let b_in = sess.render_draft_bytes().unwrap();
+            let t_in = String::from_utf8(b_in).unwrap();
+            assert!(
+                t_in.contains(extra.trim()),
+                "{label}: in-HTML move(0,1) must preserve raw <li> attrs verbatim"
+            );
+            assert!(sess.undo().unwrap());
+        }
+
+        // Tampered recovery attempting to delete unpreservable mem-A MUST be rejected atomically.
+        let del_cp_sess =
+            Session::open_bytes("empty.html", blank_html(), ProcessSaveGate::new()).unwrap();
+        let bad_del_cp = del_cp_sess.export_recovery_payload();
+        let g_before_rec = sess.generation();
+        assert!(
+            sess.apply_recovery_payload(&bad_del_cp).is_err(),
+            "{label}: recovery payload deleting unpreservable memory must be rejected"
+        );
+        assert_eq!(
+            sess.generation(),
+            g_before_rec,
+            "{label}: gen mutated on bad recovery"
+        );
+
+        // Non-destructive edits on unrelated section remain ALLOWED.
+        sess.edit_name("別区画").unwrap();
+        if label == "duplicate-reserved-attr-same-val" {
+            // Canonical attr appears twice so patching Title fails closed during render/save.
+            let b_name_only = save_to(&mut sess, &dir.join(format!("unp-{label}-name.html")));
+            assert_eq!(
+                load_character_sheet(b_name_only).unwrap().name_value(),
+                Some("別区画")
+            );
+            sess.edit_memory_field(0, MemoryField::Title, "更新後")
+                .unwrap();
+            let err = sess.render_draft_bytes();
+            assert!(
+                err.is_err(),
+                "duplicate canonical attr must fail closed when patching Title"
+            );
+        } else {
+            sess.edit_memory_field(0, MemoryField::Title, "更新後")
+                .unwrap();
+            let b_out = save_to(&mut sess, &dir.join(format!("unp-{label}-out.html")));
+            assert_eq!(
+                load_character_sheet(b_out).unwrap().name_value(),
+                Some("別区画")
+            );
+        }
+    }
+
+    // 6. Indirect push guard: HTML-unpreservable item at slot 5 pushed to slot 6 by move_memory(6, 0).
+    {
+        let mut s = String::from_utf8(blank_html()).unwrap();
+        let mut mems = Vec::new();
+        for i in 0..8 {
+            mems.push(format!(
+                r#"{{"id":"mem-{i}","title":"記憶{i}","summary":"s{i}","location":"l{i}","intent":"i{i}","outcome":"o{i}","tags":[],"isPlaceholder":false}}"#
+            ));
+        }
+        s = s.replace(
+            "\"memories\": []",
+            &format!("\"memories\": [{}]", mems.join(",\n      ")),
+        );
+        let mut lis = Vec::new();
+        for i in 0..6 {
+            let extra = if i == 5 { r#" onclick="alert(1)""# } else { "" };
+            lis.push(format!(
+                r#"<li data-memory-id="mem-{i}" data-memory-title="記憶{i}" data-memory-summary="s{i}" data-memory-location="l{i}" data-memory-intent="i{i}" data-memory-outcome="o{i}" data-memory-tags=""{extra}>記憶{i}</li>"#
+            ));
+        }
+        let ul_start = s.find("<ul id=\"memories-value\"").unwrap();
+        let ul_end = s[ul_start..].find("</ul>").unwrap() + ul_start + 5;
+        s.replace_range(
+            ul_start..ul_end,
+            &format!(
+                "<ul id=\"memories-value\" class=\"item-list grid\">{}</ul>",
+                lis.join("")
+            ),
+        );
+        let mut sess =
+            Session::open_bytes("indirect-push.html", s.into_bytes(), ProcessSaveGate::new())
+                .unwrap();
+        let g0 = sess.generation();
+        assert!(
+            sess.move_memory(6, 0).is_err(),
+            "indirect push of HTML-unpreservable slot 5 -> 6 MUST be rejected"
+        );
+        assert_eq!(sess.generation(), g0);
+    }
+
+    // 7. Duplicate reserved attr with mismatched value is already rejected as read-only by diagnose_memories.
+    {
+        let raw = sheet_with_custom_mem0(&base_mem0, r#" data-memory-title="dup""#);
+        let sheet = load_character_sheet(raw).unwrap();
+        assert!(!sheet.is_section_editable(sheet_core::SectionName::Memories));
+        assert!(sheet.memories().is_empty());
     }
 
     let _ = std::fs::remove_dir_all(&dir);

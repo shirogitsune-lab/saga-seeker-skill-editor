@@ -19,15 +19,17 @@ use crate::html::{
     find_unique_script_json, find_unique_start_tag_by_id, parse_start_tag_attrs_ordered,
 };
 use crate::image_check::{
-    MAX_ADDITIONAL_ICONS, validate_additional_icon_label, validate_webp_data_uri,
+    MAX_ADDITIONAL_ICONS, validate_additional_icon_label, validate_loadable_sub_icon_label,
+    validate_webp_data_uri,
 };
 use crate::json::{JsonKind, JsonNode, JsonObject, parse_json};
 use crate::models::{
     IconInfo, MAX_MEMORY_EXTRA_ATTR_NAME_BYTES, MAX_MEMORY_EXTRA_ATTR_VALUE_BYTES,
     MAX_MEMORY_EXTRA_ATTRS, MAX_RAW_MEMORY_OBJECT_JSON_BYTES, MemoryEntry, MemoryField,
-    MemoryHtmlPreservation, MemoryRecord, MemoryTagEncoding, PersonalityEntry,
-    PersonalityKeywordRecord, SkillEntry, SkillKind, StatusField, StatusRank, SubIconInfo,
-    VoiceEmptyKind, VoiceState, classify_skill, duplicate_skill_ids, next_unused_sk_id,
+    MemoryHtmlPreservation, MemoryPreservationIssue, MemoryPreservationReport, MemoryRecord,
+    MemoryTagEncoding, PersonalityEntry, PersonalityKeywordRecord, SkillEntry, SkillKind,
+    StatusField, StatusRank, SubIconInfo, VoiceEmptyKind, VoiceState, classify_skill,
+    duplicate_skill_ids, next_unused_sk_id,
 };
 use crate::patch::{
     build_new_skill_li, build_patched_memory_li, build_patched_skill_li, build_preserved_memory_li,
@@ -396,27 +398,78 @@ impl CharacterSheet {
             .and_then(|entry| entry.json_object_span.slice(self.raw.as_bytes()).ok())
     }
 
-    /// Extracts ADR 0012 tag encoding and safe unknown HTML attributes for a normal memory `<li>` (`AUD-143`).
-    pub fn memory_html_preservation(&self, index: usize) -> Option<MemoryHtmlPreservation> {
-        let entry = self.memories.get(index)?;
+    /// Inspects only the HTML `<li>` start-tag attributes for `memories[index]` without silent
+    /// truncation (`AUD-147`). Returns empty when the item is a placeholder, JSON-only, or
+    /// fully preservable.
+    pub fn memory_html_preservation_issues(&self, index: usize) -> Vec<MemoryPreservationIssue> {
+        let Some(entry) = self.memories.get(index) else {
+            return Vec::new();
+        };
         if entry.record.is_placeholder {
-            return None;
+            return Vec::new();
         }
-        let li_span = entry.html_li_span?;
-        let tag_encoding = entry.tag_encoding?;
-        let li_bytes = li_span.slice(self.raw.as_bytes()).ok()?;
-        let extra_attrs: Vec<(String, String)> = parse_start_tag_attrs_ordered(li_bytes)
-            .into_iter()
-            .filter(|(name, val)| {
-                is_safe_memory_extra_attr_name(name)
-                    && val.len() <= MAX_MEMORY_EXTRA_ATTR_VALUE_BYTES
-            })
-            .take(MAX_MEMORY_EXTRA_ATTRS)
-            .collect();
-        Some(MemoryHtmlPreservation {
-            tag_encoding,
-            extra_attrs,
-        })
+        let (Some(li_span), Some(tag_encoding)) = (entry.html_li_span, entry.tag_encoding) else {
+            return Vec::new();
+        };
+        let Ok(li_bytes) = li_span.slice(self.raw.as_bytes()) else {
+            return vec![MemoryPreservationIssue::InvalidRawJson {
+                reason: "memory HTML <li> byte span unavailable".to_owned(),
+            }];
+        };
+        inspect_memory_html_attrs(li_bytes, tag_encoding).1
+    }
+
+    /// Reports whether `memories[index]` can be losslessly preserved across destructive edits,
+    /// 6↔7 boundary moves, and recovery/Undo (`AUD-147`).
+    pub fn memory_preservation_report(&self, index: usize) -> MemoryPreservationReport {
+        let Some(entry) = self.memories.get(index) else {
+            return MemoryPreservationReport::Preservable(None);
+        };
+        let mut issues = Vec::new();
+        let mut html_pres = None;
+
+        if !entry.record.is_placeholder
+            && let (Some(li_span), Some(tag_encoding)) = (entry.html_li_span, entry.tag_encoding)
+            && let Ok(li_bytes) = li_span.slice(self.raw.as_bytes())
+        {
+            let (pres, html_issues) = inspect_memory_html_attrs(li_bytes, tag_encoding);
+            html_pres = pres;
+            issues.extend(html_issues);
+        }
+
+        if let Some(raw_obj) = self.memory_raw_object_json(index) {
+            match sanitize_json_object_for_script(raw_obj) {
+                Ok(sanitized) => {
+                    if sanitized.len() > MAX_RAW_MEMORY_OBJECT_JSON_BYTES {
+                        issues.push(MemoryPreservationIssue::RawJsonSizeExceeded {
+                            bytes: sanitized.len(),
+                            max: MAX_RAW_MEMORY_OBJECT_JSON_BYTES,
+                        });
+                    }
+                }
+                Err(err) => {
+                    issues.push(MemoryPreservationIssue::InvalidRawJson {
+                        reason: err.to_string(),
+                    });
+                }
+            }
+        }
+
+        if issues.is_empty() {
+            MemoryPreservationReport::Preservable(html_pres)
+        } else {
+            MemoryPreservationReport::Unpreservable { issues }
+        }
+    }
+
+    /// Extracts ADR 0012 tag encoding and safe unknown HTML attributes for a normal memory `<li>`
+    /// only when all HTML attributes and JSON metadata fit within lossless preservation limits
+    /// (`AUD-143` / `AUD-147`). Never silently truncates attributes.
+    pub fn memory_html_preservation(&self, index: usize) -> Option<MemoryHtmlPreservation> {
+        match self.memory_preservation_report(index) {
+            MemoryPreservationReport::Preservable(pres) => pres,
+            MemoryPreservationReport::Unpreservable { .. } => None,
+        }
     }
 
     pub fn voice_state(&self) -> &VoiceState {
@@ -1864,22 +1917,61 @@ impl CharacterSheetDraft {
     }
 
     /// Moves a memory from `from_pos` to `to_pos` (including across the 6↔7 HTML display boundary).
+    ///
+    /// Rejects moves that would push an HTML-unpreservable memory out of slots `0..6` into
+    /// JSON-only slots `6..` without silently dropping its original `<li>` attributes (`AUD-147`).
     pub fn move_memory(
         &mut self,
         baseline: &CharacterSheet,
         from_pos: usize,
         to_pos: usize,
     ) -> Result<(), CoreError> {
-        let items = self.ensure_memory_items(baseline)?;
-        if from_pos >= items.len() || to_pos >= items.len() {
+        if baseline.whole_sheet_read_only() {
+            return Err(CoreError::WholeSheetReadOnly);
+        }
+        if !baseline.is_section_editable(SectionName::Memories) {
+            return Err(CoreError::SectionReadOnly(SectionName::Memories));
+        }
+        let len = self.memory_count(baseline);
+        if from_pos >= len || to_pos >= len {
             return Err(CoreError::InvalidEdit(
                 "memory move position out of range".to_owned(),
             ));
         }
-        if from_pos != to_pos {
-            let item = items.remove(from_pos);
-            items.insert(to_pos, item);
+        if from_pos == to_pos {
+            self.prune_memories_if_unchanged(baseline);
+            return Ok(());
         }
+        let mut order: Vec<usize> = (0..len).collect();
+        let moved = order.remove(from_pos);
+        order.insert(to_pos, moved);
+        for (new_idx, &old_idx) in order.iter().enumerate() {
+            if old_idx < 6 && new_idx >= 6 {
+                let source_idx = match &self.memory_items {
+                    Some(items) => match &items[old_idx] {
+                        MemoryDraftItem::Existing { source_index, .. } => Some(*source_index),
+                        MemoryDraftItem::PreservedRaw { .. } | MemoryDraftItem::New(_) => None,
+                    },
+                    None => Some(old_idx),
+                };
+                if let Some(si) = source_idx {
+                    let html_issues = baseline.memory_html_preservation_issues(si);
+                    if !html_issues.is_empty() {
+                        let summary = html_issues
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join("; ");
+                        return Err(CoreError::InvalidEdit(format!(
+                            "cannot move memory across HTML/JSON boundary (slot {old_idx} -> {new_idx}): unpreservable HTML attributes ({summary})"
+                        )));
+                    }
+                }
+            }
+        }
+        let items = self.ensure_memory_items(baseline)?;
+        let item = items.remove(from_pos);
+        items.insert(to_pos, item);
         self.prune_memories_if_unchanged(baseline);
         Ok(())
     }
@@ -2069,18 +2161,74 @@ impl CharacterSheetDraft {
         Ok(added)
     }
 
+    fn check_memory_pos_destructive_preservable(
+        &self,
+        baseline: &CharacterSheet,
+        pos: usize,
+        action: &str,
+    ) -> Result<(), CoreError> {
+        match &self.memory_items {
+            None => check_baseline_memory_destructive_preservable(baseline, pos, action),
+            Some(items) => match &items[pos] {
+                MemoryDraftItem::Existing {
+                    source_index,
+                    field_edits,
+                    tags_edit,
+                    ..
+                } => {
+                    check_baseline_memory_destructive_preservable(baseline, *source_index, action)?;
+                    if (!field_edits.is_empty() || tags_edit.is_some())
+                        && let Some(raw_obj) = baseline.memory_raw_object_json(*source_index)
+                    {
+                        let patched =
+                            patch_memory_json_object(raw_obj, field_edits, tags_edit.as_deref())?;
+                        let sanitized = sanitize_json_object_for_script(&patched)?;
+                        if sanitized.len() > MAX_RAW_MEMORY_OBJECT_JSON_BYTES {
+                            return Err(CoreError::InvalidEdit(format!(
+                                "cannot {action} memory at slot {pos}: patched JSON size ({} B) exceeds {MAX_RAW_MEMORY_OBJECT_JSON_BYTES} B",
+                                sanitized.len()
+                            )));
+                        }
+                    }
+                    Ok(())
+                }
+                MemoryDraftItem::PreservedRaw {
+                    raw_object_json, ..
+                } => {
+                    if raw_object_json.len() > MAX_RAW_MEMORY_OBJECT_JSON_BYTES {
+                        return Err(CoreError::InvalidEdit(format!(
+                            "cannot {action} memory at slot {pos}: raw JSON size ({} B) exceeds {MAX_RAW_MEMORY_OBJECT_JSON_BYTES} B",
+                            raw_object_json.len()
+                        )));
+                    }
+                    Ok(())
+                }
+                MemoryDraftItem::New(_) => Ok(()),
+            },
+        }
+    }
+
     /// Removes the memory at `pos`.
+    ///
+    /// Rejects removal of unpreservable memories before mutating draft state (`AUD-147` / `AUD-112`).
     pub fn remove_memory(
         &mut self,
         baseline: &CharacterSheet,
         pos: usize,
     ) -> Result<(), CoreError> {
-        let items = self.ensure_memory_items(baseline)?;
-        if pos >= items.len() {
+        if baseline.whole_sheet_read_only() {
+            return Err(CoreError::WholeSheetReadOnly);
+        }
+        if !baseline.is_section_editable(SectionName::Memories) {
+            return Err(CoreError::SectionReadOnly(SectionName::Memories));
+        }
+        if pos >= self.memory_count(baseline) {
             return Err(CoreError::InvalidEdit(format!(
                 "memory index {pos} out of range"
             )));
         }
+        self.check_memory_pos_destructive_preservable(baseline, pos, "remove")?;
+        let items = self.ensure_memory_items(baseline)?;
         items.remove(pos);
         self.prune_memories_if_unchanged(baseline);
         Ok(())
@@ -2120,17 +2268,26 @@ impl CharacterSheetDraft {
     }
 
     /// Replaces the memory at `pos` with a blank placeholder entry (`isPlaceholder: true`).
+    ///
+    /// Rejects replacement of unpreservable memories before mutating draft state (`AUD-147` / `AUD-112`).
     pub fn replace_memory_with_placeholder(
         &mut self,
         baseline: &CharacterSheet,
         pos: usize,
     ) -> Result<(), CoreError> {
-        let items = self.ensure_memory_items(baseline)?;
-        if pos >= items.len() {
+        if baseline.whole_sheet_read_only() {
+            return Err(CoreError::WholeSheetReadOnly);
+        }
+        if !baseline.is_section_editable(SectionName::Memories) {
+            return Err(CoreError::SectionReadOnly(SectionName::Memories));
+        }
+        if pos >= self.memory_count(baseline) {
             return Err(CoreError::InvalidEdit(format!(
                 "memory index {pos} out of range"
             )));
         }
+        self.check_memory_pos_destructive_preservable(baseline, pos, "replace")?;
+        let items = self.ensure_memory_items(baseline)?;
         items[pos] = MemoryDraftItem::New(MemoryRecord::empty_placeholder());
         Ok(())
     }
@@ -2453,11 +2610,53 @@ impl CharacterSheetDraft {
     ) -> Result<(), CoreError> {
         let new_label = new_label.into();
         validate_additional_icon_label(&new_label)?;
+        self.apply_sub_icon_label_inner(baseline, pos, new_label, false)
+    }
+
+    /// Restores a loadable legacy label on an existing or preserved `subIcons` entry during
+    /// lossless history Undo or verified recovery (`AUD-146`).
+    ///
+    /// Validates read-only state, loadable label bounds (`chars().count() <= 20`), and slot range
+    /// BEFORE allocating draft state (`AUD-112` invariance). Rejects `SubIconDraftItem::New(_)`.
+    pub fn restore_sub_icon_label(
+        &mut self,
+        baseline: &CharacterSheet,
+        pos: usize,
+        restored_label: impl Into<String>,
+    ) -> Result<(), CoreError> {
+        let restored_label = restored_label.into();
+        validate_loadable_sub_icon_label(&restored_label)?;
+        self.apply_sub_icon_label_inner(baseline, pos, restored_label, true)
+    }
+
+    fn apply_sub_icon_label_inner(
+        &mut self,
+        baseline: &CharacterSheet,
+        pos: usize,
+        new_label: String,
+        existing_only: bool,
+    ) -> Result<(), CoreError> {
+        if baseline.whole_sheet_read_only() {
+            return Err(CoreError::WholeSheetReadOnly);
+        }
+        if !baseline.is_section_editable(SectionName::SubIcons) {
+            return Err(CoreError::SectionReadOnly(SectionName::SubIcons));
+        }
+        if pos >= self.current_sub_icon_len(baseline) {
+            return Err(CoreError::InvalidEdit(format!(
+                "subIcon index {pos} out of range"
+            )));
+        }
+        if existing_only
+            && let Some(SubIconsEdit::Items(items)) = &self.sub_icons_edit
+            && matches!(items[pos], SubIconDraftItem::New(_))
+        {
+            return Err(CoreError::InvalidEdit(
+                "cannot restore legacy label onto a newly created subIcon".to_owned(),
+            ));
+        }
         let items = self.ensure_sub_icon_items(baseline)?;
-        let item = items
-            .get_mut(pos)
-            .ok_or_else(|| CoreError::InvalidEdit(format!("subIcon index {pos} out of range")))?;
-        match item {
+        match &mut items[pos] {
             SubIconDraftItem::Existing {
                 source_index,
                 label_edit,
@@ -5361,6 +5560,97 @@ fn diagnose_voice_id(
         },
         if err_code.is_none() { empty_kind } else { None },
     )
+}
+
+fn is_canonical_memory_html_attr(lower_name: &str) -> bool {
+    matches!(
+        lower_name,
+        "data-memory-id"
+            | "data-memory-title"
+            | "data-memory-summary"
+            | "data-memory-location"
+            | "data-memory-intent"
+            | "data-memory-outcome"
+            | "data-memory-tags"
+    )
+}
+
+fn check_baseline_memory_destructive_preservable(
+    baseline: &CharacterSheet,
+    source_index: usize,
+    action: &str,
+) -> Result<(), CoreError> {
+    let report = baseline.memory_preservation_report(source_index);
+    if !report.is_preservable() {
+        let summary = report
+            .issues()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(CoreError::InvalidEdit(format!(
+            "cannot {action} memory at slot {source_index}: unpreservable attributes ({summary})"
+        )));
+    }
+    Ok(())
+}
+
+fn inspect_memory_html_attrs(
+    li_bytes: &[u8],
+    tag_encoding: MemoryTagEncoding,
+) -> (Option<MemoryHtmlPreservation>, Vec<MemoryPreservationIssue>) {
+    let mut seen_all = HashSet::new();
+    let mut extra_attrs = Vec::new();
+    let mut issues = Vec::new();
+
+    for (name, val) in parse_start_tag_attrs_ordered(li_bytes) {
+        let lower = name.to_ascii_lowercase();
+        if !seen_all.insert(lower.clone()) {
+            issues.push(MemoryPreservationIssue::DuplicateHtmlAttr { name });
+            continue;
+        }
+        if is_canonical_memory_html_attr(&lower) {
+            continue;
+        }
+        if name.len() > MAX_MEMORY_EXTRA_ATTR_NAME_BYTES {
+            issues.push(MemoryPreservationIssue::ExtraAttrNameTooLong {
+                name_len: name.len(),
+                max: MAX_MEMORY_EXTRA_ATTR_NAME_BYTES,
+            });
+            continue;
+        }
+        if !is_safe_memory_extra_attr_name(&name) {
+            issues.push(MemoryPreservationIssue::UnsafeOrDisallowedHtmlAttr { name });
+            continue;
+        }
+        if val.len() > MAX_MEMORY_EXTRA_ATTR_VALUE_BYTES {
+            issues.push(MemoryPreservationIssue::ExtraAttrValueTooLong {
+                value_len: val.len(),
+                max: MAX_MEMORY_EXTRA_ATTR_VALUE_BYTES,
+            });
+            continue;
+        }
+        extra_attrs.push((name, val));
+    }
+
+    if extra_attrs.len() > MAX_MEMORY_EXTRA_ATTRS {
+        issues.push(MemoryPreservationIssue::ExtraAttrCountExceeded {
+            count: extra_attrs.len(),
+            max: MAX_MEMORY_EXTRA_ATTRS,
+        });
+    }
+
+    if issues.is_empty() {
+        (
+            Some(MemoryHtmlPreservation {
+                tag_encoding,
+                extra_attrs,
+            }),
+            issues,
+        )
+    } else {
+        (None, issues)
+    }
 }
 
 fn is_safe_memory_extra_attr_name(name: &str) -> bool {
